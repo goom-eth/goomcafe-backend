@@ -1,0 +1,202 @@
+openapi: 3.0.3
+
+info:
+  title: Goom Cafe API
+  version: 0.1.0
+  description: |
+    The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
+    pages and the guest page.
+
+    This file is the contract. An endpoint is written here before it is built; the Dart
+    client and the TypeScript types are generated from it, never typed by hand.
+
+    ## Conventions
+
+    - **Paths** start with `/api/v1`.
+    - **JSON names** are `snake_case`.
+    - **Money** is an integer number of cents (`amount_cents: 86000` is 860.00 ETB). Never a
+      decimal.
+    - **Times** are UTC in RFC 3339 form (`2026-12-08T10:49:04Z`). Screens show Addis time.
+    - **IDs** are UUIDs, sent as strings.
+    - **Request bodies** are sent as `Content-Type: application/json`. The server refuses
+      unknown fields, so a spelling mistake is found at once.
+    - **Answers are never cached** (`Cache-Control: no-store`).
+    - **Every answer** carries `X-Request-ID`. Quote it when you report a problem; the same
+      ID is in the server's log.
+
+    ## Errors
+
+    Every answer that is not a success has the same body, `ErrorResponse`:
+
+    ```json
+    {
+      "error": {
+        "code": "validation_failed",
+        "message": "Some fields are not valid.",
+        "request_id": "9f2c1e0a7b3d4c5e8f6a1b2c3d4e5f60",
+        "fields": [
+          { "field": "pin", "code": "too_short", "message": "PIN must be 4 digits." }
+        ]
+      }
+    }
+    ```
+
+    - **`code` is what screens act on.** It is stable: a code is never renamed or reused.
+      Screens choose their own text, in Amharic or English, from the code.
+    - **`message` is for developers.** It is plain English. Screens do not show it.
+    - **`fields`** is present only with `validation_failed`.
+    - **`details`** is present only for the codes whose endpoint describes it.
+
+    The general codes, which any endpoint can return:
+
+    | Status | Code | Meaning |
+    |---|---|---|
+    | 400 | `bad_request` | The request cannot be understood |
+    | 400 | `invalid_json` | The body is not the JSON this endpoint expects |
+    | 401 | `unauthorized` | Not logged in, or the login is no longer valid |
+    | 403 | `forbidden` | Logged in, but this role or branch may not do it |
+    | 404 | `not_found` | No such thing, or not one this caller may see |
+    | 405 | `method_not_allowed` | The path exists, the method does not |
+    | 409 | `conflict` | The current state refuses the request |
+    | 413 | `body_too_large` | The body is over the size limit |
+    | 415 | `unsupported_media_type` | The body was not sent as `application/json` |
+    | 422 | `validation_failed` | Some fields are not valid; see `fields` |
+    | 429 | `rate_limited` | Too many requests; see the `Retry-After` header |
+    | 500 | `internal_error` | Something went wrong on the server |
+    | 503 | `unavailable` | A part the request needs is down for now |
+    | 503 | `timeout` | The server gave up waiting; try again |
+
+    An endpoint adds its own codes (for example `receipt_already_used`) in its own
+    description.
+
+servers:
+  - url: /api/v1
+    description: The same server that serves the page or the app
+
+tags:
+  - name: system
+    description: About the server itself
+
+paths:
+  /meta:
+    get:
+      tags: [system]
+      operationId: getMeta
+      summary: Which server is this?
+      description: |
+        Says which server and version is answering. It needs no login. Every part uses it
+        to say hello to the server, and the waiter app uses `time` to notice that the
+        phone's clock is wrong.
+      security: []
+      responses:
+        "200":
+          description: The server's name, version and clock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Meta"
+              example:
+                service: goomcafe-server
+                version: 0.1.0
+                commit: 4f2a9c1d07be
+                api: v1
+                time: "2026-12-08T10:49:04Z"
+        default:
+          $ref: "#/components/responses/Error"
+
+components:
+  responses:
+    Error:
+      description: Any error. See "Errors" at the top of this file.
+      headers:
+        X-Request-ID:
+          description: The ID of this request, also in the body and in the server's log
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: not_found
+              message: There is nothing at this address.
+              request_id: 9f2c1e0a7b3d4c5e8f6a1b2c3d4e5f60
+
+  schemas:
+    Meta:
+      type: object
+      additionalProperties: false
+      required: [service, version, commit, api, time]
+      properties:
+        service:
+          type: string
+          description: Always `goomcafe-server`
+        version:
+          type: string
+          description: The release this installation runs
+        commit:
+          type: string
+          description: The source revision the release was built from
+        api:
+          type: string
+          description: The API version in the path
+          enum: [v1]
+        time:
+          type: string
+          format: date-time
+          description: The server's clock, in UTC
+
+    # Named ApiError, not Error: Dart and TypeScript both have their own Error.
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ApiError"
+
+    ApiError:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            The stable name of the error, in `snake_case`. Screens act on this. New codes
+            can appear in a new release, so treat a code you do not know as a general
+            failure.
+          example: validation_failed
+        message:
+          type: string
+          description: Plain English for developers. Not shown to users.
+        request_id:
+          type: string
+          description: The same ID as the `X-Request-ID` header
+        fields:
+          type: array
+          description: The invalid fields. Present only with `validation_failed`.
+          items:
+            $ref: "#/components/schemas/FieldError"
+        details:
+          type: object
+          description: Extra data. Present only for the codes whose endpoint describes it.
+          additionalProperties: true
+
+    FieldError:
+      type: object
+      additionalProperties: false
+      required: [field, code, message]
+      properties:
+        field:
+          type: string
+          description: The JSON name of the field, with dots for nesting
+          example: items.0.size
+        code:
+          type: string
+          description: Stable, like the error code
+          example: required
+        message:
+          type: string
+          description: Plain English for developers

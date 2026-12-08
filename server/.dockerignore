@@ -1,0 +1,12 @@
+# Keep the build context small, and keep secrets out of image layers.
+bin/
+.env
+.env.*
+!.env.example
+.git
+.idea/
+.vscode/
+*.md
+*.exe
+*.test
+*.out

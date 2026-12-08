@@ -1,0 +1,17 @@
+# Build output
+/bin/
+*.exe
+*.test
+*.out
+
+# Local settings: may hold passwords. Copy .env.example instead.
+.env
+.env.*
+!.env.example
+
+# Editors and the OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

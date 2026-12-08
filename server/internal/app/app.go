@@ -1,0 +1,108 @@
+// Package app puts the server together. It is the only package that knows
+// every other one: it builds the shared parts, hands them to the features,
+// and runs the HTTP server until it is told to stop.
+//
+// Features never import each other and never import app. What one feature
+// needs from another, it declares as a small interface, and app passes the
+// implementation in.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+
+	"goomcafe.et/server/internal/config"
+	"goomcafe.et/server/internal/platform/buildinfo"
+	"goomcafe.et/server/internal/system"
+)
+
+// App is the assembled server.
+type App struct {
+	cfg     config.Config
+	log     *slog.Logger
+	build   buildinfo.Info
+	health  *system.Health
+	handler http.Handler
+}
+
+// New assembles the server. It opens nothing yet.
+func New(cfg config.Config, log *slog.Logger) *App {
+	a := &App{
+		cfg:    cfg,
+		log:    log,
+		build:  buildinfo.Get(),
+		health: system.NewHealth(),
+	}
+	a.handler = a.routes()
+	return a
+}
+
+// Handler returns the server's whole HTTP handler. Tests use it directly.
+func (a *App) Handler() http.Handler { return a.handler }
+
+// Run listens on the configured address and serves until ctx is cancelled.
+func (a *App) Run(ctx context.Context) error {
+	ln, err := net.Listen("tcp", a.cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", a.cfg.HTTPAddr, err)
+	}
+	return a.Serve(ctx, ln)
+}
+
+// Serve serves on ln until ctx is cancelled, then shuts down gracefully:
+// it stops accepting, lets requests in flight finish (up to the shutdown
+// timeout), and returns nil when everything stopped cleanly.
+func (a *App) Serve(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler: a.handler,
+
+		// There is deliberately no ReadTimeout or WriteTimeout. They apply
+		// to every connection, and the open lines (/events) must stay open
+		// for hours. Normal routes get their limit per route instead, from
+		// httpx.Timeout on their group (see routes.go).
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+
+		ErrorLog: slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),
+	}
+
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+
+	a.log.LogAttrs(ctx, slog.LevelInfo, "server started",
+		slog.String("addr", ln.Addr().String()),
+		slog.String("version", a.build.Version),
+		slog.String("commit", a.build.Commit),
+		slog.Any("config", a.cfg))
+
+	select {
+	case err := <-served:
+		// Serve only returns by itself when it cannot go on.
+		return fmt.Errorf("http server: %w", err)
+	case <-ctx.Done():
+	}
+
+	a.log.Info("server stopping")
+	sctx, cancel := context.WithTimeout(context.Background(), a.cfg.ShutdownTimeout)
+	defer cancel()
+
+	// When /events exists, its hub must close its open lines here
+	// (srv.RegisterOnShutdown), or Shutdown waits for them until the timeout.
+	err := srv.Shutdown(sctx)
+	if err != nil {
+		_ = srv.Close()
+		err = fmt.Errorf("graceful shutdown: %w", err)
+	}
+	if serr := <-served; serr != nil && !errors.Is(serr, http.ErrServerClosed) {
+		err = errors.Join(err, fmt.Errorf("http server: %w", serr))
+	}
+
+	a.log.Info("server stopped")
+	return err
+}

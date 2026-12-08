@@ -1,0 +1,6 @@
+# The same line endings on Windows, macOS and Linux. Shell scripts and
+# Dockerfiles with Windows line endings break inside Linux containers.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.apk binary

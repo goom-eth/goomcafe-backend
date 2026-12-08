@@ -1,0 +1,260 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"goomcafe.et/server/internal/config"
+	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/logx"
+)
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// startServer runs the real server on a free port, the way main does, and
+// returns its address, its log and a function that stops it.
+func startServer(t *testing.T) (base string, logs *syncBuffer, stop func() error) {
+	t.Helper()
+	cfg, err := config.Load(func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ShutdownTimeout = 5 * time.Second
+
+	logs = &syncBuffer{}
+	log := logx.New(logs, logx.Options{Level: slog.LevelDebug, Format: logx.FormatJSON})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- New(cfg, log).Serve(ctx, ln) }()
+
+	var once sync.Once
+	var stopErr error
+	stop = func() error {
+		once.Do(func() {
+			cancel()
+			select {
+			case stopErr = <-done:
+			case <-time.After(10 * time.Second):
+				t.Error("the server did not stop")
+			}
+		})
+		return stopErr
+	}
+	t.Cleanup(func() { _ = stop() })
+	return "http://" + ln.Addr().String(), logs, stop
+}
+
+func get(t *testing.T, url string) (*http.Response, []byte) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, body
+}
+
+// The task's "done when": the server starts, and errors come back in the
+// agreed format.
+func TestServerStartsAndAnswers(t *testing.T) {
+	base, logs, stop := startServer(t)
+
+	t.Run("healthz", func(t *testing.T) {
+		resp, body := get(t, base+"/healthz")
+		if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != `{"status":"ok"}` {
+			t.Errorf("status %d body %s", resp.StatusCode, body)
+		}
+	})
+
+	t.Run("readyz", func(t *testing.T) {
+		resp, _ := get(t, base+"/readyz")
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("status = %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("meta says hello", func(t *testing.T) {
+		resp, body := get(t, base+"/api/v1/meta")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d body %s", resp.StatusCode, body)
+		}
+		var meta struct {
+			Service string `json:"service"`
+			API     string `json:"api"`
+		}
+		if err := json.Unmarshal(body, &meta); err != nil {
+			t.Fatal(err)
+		}
+		if meta.Service != "goomcafe-server" || meta.API != "v1" {
+			t.Errorf("meta = %+v", meta)
+		}
+		if resp.Header.Get("Cache-Control") != "no-store" {
+			t.Error("API answers must not be cached")
+		}
+		if resp.Header.Get("X-Request-ID") == "" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("headers = %v", resp.Header)
+		}
+	})
+
+	t.Run("errors come back in the agreed format", func(t *testing.T) {
+		for target, want := range map[string]struct {
+			status int
+			code   apierr.Code
+		}{
+			"/api/v1/does-not-exist": {http.StatusNotFound, apierr.CodeNotFound},
+			"/somewhere/else":        {http.StatusNotFound, apierr.CodeNotFound},
+		} {
+			resp, body := get(t, base+target)
+			var e apierr.Body
+			dec := json.NewDecoder(bytes.NewReader(body))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&e); err != nil {
+				t.Fatalf("%s: not the error format: %v\n%s", target, err, body)
+			}
+			if resp.StatusCode != want.status || e.Error.Code != want.code {
+				t.Errorf("%s: status %d code %s", target, resp.StatusCode, e.Error.Code)
+			}
+			if e.Error.RequestID == "" || e.Error.RequestID != resp.Header.Get("X-Request-ID") {
+				t.Errorf("%s: request_id %q, header %q", target, e.Error.RequestID, resp.Header.Get("X-Request-ID"))
+			}
+			if ct := resp.Header.Get("Content-Type"); ct != "application/json; charset=utf-8" {
+				t.Errorf("%s: Content-Type = %q", target, ct)
+			}
+		}
+
+		req, _ := http.NewRequest(http.MethodPost, base+"/api/v1/meta", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var e apierr.Body
+		if err := json.NewDecoder(resp.Body).Decode(&e); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusMethodNotAllowed || e.Error.Code != apierr.CodeMethodNotAllowed {
+			t.Errorf("POST meta: status %d code %s", resp.StatusCode, e.Error.Code)
+		}
+	})
+
+	if err := stop(); err != nil {
+		t.Errorf("the server did not stop cleanly: %v", err)
+	}
+	out := logs.String()
+	for _, want := range []string{"server started", "server stopping", "server stopped"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log has no %q line:\n%s", want, out)
+		}
+	}
+}
+
+// A request that is being answered when the server is told to stop must
+// still get its answer.
+func TestShutdownLetsRequestsFinish(t *testing.T) {
+	cfg, err := config.Load(func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(cfg, logx.New(io.Discard, logx.Options{}))
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	inner := a.handler
+	a.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			close(started)
+			<-release
+			_, _ = io.WriteString(w, "finished")
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Serve(ctx, ln) }()
+
+	type result struct {
+		body string
+		err  error
+	}
+	got := make(chan result, 1)
+	go func() {
+		resp, err := http.Get("http://" + ln.Addr().String() + "/slow")
+		if err != nil {
+			got <- result{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		got <- result{body: string(b), err: err}
+	}()
+
+	<-started
+	cancel() // "stop", while /slow is still being answered
+	select {
+	case err := <-done:
+		t.Fatalf("the server stopped before the request finished: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+
+	if r := <-got; r.err != nil || r.body != "finished" {
+		t.Errorf("the request in flight got %q, %v", r.body, r.err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("Serve returned %v", err)
+	}
+}
+
+func TestRunFailsWhenThePortIsTaken(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	cfg, _ := config.Load(func(string) (string, bool) { return "", false })
+	cfg.HTTPAddr = ln.Addr().String()
+	err = New(cfg, logx.New(io.Discard, logx.Options{})).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "listen on") {
+		t.Errorf("Run = %v, want a listen error", err)
+	}
+}

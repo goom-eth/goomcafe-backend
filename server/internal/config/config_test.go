@@ -1,0 +1,238 @@
+package config
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"goomcafe.et/server/internal/platform/logx"
+)
+
+func env(vars map[string]string) LookupFunc {
+	return func(key string) (string, bool) {
+		v, ok := vars[key]
+		return v, ok
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	cfg, err := Load(env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Config{
+		Env:             EnvDev,
+		HTTPAddr:        ":8080",
+		LogLevel:        slog.LevelInfo,
+		LogFormat:       logx.FormatText,
+		RequestTimeout:  30 * time.Second,
+		ShutdownTimeout: 20 * time.Second,
+	}
+	if cfg != want {
+		t.Errorf("defaults =\n%+v\nwant\n%+v", cfg, want)
+	}
+}
+
+func TestOverrides(t *testing.T) {
+	cfg, err := Load(env(map[string]string{
+		"GOOMCAFE_ENV":              "prod",
+		"GOOMCAFE_HTTP_ADDR":        "127.0.0.1:9090",
+		"GOOMCAFE_LOG_LEVEL":        "debug",
+		"GOOMCAFE_REQUEST_TIMEOUT":  "45s",
+		"GOOMCAFE_SHUTDOWN_TIMEOUT": " 1m ",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Env != EnvProd || cfg.HTTPAddr != "127.0.0.1:9090" || cfg.LogLevel != slog.LevelDebug ||
+		cfg.RequestTimeout != 45*time.Second || cfg.ShutdownTimeout != time.Minute {
+		t.Errorf("cfg = %+v", cfg)
+	}
+	if cfg.LogFormat != logx.FormatJSON {
+		t.Errorf("LogFormat = %s, want json outside dev", cfg.LogFormat)
+	}
+}
+
+func TestLogFormatCanBeChosen(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"GOOMCAFE_ENV": "prod", "GOOMCAFE_LOG_FORMAT": "text"}))
+	if err != nil || cfg.LogFormat != logx.FormatText {
+		t.Errorf("LogFormat = %s, %v", cfg.LogFormat, err)
+	}
+}
+
+func TestEmptyValueMeansDefault(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"GOOMCAFE_HTTP_ADDR": "  "}))
+	if err != nil || cfg.HTTPAddr != ":8080" {
+		t.Errorf("HTTPAddr = %q, %v", cfg.HTTPAddr, err)
+	}
+}
+
+func TestEveryProblemIsReportedAtOnce(t *testing.T) {
+	_, err := Load(env(map[string]string{
+		"GOOMCAFE_ENV":              "production",
+		"GOOMCAFE_HTTP_ADDR":        "8080",
+		"GOOMCAFE_LOG_LEVEL":        "verbose",
+		"GOOMCAFE_LOG_FORMAT":       "xml",
+		"GOOMCAFE_REQUEST_TIMEOUT":  "soon",
+		"GOOMCAFE_SHUTDOWN_TIMEOUT": "2h",
+	}))
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	for _, key := range Keys() {
+		if !strings.Contains(err.Error(), Prefix+key) {
+			t.Errorf("the error does not mention %s%s:\n%v", Prefix, key, err)
+		}
+	}
+}
+
+func TestBadAddresses(t *testing.T) {
+	for _, addr := range []string{"8080", "localhost", ":http", ":70000", ":-1"} {
+		if _, err := Load(env(map[string]string{"GOOMCAFE_HTTP_ADDR": addr})); err == nil {
+			t.Errorf("address %q should be refused", addr)
+		}
+	}
+	for _, addr := range []string{":0", ":8080", "127.0.0.1:8080", "[::1]:8080"} {
+		if _, err := Load(env(map[string]string{"GOOMCAFE_HTTP_ADDR": addr})); err != nil {
+			t.Errorf("address %q should be accepted: %v", addr, err)
+		}
+	}
+}
+
+func TestUnknownVars(t *testing.T) {
+	got := UnknownVars([]string{
+		"PATH=/usr/bin",
+		"GOOMCAFE_HTTP_ADDR=:8080",
+		"GOOMCAFE_HTTP_ADRR=:9090",
+		"GOOMCAFE_LOGLEVEL=debug",
+	})
+	if len(got) != 2 || got[0] != "GOOMCAFE_HTTP_ADRR" || got[1] != "GOOMCAFE_LOGLEVEL" {
+		t.Errorf("UnknownVars = %v", got)
+	}
+}
+
+func TestConfigLogsItsSettings(t *testing.T) {
+	cfg, _ := Load(env(nil))
+	v := cfg.LogValue()
+	if v.Kind() != slog.KindGroup || len(v.Group()) == 0 {
+		t.Errorf("LogValue = %v, want a group of settings", v)
+	}
+}
+
+func TestParseDotEnv(t *testing.T) {
+	in := "\ufeff# settings for my machine\r\n" +
+		"\n" +
+		"GOOMCAFE_HTTP_ADDR=:9090\r\n" +
+		"export GOOMCAFE_ENV = dev\n" +
+		"GOOMCAFE_LOG_LEVEL=\"debug\"   # quoted\n" +
+		"GOOMCAFE_LOG_FORMAT='text'\n" +
+		"GOOMCAFE_REQUEST_TIMEOUT=45s # a comment\n" +
+		"GOOMCAFE_EMPTY=\n" +
+		"GOOMCAFE_HASH=\"a # b\"\n"
+	got, err := parseDotEnv(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{
+		{"GOOMCAFE_HTTP_ADDR", ":9090"},
+		{"GOOMCAFE_ENV", "dev"},
+		{"GOOMCAFE_LOG_LEVEL", "debug"},
+		{"GOOMCAFE_LOG_FORMAT", "text"},
+		{"GOOMCAFE_REQUEST_TIMEOUT", "45s"},
+		{"GOOMCAFE_EMPTY", ""},
+		{"GOOMCAFE_HASH", "a # b"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("line %d: got %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestParseDotEnvErrorsNeverRepeatTheLine(t *testing.T) {
+	for _, in := range []string{
+		"this is not a setting SECRETVALUE",
+		"1BAD=SECRETVALUE",
+		`GOOMCAFE_X="SECRETVALUE`,
+		`GOOMCAFE_X="a" SECRETVALUE`,
+	} {
+		_, err := parseDotEnv(strings.NewReader(in))
+		if err == nil {
+			t.Errorf("%q should be refused", in)
+			continue
+		}
+		if strings.Contains(err.Error(), "SECRETVALUE") || !strings.Contains(err.Error(), "line 1") {
+			t.Errorf("error %q should name the line and not repeat it", err)
+		}
+	}
+}
+
+func TestLoadDotEnv(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".env")
+	if err := os.WriteFile(path, []byte("GOOMCAFE_TEST_FROM_FILE=file\nGOOMCAFE_TEST_ALREADY_SET=file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOMCAFE_TEST_ALREADY_SET", "shell")
+	t.Setenv("GOOMCAFE_TEST_FROM_FILE", "")
+	os.Unsetenv("GOOMCAFE_TEST_FROM_FILE")
+
+	if err := LoadDotEnv(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("GOOMCAFE_TEST_FROM_FILE"); got != "file" {
+		t.Errorf("a new variable = %q, want it read from the file", got)
+	}
+	if got := os.Getenv("GOOMCAFE_TEST_ALREADY_SET"); got != "shell" {
+		t.Errorf("a set variable = %q, want the shell's value to win", got)
+	}
+	if err := LoadDotEnv(filepath.Join(dir, "missing.env")); err != nil {
+		t.Errorf("a missing file should be fine: %v", err)
+	}
+}
+
+// .env.example is the list people copy. It must name every setting, and what
+// it suggests must load.
+func TestEnvExampleIsComplete(t *testing.T) {
+	path := filepath.Join("..", "..", ".env.example")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range Keys() {
+		if !strings.Contains(string(raw), Prefix+key+"=") {
+			t.Errorf(".env.example does not mention %s%s", Prefix, key)
+		}
+	}
+
+	// Take the commented suggestions as if someone had uncommented them all.
+	uncommented := strings.ReplaceAll(string(raw), "# "+Prefix, Prefix)
+	vars, err := parseDotEnv(strings.NewReader(uncommented))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{}
+	for _, kv := range vars {
+		values[kv[0]] = kv[1]
+	}
+	if unknown := UnknownVars(asEnviron(values)); len(unknown) > 0 {
+		t.Errorf(".env.example names settings the server does not have: %v", unknown)
+	}
+	if _, err := Load(env(values)); err != nil {
+		t.Errorf("the values in .env.example do not load: %v", err)
+	}
+}
+
+func asEnviron(values map[string]string) []string {
+	var out []string
+	for k, v := range values {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
