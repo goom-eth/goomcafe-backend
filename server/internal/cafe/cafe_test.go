@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/cafe"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/access/accesstest"
@@ -22,7 +23,7 @@ import (
 // call asks for the branches as who (nil: nobody logged in).
 func call(database *db.DB, who *actor.Actor) *httptest.ResponseRecorder {
 	root := httpx.NewRouter()
-	cafe.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), database)
+	cafe.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), database, audit.New(nil))
 	rr := httptest.NewRecorder()
 	root.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/branches", nil))
 	return rr
@@ -95,7 +96,7 @@ func TestListBranches(t *testing.T) {
 	// A query in the address changes nothing: the branch comes from the login.
 	root := httpx.NewRouter()
 	waiter := &actor.Actor{StaffID: uuid.New(), Role: actor.RoleWaiter, BranchID: bole}
-	cafe.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(waiter)), database)
+	cafe.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(waiter)), database, audit.New(nil))
 	rr := httptest.NewRecorder()
 	root.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/branches?branch_id="+kazanchis.String()+"&all=true", nil))
 	if got := branches(t, rr); len(got) != 1 || got[0].ID != bole {

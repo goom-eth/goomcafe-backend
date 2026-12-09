@@ -11,6 +11,49 @@ import (
 	"github.com/google/uuid"
 )
 
+const getOwnerForUpdate = `-- name: GetOwnerForUpdate :one
+SELECT id, name, secret_hash, show_setup_tools
+FROM staff
+WHERE id = $1
+  AND role = 'owner'
+FOR UPDATE
+`
+
+type GetOwnerForUpdateRow struct {
+	ID             uuid.UUID
+	Name           string
+	SecretHash     string
+	ShowSetupTools bool
+}
+
+// The owner, locked until the transaction ends: for changing his password
+// or his own settings.
+func (q *Queries) GetOwnerForUpdate(ctx context.Context, id uuid.UUID) (GetOwnerForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getOwnerForUpdate, id)
+	var i GetOwnerForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.SecretHash,
+		&i.ShowSetupTools,
+	)
+	return i, err
+}
+
+const getOwnerSettings = `-- name: GetOwnerSettings :one
+SELECT show_setup_tools
+FROM staff
+WHERE id = $1
+  AND role = 'owner'
+`
+
+func (q *Queries) GetOwnerSettings(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, getOwnerSettings, id)
+	var show_setup_tools bool
+	err := row.Scan(&show_setup_tools)
+	return show_setup_tools, err
+}
+
 const getStaffByID = `-- name: GetStaffByID :one
 SELECT id, branch_id, role, name, token_version, active
 FROM staff
@@ -73,4 +116,44 @@ func (q *Queries) GetStaffByLogin(ctx context.Context, login string) (GetStaffBy
 		&i.Active,
 	)
 	return i, err
+}
+
+const setOwnerPassword = `-- name: SetOwnerPassword :one
+UPDATE staff
+SET secret_hash   = $1,
+    token_version = token_version + 1
+WHERE id = $2
+  AND role = 'owner'
+RETURNING token_version
+`
+
+type SetOwnerPasswordParams struct {
+	SecretHash string
+	ID         uuid.UUID
+}
+
+// A new password ends every token the owner holds. The new version is
+// what the new token carries.
+func (q *Queries) SetOwnerPassword(ctx context.Context, arg SetOwnerPasswordParams) (int32, error) {
+	row := q.db.QueryRow(ctx, setOwnerPassword, arg.SecretHash, arg.ID)
+	var token_version int32
+	err := row.Scan(&token_version)
+	return token_version, err
+}
+
+const setOwnerSettings = `-- name: SetOwnerSettings :exec
+UPDATE staff
+SET show_setup_tools = $1
+WHERE id = $2
+  AND role = 'owner'
+`
+
+type SetOwnerSettingsParams struct {
+	ShowSetupTools bool
+	ID             uuid.UUID
+}
+
+func (q *Queries) SetOwnerSettings(ctx context.Context, arg SetOwnerSettingsParams) error {
+	_, err := q.db.Exec(ctx, setOwnerSettings, arg.ShowSetupTools, arg.ID)
+	return err
 }

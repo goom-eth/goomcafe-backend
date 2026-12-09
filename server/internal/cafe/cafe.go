@@ -1,8 +1,13 @@
 // Package cafe is the cafe's own settings and its branches.
 //
-//	GET /api/v1/branches   the branches the caller works for
+//	GET   /api/v1/cafe                    staff    the cafe's settings
+//	PATCH /api/v1/cafe                    owner    change them
+//	GET   /api/v1/branches                staff    the branches the caller works for
+//	POST  /api/v1/branches                owner    add a branch
+//	PATCH /api/v1/branches/{branch_id}    owner    change a branch, or switch it off
+//	GET   /api/v1/branch-names            manager  where a waiter can be moved
 //
-// Changing the cafe and its branches comes with GOO-86.
+// Every change writes an audit entry in its own transaction.
 //
 // It is also the model of how a feature keeps its queries: queries.sql, and
 // the Go code that sqlc generates from it in cafedb.
@@ -17,68 +22,40 @@
 package cafe
 
 import (
-	"net/http"
-
-	"github.com/google/uuid"
-
+	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/cafe/cafedb"
 	"goomcafe.et/server/internal/platform/access"
-	"goomcafe.et/server/internal/platform/actor"
+	"goomcafe.et/server/internal/platform/apierr"
 	"goomcafe.et/server/internal/platform/db"
-	"goomcafe.et/server/internal/platform/httpx"
+)
+
+// CodeNameTaken answers a branch name that another branch already has. It
+// is in the API contract.
+const CodeNameTaken apierr.Code = "name_taken"
+
+// The audit actions of this package, as the contract lists them.
+const (
+	actionCafeUpdated   = "cafe.updated"
+	actionBranchCreated = "branch.created"
+	actionBranchUpdated = "branch.updated"
+	thingBranch         = "branch"
 )
 
 // Register adds the cafe's routes.
-func Register(api *access.Router, database *db.DB) {
-	h := &handlers{q: cafedb.New(database)}
+func Register(api *access.Router, database *db.DB, log *audit.Log) {
+	h := &handlers{db: database, q: cafedb.New(database), audit: log}
+
+	api.Get(access.Staff, "/cafe", h.getCafe)
+	api.Patch(access.Owner, "/cafe", h.updateCafe)
+
 	api.Get(access.Staff, "/branches", h.listBranches)
+	api.Post(access.Owner, "/branches", h.createBranch)
+	api.Patch(access.Owner, "/branches/{branch_id}", h.updateBranch)
+	api.Get(access.Manager, "/branch-names", h.listBranchNames)
 }
 
 type handlers struct {
-	q *cafedb.Queries
-}
-
-// Branch matches the Branch schema in contract/openapi.yaml.
-type Branch struct {
-	ID      uuid.UUID `json:"id"`
-	Name    string    `json:"name"`
-	Address string    `json:"address"`
-	Active  bool      `json:"active"`
-}
-
-// BranchList matches the BranchList schema in the contract.
-type BranchList struct {
-	Branches []Branch `json:"branches"`
-}
-
-// listBranches answers with the branches the caller works for: every branch
-// for the owner, his own for a manager or a waiter. The branch comes from
-// the login; the request cannot ask for another one.
-func (h *handlers) listBranches(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	caller := actor.Must(ctx)
-
-	var rows []cafedb.Branch
-	if caller.IsOwner() {
-		all, err := h.q.ListBranches(ctx)
-		if err != nil {
-			return err
-		}
-		rows = all
-	} else {
-		// The database does not let a person's branch be deleted, so a
-		// missing row here is a fault, and is answered as one.
-		own, err := h.q.GetBranch(ctx, caller.BranchID)
-		if err != nil {
-			return err
-		}
-		rows = []cafedb.Branch{own}
-	}
-
-	// Never nil: no branches is "[]" in JSON, not "null".
-	list := BranchList{Branches: make([]Branch, 0, len(rows))}
-	for _, b := range rows {
-		list.Branches = append(list.Branches, Branch{ID: b.ID, Name: b.Name, Address: b.Address, Active: b.Active})
-	}
-	return httpx.JSON(w, http.StatusOK, list)
+	db    *db.DB
+	q     *cafedb.Queries
+	audit *audit.Log
 }

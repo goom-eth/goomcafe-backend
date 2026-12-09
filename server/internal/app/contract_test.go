@@ -24,20 +24,6 @@ import (
 // endpoint to the contract, and remove it in the one that builds it. The
 // test below fails if a built endpoint is still listed here.
 var notBuiltYet = []string{
-	// The cafe, its branches, staff and the owner's own: GOO-86.
-	"GET /api/v1/branch-names",
-	"POST /api/v1/branches",
-	"PATCH /api/v1/branches/{branch_id}",
-	"GET /api/v1/branches/{branch_id}/staff",
-	"POST /api/v1/branches/{branch_id}/staff",
-	"GET /api/v1/cafe",
-	"PATCH /api/v1/cafe",
-	"PUT /api/v1/me/password",
-	"GET /api/v1/me/settings",
-	"PATCH /api/v1/me/settings",
-	"PATCH /api/v1/staff/{staff_id}",
-	"POST /api/v1/staff/{staff_id}/move",
-	"PUT /api/v1/staff/{staff_id}/pin",
 	// Joining a waiter's phone: GOO-88.
 	"GET /api/v1/branches/{branch_id}/devices",
 	"POST /api/v1/devices/join",
