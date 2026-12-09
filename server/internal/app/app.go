@@ -4,7 +4,8 @@
 //
 // Features never import each other and never import app. What one feature
 // needs from another, it declares as a small interface, and app passes the
-// implementation in.
+// implementation in. The audit log is the exception: every change writes to
+// it, so every feature imports package audit (ARCHITECTURE.md, section 2.1).
 package app
 
 import (

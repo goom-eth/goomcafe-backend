@@ -24,6 +24,10 @@
 //
 // The log is only added to: the database refuses to change or delete an
 // entry (migrations/00005_audit_log.sql).
+//
+// Every feature imports this package, the one exception to "features do not
+// import each other" (ARCHITECTURE.md, section 2.1). It must therefore never
+// import a feature, nor hold any feature's rules.
 package audit
 
 import (

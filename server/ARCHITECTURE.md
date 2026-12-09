@@ -83,6 +83,10 @@ These are the decisions that are expensive to change later. Each has its reason.
 - When a feature needs something from another (orders need to write a stock movement), it
   declares a small interface for what it needs, and `app` passes the other feature in.
 - `platform/*` never imports a feature.
+- **Two records are the exception: `audit`, and later `events`.** Every change writes to
+  them, inside its own transaction, so every feature imports them directly and receives
+  the `*audit.Log` from `app`. They import no feature in return, and they hold no rule of
+  any feature: only how an entry is written and read.
 
 **Why:** three people add server code in the same sprints. With this rule their work meets
 in one place only, `app/routes.go`, one line each.
