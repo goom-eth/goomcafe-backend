@@ -471,7 +471,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | Issue | Task | Class | Sprint | Does | Needs | Done when |
 |---|---|---|---|---|---|---|
 | GOO-86 | Branches, staff and roles | C | 3 | Bethe | — | Tests cover each role’s rights per branch; a moved waiter sees only the new branch. |
-| GOO-87 | The audit log | G | 3 | Bethe | — | Every change endpoint writes an audit row; rows cannot be edited or deleted. |
+| GOO-87 | The audit log *(part 1 built: the table, which the database keeps from being changed, and the function that writes an entry in the change's transaction; waits for Abreham's review)* | G | 3 | Bethe | — | Every change endpoint writes an audit row; rows cannot be edited or deleted. |
 | GOO-108 | **Partner cafes in Goom Verify** *(in the Goom Verify repositories)* | H | 3 | Abreham | GOO-18 | A partner cafe can be created in Goom Verify and never appears in its reports. |
 | GOO-88 | Joining a waiter phone (server side) and rate limits | B | 3 | Bisrat Beriso | — | A code works once and expires; a removed phone is refused; repeated wrong PINs are slowed down. |
 | GOO-123 | Areas, tables and sticker codes | C | 4 | Bethe | — | An old sticker code stops working once it is replaced. |
