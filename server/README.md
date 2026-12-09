@@ -44,7 +44,8 @@ To log in, and call something that needs a login:
 
 ```
 curl -H 'Content-Type: application/json' -d '{"phone":"0911234567","password":"…"}' http://localhost:8080/api/v1/auth/login/owner
-curl -H 'Authorization: Bearer <the token from the answer>' http://localhost:8080/api/v1/…
+curl -H 'Authorization: Bearer <the token from the answer>' http://localhost:8080/api/v1/me
+curl -H 'Authorization: Bearer <the token from the answer>' http://localhost:8080/api/v1/branches
 ```
 
 ## Test it
@@ -129,8 +130,8 @@ go generate ./...
 ## What CI runs
 
 [`.github/workflows/server.yml`](../.github/workflows/server.yml) runs on every pull
-request that touches `server/`, with a PostgreSQL 16 beside it. Run the same before you
-push, from the `server/` folder:
+request that touches `server/` or `contract/`, with a PostgreSQL 16 beside it. Run the
+same before you push, from the `server/` folder:
 
 ```
 gofmt -l .                                                 prints nothing when all is formatted
@@ -141,9 +142,13 @@ go test -race -count=1 ./...
 go build ./cmd/goomcafe
 ```
 
-CI also starts the built program on a new database (`migrate up`, `serve`, `/readyz`) and
-builds the Docker image. GitHub sets `CI=true`; with it, a test that cannot reach the
-database fails instead of being skipped.
+CI also starts the built program on a new database (`migrate up`, `setup`, `serve`,
+`/readyz`, a login, `/me`, `/branches`) and builds the Docker image. GitHub sets `CI=true`;
+with it, a test that cannot reach the database fails instead of being skipped.
+
+One test, `internal/app/contract_test.go`, compares the server's routes and their levels
+with `contract/openapi.yaml`. A pull request that adds an endpoint to the contract before
+it is built lists it in `notBuiltYet` in that file; the one that builds it removes it.
 
 ## Settings
 

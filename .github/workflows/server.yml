@@ -1,5 +1,6 @@
-# The server's checks. They run on every pull request that touches the server,
-# and again on main after the merge.
+# The server's checks. They run on every pull request that touches the server
+# or the API contract, and again on main after the merge. The contract counts
+# because one of the server's tests compares the route table with it.
 #
 # The same commands are in server/README.md ("What CI runs"), so that anyone
 # can run them before pushing.
@@ -9,11 +10,13 @@ on:
   pull_request:
     paths:
       - "server/**"
+      - "contract/**"
       - ".github/workflows/server.yml"
   push:
     branches: [main]
     paths:
       - "server/**"
+      - "contract/**"
       - ".github/workflows/server.yml"
 
 permissions:
@@ -90,7 +93,7 @@ jobs:
       - name: Build
         run: go build -o /tmp/goomcafe ./cmd/goomcafe
 
-      - name: The program sets up a new database, starts on it, and its owner logs in
+      - name: The program sets up a new database, starts on it, and its owner logs in and is answered
         env:
           GOOMCAFE_DATABASE_URL: postgres://goomcafe:goomcafe@127.0.0.1:5432/goomcafe?sslmode=disable
           GOOMCAFE_HTTP_ADDR: 127.0.0.1:8080
@@ -104,11 +107,14 @@ jobs:
             sleep 0.5
           done
           curl --fail --silent --show-error http://127.0.0.1:8080/readyz
-          # The answer holds a token, so it is not printed.
-          curl --fail --silent --show-error --output /dev/null \
+          # The login's answer holds a token, so it is not printed.
+          token="$(curl --fail --silent --show-error \
             --header 'Content-Type: application/json' \
             --data "{\"phone\":\"0911234567\",\"password\":\"$password\"}" \
-            http://127.0.0.1:8080/api/v1/auth/login/owner
+            http://127.0.0.1:8080/api/v1/auth/login/owner | jq --raw-output .token)"
+          echo "::add-mask::$token"
+          curl --fail --silent --show-error --header "Authorization: Bearer $token" http://127.0.0.1:8080/api/v1/me | jq --exit-status '.role == "owner"'
+          curl --fail --silent --show-error --header "Authorization: Bearer $token" http://127.0.0.1:8080/api/v1/branches | jq --exit-status '.branches == []'
           # Asked to stop, it must finish cleanly: exit code 0.
           kill "$server"
           wait "$server"
