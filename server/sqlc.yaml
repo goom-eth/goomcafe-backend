@@ -1,0 +1,55 @@
+# sqlc turns each feature's SQL into Go.
+#
+#   the schema   migrations/*.sql        (the same files goose applies)
+#   the queries  internal/<feature>/queries.sql
+#   the Go code  internal/<feature>/<feature>db/   (generated: never edit it)
+#
+# After changing a query or a migration:
+#
+#   go generate ./...
+#
+# CI runs "sqlc diff" and fails when the generated code is out of date.
+#
+# To give a feature its own queries, copy the entry under "sql" and change the
+# three paths and the package name. Keep the options the same in every entry,
+# so that the same column has the same Go type everywhere.
+version: "2"
+
+# The same for every feature: IDs are uuid.UUID and times are time.Time. A
+# column that may be NULL becomes a pointer.
+overrides:
+  go:
+    overrides:
+      - db_type: "uuid"
+        go_type:
+          import: "github.com/google/uuid"
+          type: "UUID"
+      - db_type: "uuid"
+        nullable: true
+        go_type:
+          import: "github.com/google/uuid"
+          type: "UUID"
+          pointer: true
+      - db_type: "timestamptz"
+        go_type:
+          import: "time"
+          type: "Time"
+      - db_type: "timestamptz"
+        nullable: true
+        go_type:
+          import: "time"
+          type: "Time"
+          pointer: true
+
+sql:
+  - engine: "postgresql"
+    schema: "migrations"
+    queries: "internal/cafe/queries.sql"
+    gen:
+      go:
+        package: "cafedb"
+        out: "internal/cafe/cafedb"
+        sql_package: "pgx/v5"
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true
