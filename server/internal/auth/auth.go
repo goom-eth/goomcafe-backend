@@ -74,10 +74,11 @@ func New(database *db.DB, opts Options) *Service {
 	}
 }
 
-// Register adds the login routes.
+// Register adds the login routes, and "who am I?".
 func (s *Service) Register(api *access.Router) {
 	api.Post(access.Public, "/auth/login/owner", s.loginOwner)
 	api.Post(access.Public, "/auth/login/staff", s.loginStaff)
+	api.Get(access.Staff, "/me", s.me)
 }
 
 // --- Logging in -------------------------------------------------------------
@@ -179,6 +180,22 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request, login, secret st
 		ExpiresAt: expiresAt,
 		Me:        Me{ID: row.ID, Name: row.Name, Role: role, BranchID: row.BranchID},
 	})
+}
+
+// me answers "who am I?": the caller, as the database has them now. A
+// screen calls it when it starts, to learn the role and the branch.
+func (s *Service) me(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	// The guard has just checked this person. The name is read here, and
+	// not carried from the guard, because the context holds IDs only.
+	row, err := s.q.GetStaffByID(ctx, actor.Must(ctx).StaffID)
+	if db.IsNoRows(err) {
+		return unauthorized("The login is no longer valid.")
+	}
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, Me{ID: row.ID, Name: row.Name, Role: actor.Role(row.Role), BranchID: row.BranchID})
 }
 
 type field struct{ name, value string }

@@ -355,6 +355,35 @@ func TestSetUpThenLogIn(t *testing.T) {
 		t.Error("a login answer must never be cached")
 	}
 
+	// With the token, the two first endpoints answer.
+	authGet := func(path string) (int, string) {
+		req, err := http.NewRequest("GET", base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+login.Token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if status, body := authGet("/api/v1/me"); status != http.StatusOK || !strings.Contains(body, `"role":"owner"`) || !strings.Contains(body, `"branch_id":null`) {
+		t.Errorf("GET /me: status %d body %s", status, body)
+	}
+	// A new installation has no branch yet.
+	if status, body := authGet("/api/v1/branches"); status != http.StatusOK || strings.TrimSpace(body) != `{"branches":[]}` {
+		t.Errorf("GET /branches: status %d body %s", status, body)
+	}
+	// Without the token, neither does.
+	for _, path := range []string{"/api/v1/me", "/api/v1/branches"} {
+		if resp, _ := get(t, base+path); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("GET %s without a token: status %d, want 401", path, resp.StatusCode)
+		}
+	}
+
 	// Nothing of it reaches the log but the owner's ID.
 	out := logs.String()
 	for _, secret := range []string{res.Password, login.Token, "Almaz", "0911234567", "251911234567"} {

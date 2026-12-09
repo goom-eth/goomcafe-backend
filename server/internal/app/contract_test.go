@@ -20,12 +20,10 @@ import (
 // server yet. The contract is written first, so there is always a short
 // time when it is ahead.
 //
-// Remove an entry in the pull request that builds it; the test below fails
-// if a built endpoint is still listed here.
-var notBuiltYet = []string{
-	"GET /api/v1/branches", // GOO-60
-	"GET /api/v1/me",       // GOO-60
-}
+// Add an entry, "GET /api/v1/tables", in the pull request that adds the
+// endpoint to the contract, and remove it in the one that builds it. The
+// test below fails if a built endpoint is still listed here.
+var notBuiltYet = []string{}
 
 var (
 	contractServer = regexp.MustCompile(`^  - url: (/\S*)\s*$`)
