@@ -35,6 +35,7 @@ server/
 │   ├── system/            /healthz, /readyz, /api/v1/meta; also the model of a feature package
 │   ├── auth/              the two logins, the token, and the check on every request
 │   ├── setup/             creates the cafe and the first owner ("goomcafe setup")
+│   ├── audit/             the audit log: one entry per change, in the change's transaction
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited
@@ -61,7 +62,7 @@ only, so they can be shared with the relay as they are.
 |---|---|---|
 | Changing the cafe's settings and its branches | `internal/cafe` (the list of branches is there already) | GOO-86 |
 | Staff and roles | `internal/staff` | GOO-86 |
-| The audit log | `internal/audit` | GOO-87 |
+| Reading the audit log (`GET /audit-log`) | `internal/audit` (writing it is there already) | GOO-87 |
 | Tables, menus, shifts, orders, requests, payments, stock, ratings, reports | one package each under `internal/` | their own tasks |
 | Events and the open lines (`/events`) | `internal/events` | Sprint 6 |
 | Background jobs runner | `internal/platform/jobs` | with the first job |
@@ -82,6 +83,10 @@ These are the decisions that are expensive to change later. Each has its reason.
 - When a feature needs something from another (orders need to write a stock movement), it
   declares a small interface for what it needs, and `app` passes the other feature in.
 - `platform/*` never imports a feature.
+- **Two records are the exception: `audit`, and later `events`.** Every change writes to
+  them, inside its own transaction, so every feature imports them directly and receives
+  the `*audit.Log` from `app`. They import no feature in return, and they hold no rule of
+  any feature: only how an entry is written and read.
 
 **Why:** three people add server code in the same sprints. With this rule their work meets
 in one place only, `app/routes.go`, one line each.
@@ -169,6 +174,12 @@ is only for the day an old app must keep working against a new server.
 - **One action, one transaction.** `database.InTx(ctx, func(tx db.Tx) error { … })` commits
   when the function returns nil and undoes everything otherwise, a panic included. A
   feature that takes part in another feature's action receives that `tx` as an argument.
+- **Every change a manager or the owner makes leaves an audit entry**, written by
+  `audit.Log.Record(ctx, tx, entry)` inside the change's own transaction. Record takes the
+  `tx`, never the database, so the entry cannot be written beside the change by mistake.
+  The database refuses to change or delete an entry. The details say what changed
+  (`{"name": {"from": …, "to": …}}`) and never hold a secret: Record refuses a PIN, a
+  password, a phone's secret, a join code or a token.
 - **The database decides who is first.** Uniqueness, "only one", and "belongs to the same
   branch" are constraints, each with a name. The code tries the write and reads the name of
   the constraint that refused it (`db.IsUnique(err, "staff_login_key")`); it does not look
