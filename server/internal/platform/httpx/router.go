@@ -61,6 +61,10 @@ func (rt *Router) Group(prefix string, mws ...Middleware) *Router {
 	}
 }
 
+// Prefix returns the path under which this router registers: "" for the root,
+// "/api/v1" for the API group.
+func (rt *Router) Prefix() string { return rt.prefix }
+
 // With returns a router at the same prefix with more middleware.
 func (rt *Router) With(mws ...Middleware) *Router { return rt.Group("", mws...) }
 
