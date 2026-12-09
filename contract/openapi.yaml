@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -23,6 +23,15 @@ info:
     - **Answers are never cached** (`Cache-Control: no-store`).
     - **Every answer** carries `X-Request-ID`. Quote it when you report a problem; the same
       ID is in the server's log.
+    - **`PATCH`** changes only the fields that are sent. A field that is left out stays as
+      it is. `null` is accepted only where a field says so, and clears it.
+    - **Things are switched off, not deleted** (`active: false`), so that orders, payments
+      and the log can still point at them. `DELETE` exists only for a phone and a photo.
+    - **Lists are whole.** Phase 1 has no list long enough to need pages.
+    - **Names** are 1 to 80 characters; spaces at the ends are cut. A name in Amharic
+      (`name_am`) is always optional.
+    - **An ID in a path** that is not a UUID answers 404 `not_found`.
+    - **Every change is written to the audit log**, with who made it and when.
 
     ## Errors
 
@@ -67,7 +76,21 @@ info:
     | 503 | `timeout` | The server gave up waiting; try again |
 
     An endpoint adds its own codes (for example `receipt_already_used`) in its own
-    description.
+    description. The own codes of phase 1, setting up a cafe:
+
+    | Status | Code | Meaning |
+    |---|---|---|
+    | 401 | `invalid_credentials` | A login, or the owner's current password, is wrong |
+    | 401 | `join_code_invalid` | A phone's one-time code is wrong, used or too old |
+    | 401 | `device_removed` | This waiter phone was removed, or never joined. It must join again |
+    | 409 | `login_taken` | Somebody already has this login code |
+    | 409 | `name_taken` | A branch, or an area of the branch, already has this name |
+    | 409 | `number_taken` | A table of the branch already has this number |
+    | 409 | `area_in_use` | The area still has tables that are switched on |
+    | 409 | `branch_has_menu` | The branch already serves from another menu |
+    | 409 | `shift_already_open` | Another shift of the branch is open |
+    | 409 | `shift_closed` | The shift is closed and no longer changes |
+    | 422 | `photo_not_allowed` | The file is not a picture the server accepts |
 
     ## Logging in
 
@@ -83,6 +106,21 @@ info:
       stops at `expires_at`.
     - A request with no token, or with one that no longer works, gets 401 `unauthorized`.
       The screen then shows the login again.
+    - Wrong logins are limited. After several wrong tries for one login, or from one
+      address, the answer is 429 `rate_limited` with a `Retry-After` header, and the wait
+      grows with each further try.
+
+    ## Waiter phones
+
+    - **A waiter logs in only from a phone that joined.** A manager makes a one-time code
+      for one waiter (`POST /staff/{staff_id}/join-codes`) and shows it as a QR. The app
+      scans it and joins (`POST /devices/join`).
+    - Joining answers with the phone's own secret, once. The app keeps it and sends it
+      with every login (`device_secret` in `POST /auth/login/staff`). The token of that
+      login belongs to that phone.
+    - A manager can remove a phone (`DELETE /devices/{device_id}`). Its next request gets
+      401 `device_removed`, whatever token it holds, and the app shows the joining screen.
+    - Managers and the owner use the staff pages, which need no joining.
 
     ## Who may call what
 
@@ -100,6 +138,9 @@ info:
     - **The branch comes from the login, never from the request.** A waiter or a manager
       works in one branch. A thing in another branch answers 404 `not_found`, as if it did
       not exist. The owner reaches every branch.
+    - **Managers are the owner's to manage.** A manager adds, changes, moves and switches
+      off the waiters of his branch. Only the owner does that to a manager.
+    - **An endpoint with no login is limited** per address: 429 `rate_limited`.
 
 servers:
   - url: /api/v1
@@ -113,9 +154,23 @@ tags:
   - name: system
     description: About the server itself
   - name: auth
-    description: Logging in, and who is logged in
+    description: Logging in, who is logged in, and the owner's own settings
+  - name: cafe
+    description: The cafe's settings
   - name: branches
     description: The cafe's branches
+  - name: staff
+    description: The managers and waiters of a branch
+  - name: phones
+    description: "Waiter phones: joining, listing and removing them"
+  - name: tables
+    description: Areas, tables and their stickers
+  - name: menus
+    description: Shared menus, each branch's own menu, and what is on them
+  - name: shifts
+    description: Shifts, and which waiter has which tables
+  - name: guest
+    description: What a guest's phone reads, with no login
 
 paths:
   /meta:
@@ -199,14 +254,19 @@ paths:
       description: |
         A manager or a waiter logs in with the code his manager gave him and his PIN.
 
+        **A waiter's phone must have joined** (see "Waiter phones" above): the app sends
+        the phone's `device_secret` with the code and the PIN. A manager sends none.
+
         Own error codes:
 
         | Status | Code | Meaning |
         |---|---|---|
         | 401 | `invalid_credentials` | The code or the PIN is wrong |
+        | 401 | `device_removed` | The code and the PIN are right, and this phone was removed or its secret is not known. The app shows the joining screen |
 
         The answer is the same whether the code is unknown, the PIN is wrong or the person
-        is switched off.
+        is switched off. A waiter who sends no `device_secret` also gets
+        `invalid_credentials`.
       security: []
       requestBody:
         required: true
@@ -287,6 +347,1583 @@ paths:
                     active: false
         default:
           $ref: "#/components/responses/Error"
+    post:
+      tags: [branches]
+      operationId: createBranch
+      summary: Add a branch
+      x-access-level: owner
+      description: |
+        The new branch is switched on and empty: no staff, no tables, no menu.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `name_taken` | A branch has this name, switched off or not. Capital and small letters are the same |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BranchCreate"
+            example:
+              name: Piassa
+              address: Piassa, opposite the cinema
+      responses:
+        "201":
+          description: The new branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me/password:
+    put:
+      tags: [auth]
+      operationId: changeMyPassword
+      summary: Change the owner's password
+      x-access-level: owner
+      description: |
+        The owner changes his own password. `goomcafe setup` made the first one.
+
+        Every login he holds stops working. The answer is a new login, so the screen that
+        asked stays logged in.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 401 | `invalid_credentials` | `current_password` is wrong |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordChange"
+            example:
+              current_password: K7MP-2QXA-9RTD-HW4N
+              new_password: correct horse battery staple
+      responses:
+        "200":
+          description: Changed. A new login.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me/settings:
+    get:
+      tags: [auth]
+      operationId: getMySettings
+      summary: The owner's own settings
+      x-access-level: owner
+      description: |
+        Settings that belong to the owner's account, so that they follow him to another
+        screen.
+      responses:
+        "200":
+          description: The settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OwnerSettings"
+              example:
+                show_setup_tools: false
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      tags: [auth]
+      operationId: updateMySettings
+      summary: Change the owner's own settings
+      x-access-level: owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OwnerSettingsUpdate"
+            example:
+              show_setup_tools: true
+      responses:
+        "200":
+          description: The settings, as they are now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OwnerSettings"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /cafe:
+    get:
+      tags: [cafe]
+      operationId: getCafe
+      summary: The cafe's settings
+      x-access-level: staff
+      description: |
+        The cafe's name, languages, calendar and VAT rate. Every screen reads them when it
+        starts: the calendar decides how dates are shown, and the VAT rate how a bill is
+        split.
+      responses:
+        "200":
+          description: The cafe
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cafe"
+              example:
+                name: Entoto Cafe
+                address: Bole road, Addis Ababa
+                languages: [am, en]
+                calendar: ethiopian
+                vat_rate_bp: 1500
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      tags: [cafe]
+      operationId: updateCafe
+      summary: Change the cafe's settings
+      x-access-level: owner
+      description: |
+        A new VAT rate counts from the next order. Orders and payments already made keep
+        the rate they were made with.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CafeUpdate"
+            example:
+              vat_rate_bp: 1500
+      responses:
+        "200":
+          description: The cafe, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cafe"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branch-names:
+    get:
+      tags: [branches]
+      operationId: listBranchNames
+      summary: The names of every branch that is switched on
+      x-access-level: manager
+      description: |
+        Only the ID and the name of each branch, ordered by name. A manager needs it to
+        choose where a waiter moves to; `GET /branches` gives him his own branch only.
+      responses:
+        "200":
+          description: The names
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchNameList"
+              example:
+                branches:
+                  - id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    name: Bole
+                  - id: 7f1e3d5c-9b8a-4c6d-8e2f-1a3b5c7d9e0f
+                    name: Piassa
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    patch:
+      tags: [branches]
+      operationId: updateBranch
+      summary: Change a branch, or switch it off
+      x-access-level: owner
+      description: |
+        Switching a branch off (`active: false`) closes it to guests: its stickers answer
+        `not_found`. Nothing is deleted, and it can be switched on again.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `name_taken` | Another branch has this name. Capital and small letters are the same |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BranchUpdate"
+            example:
+              address: Bole road, next to the stadium
+      responses:
+        "200":
+          description: The branch, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/staff:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [staff]
+      operationId: listStaff
+      summary: The managers and waiters of a branch
+      x-access-level: manager
+      description: |
+        Everyone who works in the branch, switched off or not, ordered by name. The owner
+        belongs to no branch and is in no list.
+      responses:
+        "200":
+          description: The people
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [staff]
+      operationId: createStaff
+      summary: Add a manager or a waiter to a branch
+      x-access-level: manager
+      description: |
+        The person logs in with the `code` and the `pin`. When `code` is left out, the
+        server makes a free one.
+
+        A manager adds waiters. **Only the owner adds a manager:** a manager who sends
+        `role: manager` gets 403 `forbidden`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `login_taken` | Somebody has this code, in any branch, switched off or not |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffCreate"
+            example:
+              name: Dawit Bekele
+              role: waiter
+              pin: "4821"
+      responses:
+        "201":
+          description: The new person
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Staff"
+              example:
+                id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                role: waiter
+                name: Dawit Bekele
+                code: "1042"
+                active: true
+        default:
+          $ref: "#/components/responses/Error"
+
+  /staff/{staff_id}:
+    parameters:
+      - $ref: "#/components/parameters/StaffID"
+    patch:
+      tags: [staff]
+      operationId: updateStaff
+      summary: Change a person, or switch them off
+      x-access-level: manager
+      description: |
+        Switching a person off (`active: false`) ends every login they hold, at once. The
+        old logins do not come back when the person is switched on again.
+
+        A manager changes the waiters of his branch. **Only the owner changes a manager.**
+        The owner himself is not reached here: his ID answers `not_found`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffUpdate"
+            example:
+              active: false
+      responses:
+        "200":
+          description: The person, as they are now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Staff"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /staff/{staff_id}/pin:
+    parameters:
+      - $ref: "#/components/parameters/StaffID"
+    put:
+      tags: [staff]
+      operationId: resetStaffPin
+      summary: Give a person a new PIN
+      x-access-level: manager
+      description: |
+        Every login the person holds stops working, at once. Their phone stays joined: they
+        log in again with the new PIN.
+
+        A manager does this for the waiters of his branch. **Only the owner does it for a
+        manager.**
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PinReset"
+            example:
+              pin: "7305"
+      responses:
+        "204":
+          description: Done. No body.
+        default:
+          $ref: "#/components/responses/Error"
+
+  /staff/{staff_id}/move:
+    parameters:
+      - $ref: "#/components/parameters/StaffID"
+    post:
+      tags: [staff]
+      operationId: moveStaff
+      summary: Move a person to another branch
+      x-access-level: manager
+      description: |
+        The person belongs to the new branch from this moment. Every login they hold stops
+        working; they log in again and see only the new branch. Their phone stays joined.
+        They are taken off the tables of every shift of the old branch that is not closed.
+
+        A manager moves a waiter of his branch, to any branch that is switched on
+        (`GET /branch-names`). After that the waiter is no longer his to see. **Only the
+        owner moves a manager.**
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 422 | `validation_failed` | `branch_id`: no such branch, a branch that is switched off, or the branch the person is already in |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffMove"
+            example:
+              branch_id: 7f1e3d5c-9b8a-4c6d-8e2f-1a3b5c7d9e0f
+      responses:
+        "200":
+          description: The person, in the new branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Staff"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /staff/{staff_id}/join-codes:
+    parameters:
+      - $ref: "#/components/parameters/StaffID"
+    post:
+      tags: [phones]
+      operationId: createJoinCode
+      summary: Make a one-time code for a waiter's phone
+      x-access-level: manager
+      description: |
+        The manager's page shows `url` as a QR. The waiter scans it in the app, and the
+        phone joins as his (`POST /devices/join`).
+
+        - The code works **once**, and only for a short time: `expires_at` says until when.
+        - A new code for the same waiter ends his earlier code that was not used.
+        - The code is shown in this answer only. The server keeps a hash of it.
+        - Only a waiter who is switched on gets a code. Managers and the owner use the
+          staff pages, which need no joining. Anyone else answers 409 `conflict`.
+      responses:
+        "201":
+          description: The code
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinCode"
+              example:
+                code: Q7K2-M9PD-4XTN
+                url: https://entoto.goomcafe.et/join/Q7K2-M9PD-4XTN
+                expires_at: "2026-12-08T10:59:04Z"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /devices/join:
+    post:
+      tags: [phones]
+      operationId: joinDevice
+      summary: Join a waiter's phone with a one-time code
+      x-access-level: public
+      description: |
+        The app sends the code it read from the manager's QR. The answer holds the phone's
+        own secret, **once**. The app keeps it in the phone's protected storage and sends
+        it with every login.
+
+        It needs no login, so it is limited: too many tries from one address get 429
+        `rate_limited`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 401 | `join_code_invalid` | The code is wrong, used or too old. One answer for all three |
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinRequest"
+            example:
+              code: Q7K2-M9PD-4XTN
+              label: Samsung Galaxy A14
+      responses:
+        "201":
+          description: The phone joined
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinResponse"
+              example:
+                device_id: 5c8e2f1a-7b3d-4a6c-9e0f-1d2b3c4a5e6f
+                device_secret: gD4mVt0q3yJ8bZk1Rw6nXc9sHf2aLp5uEi7oTyQm
+                staff:
+                  id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                  name: Dawit Bekele
+                  code: "1042"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/devices:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [phones]
+      operationId: listDevices
+      summary: The phones that joined, for a branch
+      x-access-level: manager
+      description: |
+        The phones of the people who work in the branch now, newest first. A removed phone
+        is not listed.
+      responses:
+        "200":
+          description: The phones
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceList"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /devices/{device_id}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    delete:
+      tags: [phones]
+      operationId: removeDevice
+      summary: Remove a phone
+      x-access-level: manager
+      description: |
+        For a lost phone, or a waiter who left. The phone's next request gets 401
+        `device_removed`, whatever login it holds. To use it again it joins again.
+
+        Removing a phone that is already removed answers `not_found`.
+      responses:
+        "204":
+          description: Removed. No body.
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/areas:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [tables]
+      operationId: listAreas
+      summary: The areas of a branch
+      x-access-level: staff
+      description: Every area, switched off or not, in the order the branch shows them.
+      responses:
+        "200":
+          description: The areas
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AreaList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [tables]
+      operationId: createArea
+      summary: Add an area to a branch
+      x-access-level: manager
+      description: |
+        An area is a part of the branch: "Terrace", "Upstairs".
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `name_taken` | An area of this branch that is switched on has this name |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AreaCreate"
+            example:
+              name: Terrace
+              name_am: በረንዳ
+      responses:
+        "201":
+          description: The new area
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Area"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /areas/{area_id}:
+    parameters:
+      - $ref: "#/components/parameters/AreaID"
+    patch:
+      tags: [tables]
+      operationId: updateArea
+      summary: Change an area, or switch it off
+      x-access-level: manager
+      description: |
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `name_taken` | An area of this branch that is switched on has this name |
+        | 409 | `area_in_use` | The area still has tables that are switched on. Move them or switch them off first |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AreaUpdate"
+            example:
+              sort_order: 2
+      responses:
+        "200":
+          description: The area, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Area"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/tables:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [tables]
+      operationId: listTables
+      summary: The tables of a branch
+      x-access-level: staff
+      description: |
+        Every table, switched off or not, by number. A table's sticker is not here; see
+        `GET /branches/{branch_id}/stickers`.
+      responses:
+        "200":
+          description: The tables
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [tables]
+      operationId: createTable
+      summary: Add a table to a branch
+      x-access-level: manager
+      description: |
+        The server makes the table's sticker code: long, random, and unlike any other in
+        the cafe.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `number_taken` | A table of this branch that is switched on has this number |
+        | 422 | `validation_failed` | `area_id`: no such area in this branch, or it is switched off |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TableCreate"
+            example:
+              area_id: 9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d
+              number: 7
+      responses:
+        "201":
+          description: The new table
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Table"
+              example:
+                id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                area_id: 9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d
+                number: 7
+                active: true
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    patch:
+      tags: [tables]
+      operationId: updateTable
+      summary: Change a table, or switch it off
+      x-access-level: manager
+      description: |
+        A table that is switched off opens nothing: its sticker answers `not_found`. It is
+        taken off every shift that is not closed.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `number_taken` | A table of this branch that is switched on has this number |
+        | 422 | `validation_failed` | `area_id`: no such area in this branch, or it is switched off |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TableUpdate"
+            example:
+              number: 8
+      responses:
+        "200":
+          description: The table, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Table"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/sticker:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [tables]
+      operationId: replaceSticker
+      summary: Give a table a new sticker code
+      x-access-level: manager
+      description: |
+        For a sticker that was lost, or one that somebody misuses. The table gets a new
+        code, and **the old one opens nothing from this moment**. Print the new sticker
+        and put it on the table.
+      responses:
+        "200":
+          description: The table's new sticker
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sticker"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/stickers:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [tables]
+      operationId: listStickers
+      summary: What to print on each table's sticker
+      x-access-level: manager
+      description: |
+        One entry for each table that is switched on, by number: the address its sticker
+        opens. The page draws each `url` as a QR and prints the sheet.
+
+        **Open (point 10 of the backend plan):** where the sheet is made. This contract
+        follows the suggestion: on the page. If the server is to make a PDF instead, one
+        endpoint is added for it and this one stays.
+      responses:
+        "200":
+          description: The stickers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StickerList"
+              example:
+                stickers:
+                  - table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                    number: 7
+                    area_id: 9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d
+                    url: https://entoto.goomcafe.et/t/k3Vq9ZtR7mXw2LpB
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menus:
+    get:
+      tags: [menus]
+      operationId: listMenus
+      summary: The menus the caller may work on
+      x-access-level: manager
+      description: |
+        Without what is on them, ordered by name. A manager gets the shared menus and the
+        menus of his branch. The owner gets every menu.
+      responses:
+        "200":
+          description: The menus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuSummaryList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [menus]
+      operationId: createMenu
+      summary: Make a new, empty menu
+      x-access-level: manager
+      description: |
+        With `branch_id: null` it is a **shared menu**: it belongs to no branch, nobody is
+        served from it, and it can be given to branches
+        (`POST /menus/{menu_id}/give`). With a branch it is that branch's own menu.
+
+        A manager makes a shared menu, or a menu for his own branch.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `branch_has_menu` | The branch already has a menu that is switched on. A branch serves from one menu |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MenuCreate"
+            example:
+              name: Entoto menu
+              branch_id: null
+      responses:
+        "201":
+          description: The new menu
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuSummary"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menus/{menu_id}:
+    parameters:
+      - $ref: "#/components/parameters/MenuID"
+    get:
+      tags: [menus]
+      operationId: getMenu
+      summary: A menu, with everything on it
+      x-access-level: manager
+      description: |
+        The menu with its categories and items, switched off or not, each list in the
+        order the menu shows it. A manager reads a shared menu or a menu of his branch.
+      responses:
+        "200":
+          description: The menu
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Menu"
+              example:
+                id: b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e
+                name: Entoto menu
+                branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                source_menu_id: a0b1c2d3-e4f5-4a6b-9c8d-7e6f5a4b3c2d
+                active: true
+                categories:
+                  - id: d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7a
+                    menu_id: b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e
+                    name: Hot drinks
+                    name_am: ትኩስ መጠጦች
+                    sort_order: 0
+                    active: true
+                items:
+                  - id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                    menu_id: b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e
+                    category_id: d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7a
+                    name: Macchiato
+                    name_am: ማኪያቶ
+                    price_cents: 4500
+                    photo_url: /photos/3f9c0a7e51d2.jpg
+                    sold_out: false
+                    sort_order: 0
+                    active: true
+                    sizes:
+                      - id: a7b8c9d0-e1f2-4a3b-8c4d-5e6f7a8b9c0d
+                        item_id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                        name: Small
+                        name_am: ትንሽ
+                        price_cents: 4500
+                        sort_order: 0
+                        active: true
+                      - id: b8c9d0e1-f2a3-4b4c-9d5e-6f7a8b9c0d1e
+                        item_id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                        name: Large
+                        name_am: ትልቅ
+                        price_cents: 6000
+                        sort_order: 1
+                        active: true
+                    options:
+                      - id: c9d0e1f2-a3b4-4c5d-8e6f-7a8b9c0d1e2f
+                        item_id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                        name: No sugar
+                        name_am: null
+                        extra_price_cents: 0
+                        sort_order: 0
+                        active: true
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      tags: [menus]
+      operationId: updateMenu
+      summary: Rename a menu, or switch it off
+      x-access-level: manager
+      description: |
+        A branch whose menu is switched off has no menu: its guests see an empty one.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `branch_has_menu` | Switching this menu on, while the branch has another menu that is switched on |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MenuUpdate"
+            example:
+              name: Entoto menu 2027
+      responses:
+        "200":
+          description: The menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuSummary"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menus/{menu_id}/give:
+    parameters:
+      - $ref: "#/components/parameters/MenuID"
+    post:
+      tags: [menus]
+      operationId: giveMenu
+      summary: Give a shared menu to branches
+      x-access-level: manager
+      description: |
+        Each branch gets **its own copy**. From then on the copy is the branch's: editing
+        it changes neither the shared menu nor another branch.
+
+        The owner gives it to any branch. A manager gives it to his own branch only;
+        another branch in `branch_ids` answers `not_found`.
+
+        **Open (point 9 of the backend plan):** what happens to a branch that already has
+        a menu. This contract follows the suggestion:
+
+        | The branch | What happens | `outcome` |
+        |---|---|---|
+        | has no menu that is switched on | It gets a copy | `created` |
+        | has a copy of this shared menu | What is new in the shared menu is added. The branch's own prices, edits and sold-out marks stay | `updated` |
+        | has a menu that did not come from this shared menu | Nothing. Its menu is never replaced | `refused` |
+
+        Only a shared menu can be given; another menu answers 409 `conflict`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MenuGive"
+            example:
+              branch_ids:
+                - 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                - 7f1e3d5c-9b8a-4c6d-8e2f-1a3b5c7d9e0f
+      responses:
+        "200":
+          description: What happened in each branch, in the order they were asked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuGiveResult"
+              example:
+                results:
+                  - branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    outcome: created
+                    menu_id: b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e
+                    items_added: 30
+                  - branch_id: 7f1e3d5c-9b8a-4c6d-8e2f-1a3b5c7d9e0f
+                    outcome: updated
+                    menu_id: c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f
+                    items_added: 2
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/menu:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [menus]
+      operationId: getBranchMenu
+      summary: The menu a branch serves from
+      x-access-level: staff
+      description: |
+        The branch's menu that is switched on, with everything on it, switched off or not.
+        The waiter app reads it; the guest page has its own, smaller reading
+        (`GET /guest/tables/{sticker_code}`).
+
+        A branch with no menu that is switched on answers `not_found`.
+      responses:
+        "200":
+          description: The menu
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Menu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menus/{menu_id}/categories:
+    parameters:
+      - $ref: "#/components/parameters/MenuID"
+    post:
+      tags: [menus]
+      operationId: createMenuCategory
+      summary: Add a category to a menu
+      x-access-level: manager
+      description: A category groups items on the menu, "Hot drinks" for example.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MenuCategoryCreate"
+            example:
+              name: Hot drinks
+              name_am: ትኩስ መጠጦች
+      responses:
+        "201":
+          description: The new category
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuCategory"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menu-categories/{category_id}:
+    parameters:
+      - $ref: "#/components/parameters/CategoryID"
+    patch:
+      tags: [menus]
+      operationId: updateMenuCategory
+      summary: Change a category, or switch it off
+      x-access-level: manager
+      description: |
+        A category that is switched off is not shown to guests, and neither are its items.
+        The items themselves are not changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MenuCategoryUpdate"
+            example:
+              sort_order: 1
+      responses:
+        "200":
+          description: The category, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuCategory"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menus/{menu_id}/items:
+    parameters:
+      - $ref: "#/components/parameters/MenuID"
+    post:
+      tags: [menus]
+      operationId: createMenuItem
+      summary: Add an item to a menu
+      x-access-level: manager
+      description: |
+        The price includes VAT. Sizes and options are added afterwards, each with its own
+        request.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 422 | `validation_failed` | `category_id`: no such category on this menu |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MenuItemCreate"
+            example:
+              category_id: d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7a
+              name: Macchiato
+              name_am: ማኪያቶ
+              price_cents: 4500
+      responses:
+        "201":
+          description: The new item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuItem"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menu-items/{item_id}:
+    parameters:
+      - $ref: "#/components/parameters/ItemID"
+    patch:
+      tags: [menus]
+      operationId: updateMenuItem
+      summary: Change an item, mark it sold out, or switch it off
+      x-access-level: manager
+      description: |
+        - `sold_out: true` keeps the item on the guest's menu, marked, and it cannot be
+          ordered. It stays so until somebody sets it back.
+        - `active: false` takes the item off the menu.
+
+        A new price counts from the next order. Orders already made keep theirs.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 422 | `validation_failed` | `category_id`: no such category on this item's menu |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MenuItemUpdate"
+            example:
+              sold_out: true
+      responses:
+        "200":
+          description: The item, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuItem"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menu-items/{item_id}/photo:
+    parameters:
+      - $ref: "#/components/parameters/ItemID"
+    put:
+      tags: [menus]
+      operationId: setMenuItemPhoto
+      summary: Set an item's photo
+      x-access-level: manager
+      description: |
+        The body is the picture itself, not JSON. Send it with its own `Content-Type`.
+
+        - JPEG, PNG or WebP. The server looks at the content, not at the file name or the
+          `Content-Type`.
+        - At most 5 MB.
+        - The server stores its own copy under a random name. A new photo replaces the
+          old one.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 413 | `body_too_large` | The picture is over the size limit |
+        | 422 | `photo_not_allowed` | The body is not a JPEG, PNG or WebP picture, or it is damaged |
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/png:
+            schema:
+              type: string
+              format: binary
+          image/webp:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The item, with its new `photo_url`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MenuItem"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [menus]
+      operationId: removeMenuItemPhoto
+      summary: Remove an item's photo
+      x-access-level: manager
+      description: An item that has no photo answers 204 too.
+      responses:
+        "204":
+          description: The item has no photo now. No body.
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menu-items/{item_id}/sizes:
+    parameters:
+      - $ref: "#/components/parameters/ItemID"
+    post:
+      tags: [menus]
+      operationId: createItemSize
+      summary: Add a size to an item
+      x-access-level: manager
+      description: |
+        A size has its own price, VAT included: small 45.00, large 60.00. An item with
+        sizes is sold at the price of the size the guest picks, and its own `price_cents`
+        is not used.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemSizeCreate"
+            example:
+              name: Large
+              name_am: ትልቅ
+              price_cents: 6000
+      responses:
+        "201":
+          description: The new size
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemSize"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /item-sizes/{size_id}:
+    parameters:
+      - $ref: "#/components/parameters/SizeID"
+    patch:
+      tags: [menus]
+      operationId: updateItemSize
+      summary: Change a size, or switch it off
+      x-access-level: manager
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemSizeUpdate"
+            example:
+              price_cents: 6500
+      responses:
+        "200":
+          description: The size, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemSize"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menu-items/{item_id}/options:
+    parameters:
+      - $ref: "#/components/parameters/ItemID"
+    post:
+      tags: [menus]
+      operationId: createItemOption
+      summary: Add an option to an item
+      x-access-level: manager
+      description: |
+        An option is something the guest may add or leave out: "No onion", "Extra injera".
+        Its extra price is added to the item's price, and may be 0.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemOptionCreate"
+            example:
+              name: Extra injera
+              name_am: ተጨማሪ እንጀራ
+              extra_price_cents: 1000
+      responses:
+        "201":
+          description: The new option
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemOption"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /item-options/{option_id}:
+    parameters:
+      - $ref: "#/components/parameters/OptionID"
+    patch:
+      tags: [menus]
+      operationId: updateItemOption
+      summary: Change an option, or switch it off
+      x-access-level: manager
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemOptionUpdate"
+            example:
+              extra_price_cents: 1500
+      responses:
+        "200":
+          description: The option, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemOption"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/shifts:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [shifts]
+      operationId: listShifts
+      summary: The shifts of a branch
+      x-access-level: manager
+      description: |
+        Every planned shift, the open one, and the last 20 closed ones, newest first. Each
+        with its table assignments.
+      responses:
+        "200":
+          description: The shifts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShiftList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [shifts]
+      operationId: createShift
+      summary: Plan a shift
+      x-access-level: manager
+      description: |
+        The new shift is `planned`: it has no tables yet and nothing follows it. Set its
+        tables (`PUT /shifts/{shift_id}/assignments`), then open it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShiftCreate"
+            example:
+              name: Evening
+      responses:
+        "201":
+          description: The new shift
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shift"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/shifts/current:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [shifts]
+      operationId: getCurrentShift
+      summary: The shift that is open now
+      x-access-level: staff
+      description: |
+        The branch's open shift, with which waiter has which tables. The waiter app reads
+        it to show a waiter his tables. `shift` is `null` when no shift is open.
+
+        **Open (point 8 of the backend plan):** what "the current shift" is. This contract
+        follows the suggestion: the shift a manager opened and has not closed. If shifts
+        are to follow the clock instead, a shift gets a start and an end time, and the two
+        endpoints that open and close one go away.
+      responses:
+        "200":
+          description: The open shift, or none
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CurrentShift"
+              example:
+                shift:
+                  id: e5f6a7b8-c9d0-4e1f-a2b3-c4d5e6f7a8b9
+                  branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                  name: Evening
+                  state: open
+                  opened_at: "2026-12-08T14:00:12Z"
+                  closed_at: null
+                  assignments:
+                    - table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                      staff_id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+        default:
+          $ref: "#/components/responses/Error"
+
+  /shifts/{shift_id}:
+    parameters:
+      - $ref: "#/components/parameters/ShiftID"
+    get:
+      tags: [shifts]
+      operationId: getShift
+      summary: A shift, with its table assignments
+      x-access-level: manager
+      responses:
+        "200":
+          description: The shift
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shift"
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      tags: [shifts]
+      operationId: updateShift
+      summary: Rename a shift
+      x-access-level: manager
+      description: |
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `shift_closed` | The shift is closed. A closed shift is a record and does not change |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShiftUpdate"
+            example:
+              name: Evening (holiday)
+      responses:
+        "200":
+          description: The shift, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shift"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /shifts/{shift_id}/assignments:
+    parameters:
+      - $ref: "#/components/parameters/ShiftID"
+    put:
+      tags: [shifts]
+      operationId: setShiftAssignments
+      summary: Set which waiter has which tables in a shift
+      x-access-level: manager
+      description: |
+        The body is the **whole** list: it replaces the one before. A table that is left
+        out has no waiter in this shift.
+
+        - A table is in the list at most once: in one shift, a table has one waiter.
+        - It works on a planned shift and on the open one. On the open shift it is how a
+          table moves to another waiter during service.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `shift_closed` | The shift is closed |
+        | 422 | `validation_failed` | A table twice; a table or a waiter that is not of this branch, or is switched off; a person who is not a waiter. `field` names the entry, `assignments.3.staff_id` for example |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShiftAssignments"
+            example:
+              assignments:
+                - table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                  staff_id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                - table_id: 4f5a6b7c-8d9e-4f0a-b1c2-d3e4f5a6b7c8
+                  staff_id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+      responses:
+        "200":
+          description: The shift, with its new assignments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shift"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /shifts/{shift_id}/open:
+    parameters:
+      - $ref: "#/components/parameters/ShiftID"
+    post:
+      tags: [shifts]
+      operationId: openShift
+      summary: Open a shift
+      x-access-level: manager
+      description: |
+        From this moment its assignments say whose each table is. A branch has one open
+        shift at a time. Opening a shift that is already open answers 200 and changes
+        nothing.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `shift_already_open` | Another shift of the branch is open. Close it first |
+        | 409 | `shift_closed` | The shift is closed. A closed shift is not opened again |
+      responses:
+        "200":
+          description: The shift, now open
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shift"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /shifts/{shift_id}/close:
+    parameters:
+      - $ref: "#/components/parameters/ShiftID"
+    post:
+      tags: [shifts]
+      operationId: closeShift
+      summary: Close a shift
+      x-access-level: manager
+      description: |
+        Until another shift is opened, no table has a waiter. A planned shift that is not
+        needed can be closed without ever being opened. Closing a shift that is already
+        closed answers 200 and changes nothing.
+      responses:
+        "200":
+          description: The shift, now closed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shift"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/tables/{sticker_code}:
+    parameters:
+      - $ref: "#/components/parameters/StickerCode"
+    get:
+      tags: [guest]
+      operationId: getGuestTable
+      summary: The table a sticker opens, and its menu
+      x-access-level: public
+      description: |
+        What the guest page shows when a guest scans a table's sticker: the cafe, the
+        branch, the table, and the branch's menu. Only what is switched on is in it.
+
+        It needs no login, so it is limited: too many requests from one address get 429
+        `rate_limited`.
+
+        A code that was replaced, a table or a branch that is switched off, and a code that
+        never existed all answer `not_found`.
+      security: []
+      responses:
+        "200":
+          description: The table and its menu
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestTable"
+              example:
+                cafe:
+                  name: Entoto Cafe
+                  languages: [am, en]
+                branch:
+                  name: Bole
+                table:
+                  number: 7
+                  area_name: Terrace
+                  area_name_am: በረንዳ
+                menu:
+                  categories:
+                    - id: d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7a
+                      name: Hot drinks
+                      name_am: ትኩስ መጠጦች
+                    - id: e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b
+                      name: Food
+                      name_am: ምግብ
+                  items:
+                    - id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                      category_id: d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7a
+                      name: Macchiato
+                      name_am: ማኪያቶ
+                      price_cents: 4500
+                      photo_url: /photos/3f9c0a7e51d2.jpg
+                      sold_out: false
+                      sizes:
+                        - id: a7b8c9d0-e1f2-4a3b-8c4d-5e6f7a8b9c0d
+                          name: Small
+                          name_am: ትንሽ
+                          price_cents: 4500
+                        - id: b8c9d0e1-f2a3-4b4c-9d5e-6f7a8b9c0d1e
+                          name: Large
+                          name_am: ትልቅ
+                          price_cents: 6000
+                      options:
+                        - id: c9d0e1f2-a3b4-4c5d-8e6f-7a8b9c0d1e2f
+                          name: No sugar
+                          name_am: null
+                          extra_price_cents: 0
+                    - id: 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+                      category_id: e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b
+                      name: Tibs
+                      name_am: ጥብስ
+                      price_cents: 48000
+                      photo_url: null
+                      sold_out: true
+                      sizes: []
+                      options:
+                        - id: 1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e
+                          name: Extra injera
+                          name_am: ተጨማሪ እንጀራ
+                          extra_price_cents: 1000
+        default:
+          $ref: "#/components/responses/Error"
 
 components:
   securitySchemes:
@@ -297,6 +1934,99 @@ components:
       description: |
         The token from a login. Screens treat it as an opaque string: they store it, send
         it and never read inside it.
+
+  parameters:
+    BranchID:
+      name: branch_id
+      in: path
+      required: true
+      description: |
+        A branch. For a manager or a waiter it must be his own: another branch answers
+        404 `not_found`.
+      schema:
+        type: string
+        format: uuid
+    StaffID:
+      name: staff_id
+      in: path
+      required: true
+      description: A manager or a waiter
+      schema:
+        type: string
+        format: uuid
+    DeviceID:
+      name: device_id
+      in: path
+      required: true
+      description: A phone that joined
+      schema:
+        type: string
+        format: uuid
+    AreaID:
+      name: area_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TableID:
+      name: table_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MenuID:
+      name: menu_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CategoryID:
+      name: category_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ItemID:
+      name: item_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    SizeID:
+      name: size_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    OptionID:
+      name: option_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ShiftID:
+      name: shift_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    StickerCode:
+      name: sticker_code
+      in: path
+      required: true
+      description: The random part of the address a table's sticker opens
+      schema:
+        type: string
+        minLength: 12
+        maxLength: 64
 
   responses:
     Error:
@@ -369,6 +2099,14 @@ components:
           format: password
           description: The PIN, as digits
           example: "4821"
+        device_secret:
+          type: string
+          format: password
+          maxLength: 128
+          description: |
+            The secret this phone got when it joined (`POST /devices/join`). The waiter app
+            always sends it; the staff pages never do. It comes with joining a phone
+            (GOO-88): until that is built, the server refuses the field.
 
     LoginResponse:
       type: object
@@ -435,6 +2173,1230 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Branch"
+
+    # --- The owner's own -----------------------------------------------------
+
+    PasswordChange:
+      type: object
+      additionalProperties: false
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+          format: password
+        new_password:
+          type: string
+          format: password
+          minLength: 10
+          maxLength: 72
+          description: At least 10 characters
+
+    OwnerSettings:
+      type: object
+      additionalProperties: false
+      required: [show_setup_tools]
+      properties:
+        show_setup_tools:
+          type: boolean
+          description: |
+            Whether the owner's pages also show the managers' screens. `false` until he
+            switches it on.
+
+    OwnerSettingsUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        show_setup_tools:
+          type: boolean
+
+    # --- The cafe and its branches -------------------------------------------
+
+    Language:
+      type: string
+      enum: [en, am]
+      description: "`en` is English, `am` is Amharic"
+
+    Calendar:
+      type: string
+      enum: [ethiopian, gregorian]
+      description: The calendar for dates on pages and reports
+
+    Cafe:
+      type: object
+      additionalProperties: false
+      required: [name, address, languages, calendar, vat_rate_bp]
+      properties:
+        name:
+          type: string
+        address:
+          type: string
+          description: Empty when none was entered
+        languages:
+          type: array
+          description: The languages the guest page offers. The first one is shown first.
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Language"
+        calendar:
+          $ref: "#/components/schemas/Calendar"
+        vat_rate_bp:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: |
+            The VAT rate in hundredths of a percent: `1500` is 15%. VAT is inside every
+            price. The VAT part of a price is `price × rate ÷ (10000 + rate)`.
+
+    CafeUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        address:
+          type: string
+          maxLength: 200
+        languages:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Language"
+        calendar:
+          $ref: "#/components/schemas/Calendar"
+        vat_rate_bp:
+          type: integer
+          minimum: 0
+          maximum: 10000
+
+    BranchCreate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        address:
+          type: string
+          maxLength: 200
+          description: Left out means empty
+
+    BranchUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        address:
+          type: string
+          maxLength: 200
+        active:
+          type: boolean
+
+    BranchName:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+
+    BranchNameList:
+      type: object
+      additionalProperties: false
+      required: [branches]
+      properties:
+        branches:
+          type: array
+          items:
+            $ref: "#/components/schemas/BranchName"
+
+    # --- Staff ---------------------------------------------------------------
+
+    StaffRole:
+      type: string
+      enum: [manager, waiter]
+      description: The roles of people who belong to a branch. The owner belongs to none.
+
+    Staff:
+      type: object
+      additionalProperties: false
+      required: [id, branch_id, role, name, code, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        role:
+          $ref: "#/components/schemas/StaffRole"
+        name:
+          type: string
+        code:
+          type: string
+          description: What the person types to log in, with the PIN
+          example: "1042"
+        active:
+          type: boolean
+          description: "`false` when the person has been switched off and cannot log in"
+
+    StaffList:
+      type: object
+      additionalProperties: false
+      required: [staff]
+      properties:
+        staff:
+          type: array
+          items:
+            $ref: "#/components/schemas/Staff"
+
+    StaffCreate:
+      type: object
+      additionalProperties: false
+      required: [name, role, pin]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        role:
+          $ref: "#/components/schemas/StaffRole"
+        code:
+          type: string
+          pattern: "^[A-Za-z0-9]{2,12}$"
+          description: |
+            2 to 12 letters or digits. Capital and small letters are the same. Left out:
+            the server makes a free code of 4 digits. A code never changes, and stays
+            taken after the person is switched off.
+        pin:
+          type: string
+          format: password
+          pattern: "^[0-9]{4}$"
+          description: 4 digits
+
+    StaffUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        active:
+          type: boolean
+
+    PinReset:
+      type: object
+      additionalProperties: false
+      required: [pin]
+      properties:
+        pin:
+          type: string
+          format: password
+          pattern: "^[0-9]{4}$"
+          description: 4 digits
+
+    StaffMove:
+      type: object
+      additionalProperties: false
+      required: [branch_id]
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+          description: The branch the person moves to
+
+    # --- Waiter phones -------------------------------------------------------
+
+    JoinCode:
+      type: object
+      additionalProperties: false
+      required: [code, url, expires_at]
+      properties:
+        code:
+          type: string
+          description: The one-time code
+        url:
+          type: string
+          format: uri
+          description: |
+            What the QR holds: the cafe's address with the code at its end. The app takes
+            the code from it.
+        expires_at:
+          type: string
+          format: date-time
+          description: When the code stops working, used or not
+
+    JoinRequest:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 8
+          maxLength: 64
+          description: The code from the manager's QR. Dashes and small letters are accepted.
+        label:
+          type: string
+          maxLength: 60
+          description: What the phone calls itself ("Samsung Galaxy A14"), for the manager's list
+
+    JoinResponse:
+      type: object
+      additionalProperties: false
+      required: [device_id, device_secret, staff]
+      properties:
+        device_id:
+          type: string
+          format: uuid
+        device_secret:
+          type: string
+          format: password
+          description: |
+            The phone's own secret. It is in this answer only; the server keeps a hash.
+            The app keeps it in the phone's protected storage, sends it with every login,
+            and never shows it.
+        staff:
+          $ref: "#/components/schemas/JoinedStaff"
+
+    JoinedStaff:
+      type: object
+      additionalProperties: false
+      required: [id, name, code]
+      description: Whose phone this is now. The app shows the name and asks for the PIN.
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        code:
+          type: string
+          description: The waiter's login code, so that he types only his PIN
+
+    Device:
+      type: object
+      additionalProperties: false
+      required: [id, staff_id, label, joined_at, last_seen_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        staff_id:
+          type: string
+          format: uuid
+          description: Whose phone it is
+        label:
+          type: string
+          description: What the phone called itself when it joined. Empty when it said nothing.
+        joined_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the phone last logged in. `null` when it has not yet.
+
+    DeviceList:
+      type: object
+      additionalProperties: false
+      required: [devices]
+      properties:
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/Device"
+
+    # --- Areas, tables and stickers ------------------------------------------
+
+    Area:
+      type: object
+      additionalProperties: false
+      required: [id, branch_id, name, name_am, sort_order, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+          description: The name in Amharic. `null` when none was entered.
+        sort_order:
+          type: integer
+          description: Lower comes first
+        active:
+          type: boolean
+
+    AreaList:
+      type: object
+      additionalProperties: false
+      required: [areas]
+      properties:
+        areas:
+          type: array
+          items:
+            $ref: "#/components/schemas/Area"
+
+    AreaCreate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+        sort_order:
+          type: integer
+          minimum: 0
+          description: Left out means after the last one
+
+    AreaUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+          description: "`null` clears it"
+        sort_order:
+          type: integer
+          minimum: 0
+        active:
+          type: boolean
+
+    Table:
+      type: object
+      additionalProperties: false
+      required: [id, branch_id, area_id, number, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        area_id:
+          type: string
+          format: uuid
+        number:
+          type: integer
+          description: The number on the sticker and on every screen
+        active:
+          type: boolean
+
+    TableList:
+      type: object
+      additionalProperties: false
+      required: [tables]
+      properties:
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/Table"
+
+    TableCreate:
+      type: object
+      additionalProperties: false
+      required: [area_id, number]
+      properties:
+        area_id:
+          type: string
+          format: uuid
+        number:
+          type: integer
+          minimum: 1
+          maximum: 9999
+
+    TableUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        area_id:
+          type: string
+          format: uuid
+        number:
+          type: integer
+          minimum: 1
+          maximum: 9999
+        active:
+          type: boolean
+
+    Sticker:
+      type: object
+      additionalProperties: false
+      required: [table_id, number, area_id, url]
+      properties:
+        table_id:
+          type: string
+          format: uuid
+        number:
+          type: integer
+        area_id:
+          type: string
+          format: uuid
+        url:
+          type: string
+          format: uri
+          description: |
+            The address the sticker opens: the cafe's address, `/t/`, and the table's
+            sticker code. Draw it as a QR.
+
+    StickerList:
+      type: object
+      additionalProperties: false
+      required: [stickers]
+      properties:
+        stickers:
+          type: array
+          items:
+            $ref: "#/components/schemas/Sticker"
+
+    # --- Menus ---------------------------------------------------------------
+
+    MenuSummary:
+      type: object
+      additionalProperties: false
+      required: [id, name, branch_id, source_menu_id, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The branch the menu belongs to. `null` for a shared menu.
+        source_menu_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The shared menu this copy was made from. `null` when it was not copied.
+        active:
+          type: boolean
+
+    MenuSummaryList:
+      type: object
+      additionalProperties: false
+      required: [menus]
+      properties:
+        menus:
+          type: array
+          items:
+            $ref: "#/components/schemas/MenuSummary"
+
+    MenuCreate:
+      type: object
+      additionalProperties: false
+      required: [name, branch_id]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: "`null` makes a shared menu. It must be sent, so that a shared menu is never made by mistake."
+
+    MenuUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        active:
+          type: boolean
+
+    Menu:
+      type: object
+      additionalProperties: false
+      required: [id, name, branch_id, source_menu_id, active, categories, items]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: "`null` for a shared menu"
+        source_menu_id:
+          type: string
+          format: uuid
+          nullable: true
+        active:
+          type: boolean
+        categories:
+          type: array
+          description: In the order the menu shows them
+          items:
+            $ref: "#/components/schemas/MenuCategory"
+        items:
+          type: array
+          description: Every item of the menu, in the order its category shows them
+          items:
+            $ref: "#/components/schemas/MenuItem"
+
+    MenuCategory:
+      type: object
+      additionalProperties: false
+      required: [id, menu_id, name, name_am, sort_order, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        menu_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        sort_order:
+          type: integer
+        active:
+          type: boolean
+
+    MenuCategoryCreate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+        sort_order:
+          type: integer
+          minimum: 0
+          description: Left out means after the last one
+
+    MenuCategoryUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+          description: "`null` clears it"
+        sort_order:
+          type: integer
+          minimum: 0
+        active:
+          type: boolean
+
+    MenuItem:
+      type: object
+      additionalProperties: false
+      required: [id, menu_id, category_id, name, name_am, price_cents, photo_url, sold_out, sort_order, active, sizes, options]
+      properties:
+        id:
+          type: string
+          format: uuid
+        menu_id:
+          type: string
+          format: uuid
+        category_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            The price in cents, VAT included. Not used when the item has a size that is
+            switched on: it is then sold at the size's price.
+        photo_url:
+          type: string
+          nullable: true
+          description: |
+            Where the photo is, as a path on the same server (`/photos/3f9c0a7e51d2.jpg`).
+            `null` when the item has none. It needs no login to open.
+        sold_out:
+          type: boolean
+        sort_order:
+          type: integer
+        active:
+          type: boolean
+        sizes:
+          type: array
+          description: In the order the item shows them. Empty for an item with one price.
+          items:
+            $ref: "#/components/schemas/ItemSize"
+        options:
+          type: array
+          description: In the order the item shows them
+          items:
+            $ref: "#/components/schemas/ItemOption"
+
+    MenuItemCreate:
+      type: object
+      additionalProperties: false
+      required: [category_id, name, price_cents]
+      properties:
+        category_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+        sort_order:
+          type: integer
+          minimum: 0
+          description: Left out means after the last one of its category
+
+    MenuItemUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        category_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+          description: "`null` clears it"
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+        sold_out:
+          type: boolean
+        sort_order:
+          type: integer
+          minimum: 0
+        active:
+          type: boolean
+
+    ItemSize:
+      type: object
+      additionalProperties: false
+      required: [id, item_id, name, name_am, price_cents, sort_order, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The item's price in this size, in cents, VAT included
+        sort_order:
+          type: integer
+        active:
+          type: boolean
+
+    ItemSizeCreate:
+      type: object
+      additionalProperties: false
+      required: [name, price_cents]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+        sort_order:
+          type: integer
+          minimum: 0
+          description: Left out means after the last one
+
+    ItemSizeUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+          description: "`null` clears it"
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+        sort_order:
+          type: integer
+          minimum: 0
+        active:
+          type: boolean
+
+    ItemOption:
+      type: object
+      additionalProperties: false
+      required: [id, item_id, name, name_am, extra_price_cents, sort_order, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        extra_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What the option adds to the price, in cents, VAT included. May be 0.
+        sort_order:
+          type: integer
+        active:
+          type: boolean
+
+    ItemOptionCreate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+        extra_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+          description: Left out means 0
+        sort_order:
+          type: integer
+          minimum: 0
+          description: Left out means after the last one
+
+    ItemOptionUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+          description: "`null` clears it"
+        extra_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+        sort_order:
+          type: integer
+          minimum: 0
+        active:
+          type: boolean
+
+    MenuGive:
+      type: object
+      additionalProperties: false
+      required: [branch_ids]
+      properties:
+        branch_ids:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+
+    MenuGiveResult:
+      type: object
+      additionalProperties: false
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/MenuGiveBranchResult"
+
+    MenuGiveBranchResult:
+      type: object
+      additionalProperties: false
+      required: [branch_id, outcome, menu_id, items_added]
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+        outcome:
+          type: string
+          enum: [created, updated, refused]
+          description: See the table in `POST /menus/{menu_id}/give`
+        menu_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The branch's copy. `null` when the outcome is `refused`.
+        items_added:
+          type: integer
+          minimum: 0
+          description: How many items the branch's menu gained
+
+    # --- Shifts --------------------------------------------------------------
+
+    ShiftState:
+      type: string
+      enum: [planned, open, closed]
+      description: |
+        `planned`: made, not yet opened. `open`: its assignments say whose each table is.
+        `closed`: over; a record that no longer changes.
+
+    Shift:
+      type: object
+      additionalProperties: false
+      required: [id, branch_id, name, state, opened_at, closed_at, assignments]
+      properties:
+        id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Evening
+        state:
+          $ref: "#/components/schemas/ShiftState"
+        opened_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: "`null` when the shift was never opened"
+        closed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: "`null` until the shift is closed"
+        assignments:
+          type: array
+          description: Which waiter has which tables. A table that is not in it has no waiter.
+          items:
+            $ref: "#/components/schemas/TableAssignment"
+
+    ShiftList:
+      type: object
+      additionalProperties: false
+      required: [shifts]
+      properties:
+        shifts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Shift"
+
+    ShiftCreate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+
+    ShiftUpdate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+
+    TableAssignment:
+      type: object
+      additionalProperties: false
+      required: [table_id, staff_id]
+      properties:
+        table_id:
+          type: string
+          format: uuid
+        staff_id:
+          type: string
+          format: uuid
+          description: The waiter who has the table
+
+    ShiftAssignments:
+      type: object
+      additionalProperties: false
+      required: [assignments]
+      properties:
+        assignments:
+          type: array
+          description: The whole list. An empty list takes every table from every waiter.
+          items:
+            $ref: "#/components/schemas/TableAssignment"
+
+    CurrentShift:
+      type: object
+      additionalProperties: false
+      required: [shift]
+      properties:
+        shift:
+          nullable: true
+          description: "`null` when no shift is open"
+          allOf:
+            - $ref: "#/components/schemas/Shift"
+
+    # --- What a guest's phone reads ------------------------------------------
+
+    GuestTable:
+      type: object
+      additionalProperties: false
+      required: [cafe, branch, table, menu]
+      properties:
+        cafe:
+          $ref: "#/components/schemas/GuestCafe"
+        branch:
+          $ref: "#/components/schemas/GuestBranch"
+        table:
+          $ref: "#/components/schemas/GuestTableInfo"
+        menu:
+          $ref: "#/components/schemas/GuestMenu"
+
+    GuestCafe:
+      type: object
+      additionalProperties: false
+      required: [name, languages]
+      properties:
+        name:
+          type: string
+        languages:
+          type: array
+          description: The languages the page offers. The first one is shown first.
+          items:
+            $ref: "#/components/schemas/Language"
+
+    GuestBranch:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+
+    GuestTableInfo:
+      type: object
+      additionalProperties: false
+      required: [number, area_name, area_name_am]
+      properties:
+        number:
+          type: integer
+        area_name:
+          type: string
+        area_name_am:
+          type: string
+          nullable: true
+
+    GuestMenu:
+      type: object
+      additionalProperties: false
+      required: [categories, items]
+      description: |
+        Only what is switched on, in the order to show it. Both lists are empty when the
+        branch has no menu.
+      properties:
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/GuestMenuCategory"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/GuestMenuItem"
+
+    GuestMenuCategory:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+
+    GuestMenuItem:
+      type: object
+      additionalProperties: false
+      required: [id, category_id, name, name_am, price_cents, photo_url, sold_out, sizes, options]
+      properties:
+        id:
+          type: string
+          format: uuid
+        category_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: In cents, VAT included. Not used when `sizes` is not empty.
+        photo_url:
+          type: string
+          nullable: true
+        sold_out:
+          type: boolean
+          description: Shown, marked, and not to be ordered
+        sizes:
+          type: array
+          items:
+            $ref: "#/components/schemas/GuestItemSize"
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/GuestItemOption"
+
+    GuestItemSize:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am, price_cents]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+
+    GuestItemOption:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am, extra_price_cents]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        extra_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+
+    # --- Errors --------------------------------------------------------------
 
     # Named ApiError, not Error: Dart and TypeScript both have their own Error.
     ErrorResponse:
