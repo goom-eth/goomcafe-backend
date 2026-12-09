@@ -1,0 +1,35 @@
+# The development database: PostgreSQL 16, as a cafe's installation runs it.
+#
+#   docker compose up -d      start it
+#   docker compose down       stop it; the data stays
+#   docker compose down -v    stop it and delete the data
+#
+# For your own machine and for CI only. The name and password below are not
+# secrets: the port is open to this machine alone. A cafe's server gets its
+# own, from goomcafe-install.
+
+name: goomcafe-dev
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: goomcafe
+      POSTGRES_PASSWORD: goomcafe
+      POSTGRES_DB: goomcafe
+      # The server stores and sends UTC. A session that assumed another time
+      # zone would only hide mistakes.
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "127.0.0.1:${GOOMCAFE_DEV_DB_PORT:-5432}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U goomcafe -d goomcafe"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  db-data:

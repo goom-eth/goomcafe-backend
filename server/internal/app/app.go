@@ -18,26 +18,45 @@ import (
 
 	"goomcafe.et/server/internal/config"
 	"goomcafe.et/server/internal/platform/buildinfo"
+	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/system"
 )
+
+// Deps are the parts of the outside world the server uses. main opens the
+// real ones and closes them after the server has stopped; a test passes its
+// own (dbtest.New for the database).
+//
+// The next ones belong here too, so that tests can replace them: the clock,
+// the Goom Verify client, the buzz relay client.
+type Deps struct {
+	// DB is the database, open and at the version this program needs.
+	DB *db.DB
+}
 
 // App is the assembled server.
 type App struct {
 	cfg     config.Config
 	log     *slog.Logger
 	build   buildinfo.Info
+	db      *db.DB
 	health  *system.Health
 	handler http.Handler
 }
 
-// New assembles the server. It opens nothing yet.
-func New(cfg config.Config, log *slog.Logger) *App {
+// New assembles the server around its dependencies. It opens nothing itself.
+func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
+	if deps.DB == nil {
+		// A mistake in the program, not something that can happen at run time.
+		panic("app.New: Deps.DB is required")
+	}
 	a := &App{
 		cfg:    cfg,
 		log:    log,
 		build:  buildinfo.Get(),
+		db:     deps.DB,
 		health: system.NewHealth(),
 	}
+	a.health.Add("db", a.db.Check)
 	a.handler = a.routes()
 	return a
 }

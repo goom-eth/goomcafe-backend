@@ -1,0 +1,119 @@
+# The server's checks. They run on every pull request that touches the server,
+# and again on main after the merge.
+#
+# The same commands are in server/README.md ("What CI runs"), so that anyone
+# can run them before pushing.
+name: server
+
+on:
+  pull_request:
+    paths:
+      - "server/**"
+      - ".github/workflows/server.yml"
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - ".github/workflows/server.yml"
+
+permissions:
+  contents: read
+
+# A new push to the same branch stops the run of the push before it.
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Check, test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+
+    services:
+      # The tests create a database of their own for each test on this server.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: goomcafe
+          POSTGRES_PASSWORD: goomcafe
+          POSTGRES_DB: goomcafe
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U goomcafe -d goomcafe"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      # GitHub sets CI=true, so a test that cannot reach the database fails
+      # instead of being skipped.
+      GOOMCAFE_TEST_DATABASE_URL: postgres://goomcafe:goomcafe@127.0.0.1:5432/goomcafe?sslmode=disable
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: |
+            server/go.sum
+            server/tools/go.sum
+
+      - name: Code is formatted
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt on:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Generated queries are current
+        # Fails when a query or a migration changed and "go generate ./..."
+        # was not run.
+        run: CGO_ENABLED=0 go tool -modfile=tools/go.mod sqlc diff
+
+      - name: Test
+        run: go test -race -count=1 ./...
+
+      - name: Build
+        run: go build -o /tmp/goomcafe ./cmd/goomcafe
+
+      - name: The program migrates a new database and starts on it
+        env:
+          GOOMCAFE_DATABASE_URL: postgres://goomcafe:goomcafe@127.0.0.1:5432/goomcafe?sslmode=disable
+          GOOMCAFE_HTTP_ADDR: 127.0.0.1:8080
+        run: |
+          /tmp/goomcafe migrate up
+          /tmp/goomcafe serve &
+          server=$!
+          for i in $(seq 1 20); do
+            if /tmp/goomcafe healthcheck 2>/dev/null; then break; fi
+            sleep 0.5
+          done
+          curl --fail --silent --show-error http://127.0.0.1:8080/readyz
+          # Asked to stop, it must finish cleanly: exit code 0.
+          kill "$server"
+          wait "$server"
+
+  image:
+    name: Docker image builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image
+        run: docker build --build-arg VERSION=ci --build-arg COMMIT="${GITHUB_SHA}" -t goomcafe-server:ci server
+      - name: The image runs
+        run: docker run --rm goomcafe-server:ci version

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"goomcafe.et/server/internal/platform/dbtest"
 )
 
 func TestCommands(t *testing.T) {
@@ -17,6 +19,9 @@ func TestCommands(t *testing.T) {
 		{[]string{"help"}, 0, "Usage: goomcafe", ""},
 		{[]string{"--help"}, 0, "Usage: goomcafe", ""},
 		{[]string{"migrate-everything"}, 2, "", `unknown command "migrate-everything"`},
+		{[]string{"migrate"}, 2, "", `"goomcafe migrate up"`},
+		{[]string{"migrate", "sideways"}, 2, "", `"goomcafe migrate up"`},
+		{[]string{"migrate", "up", "now"}, 2, "", `"goomcafe migrate up"`},
 	}
 	for _, c := range cases {
 		var stdout, stderr bytes.Buffer
@@ -59,5 +64,115 @@ func TestHealthcheckFailsWhenNothingListens(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "not alive") {
 		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+// command runs one command with the given database and returns what it
+// printed.
+func command(t *testing.T, databaseURL string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	t.Chdir(t.TempDir()) // no .env here
+	t.Setenv("GOOMCAFE_DATABASE_URL", databaseURL)
+	var out, errOut bytes.Buffer
+	code = run(args, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+// The task's "done when", through the program's own commands: migrations run
+// up and down on a clean database.
+func TestMigrateCommands(t *testing.T) {
+	url := dbtest.NewEmptyURL(t)
+
+	code, stdout, stderr := command(t, url, "migrate", "status")
+	if code != 0 || !strings.Contains(stdout, "pending") || !strings.Contains(stdout, "the database is at version 0") {
+		t.Fatalf("status on a new database: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = command(t, url, "migrate", "up")
+	if code != 0 || !strings.Contains(stdout, "applied  00001_") || strings.Contains(stdout, "at version 0;") {
+		t.Fatalf("up: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = command(t, url, "migrate", "up")
+	if code != 0 || !strings.Contains(stdout, "nothing to apply") {
+		t.Errorf("a second up: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = command(t, url, "migrate", "status")
+	if code != 0 || strings.Contains(stdout, "pending") || !strings.Contains(stdout, "applied 20") {
+		t.Errorf("status after up: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = command(t, url, "migrate", "down")
+	if code != 0 || !strings.Contains(stdout, "undone   0") {
+		t.Errorf("down: exit %d\n%s%s", code, stdout, stderr)
+	}
+	code, stdout, _ = command(t, url, "migrate", "status")
+	if code != 0 || strings.Count(stdout, "pending") != 1 {
+		t.Errorf("status after one down should show one pending migration:\n%s", stdout)
+	}
+}
+
+// Going down deletes what the migration created, data included. On the live
+// database that is never a command away.
+func TestMigrateDownIsRefusedInProd(t *testing.T) {
+	url := dbtest.NewURL(t)
+	t.Setenv("GOOMCAFE_ENV", "prod")
+
+	code, stdout, stderr := command(t, url, "migrate", "down")
+	if code != 1 || !strings.Contains(stderr, "refused in prod") {
+		t.Errorf("down in prod: exit %d\n%s%s", code, stdout, stderr)
+	}
+	// Nothing was undone.
+	code, stdout, _ = command(t, url, "migrate", "status")
+	if code != 0 || strings.Contains(stdout, "pending") {
+		t.Errorf("after the refusal every migration should still be applied:\n%s", stdout)
+	}
+	// Up is allowed in prod: it is how a release reaches the database.
+	if code, stdout, stderr := command(t, url, "migrate", "up"); code != 0 {
+		t.Errorf("up in prod: exit %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+// The server never migrates by itself, and never runs on a database of
+// another version.
+func TestServeRefusesADatabaseOfAnotherVersion(t *testing.T) {
+	url := dbtest.NewEmptyURL(t) // version 0
+	t.Setenv("GOOMCAFE_HTTP_ADDR", "127.0.0.1:0")
+
+	code, stdout, stderr := command(t, url, "serve")
+	if code != 1 || !strings.Contains(stdout, "goomcafe migrate up") {
+		t.Errorf("serve on an unmigrated database: exit %d\n%s%s", code, stdout, stderr)
+	}
+	if strings.Contains(stdout, "server started") {
+		t.Errorf("the server started on an unmigrated database:\n%s", stdout)
+	}
+}
+
+// No database: stop at once, say so, and never print the password.
+func TestCommandsFailWithoutADatabase(t *testing.T) {
+	const nowhere = "postgres://cafe:S3CRETPW@127.0.0.1:1/cafe?sslmode=disable&connect_timeout=2"
+	t.Setenv("GOOMCAFE_HTTP_ADDR", "127.0.0.1:0")
+
+	for _, args := range [][]string{{"serve"}, {"migrate", "up"}, {"migrate", "status"}} {
+		code, stdout, stderr := command(t, nowhere, args...)
+		all := stdout + stderr
+		if code != 1 || !strings.Contains(all, "cannot use the database") {
+			t.Errorf("%v with no database: exit %d\n%s", args, code, all)
+		}
+		if strings.Contains(all, "S3CRETPW") {
+			t.Errorf("%v: the output shows the password:\n%s", args, all)
+		}
+	}
+}
+
+func TestABadDatabaseAddressIsNeverRepeated(t *testing.T) {
+	code, stdout, stderr := command(t, "mysql://cafe:S3CRETPW@db/cafe", "migrate", "up")
+	all := stdout + stderr
+	if code != 1 || !strings.Contains(all, "GOOMCAFE_DATABASE_URL") {
+		t.Errorf("exit %d\n%s", code, all)
+	}
+	if strings.Contains(all, "S3CRETPW") {
+		t.Errorf("the output shows the password:\n%s", all)
 	}
 }

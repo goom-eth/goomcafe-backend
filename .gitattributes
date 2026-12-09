@@ -1,0 +1,4 @@
+# Text files are stored and checked out with LF line endings on every machine.
+# gofmt and the "generated code is current" check compare bytes, so a file
+# that arrives with Windows line endings would fail both.
+* text=auto eol=lf

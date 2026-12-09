@@ -326,8 +326,8 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 
 | Issue | Task | Class | Sprint | Does | Needs | Done when |
 |---|---|---|---|---|---|---|
-| GOO-11 | Go project skeleton *(built; waits for CI and review)* | A | 1 | Bethe | — | The server starts locally and in CI; errors come back in the agreed format. |
-| GOO-14 | PostgreSQL, migrations and queries | A | 1 | Bethe | — | Migrations run up and down on a clean database; sqlc code is generated in CI. |
+| GOO-11 | Go project skeleton *(built; CI runs it; waits for Abreham's review)* | A | 1 | Bethe | — | The server starts locally and in CI; errors come back in the agreed format. |
+| GOO-14 | PostgreSQL, migrations and queries *(built; CI runs it; waits for Abreham's review)* | A | 1 | Bethe | — | Migrations run up and down on a clean database; sqlc code is generated in CI. |
 | GOO-18 | **Release the 29 waiting Goom Verify backend commits** *(in the Goom Verify repositories)* | H | 1 | Abreham | — | The commits are live in Goom Verify production with nothing broken for current users. |
 | GOO-24 | **Goom Cafe repository, branch rules and CI** | J | 1 | Abreham | — | Every pull request runs CI for all parts; main is protected and green. |
 | GOO-26 | **OpenAPI tooling and client generation** | I | 1 | Abreham | — | A contract change regenerates both clients in CI; an invalid contract fails CI. |

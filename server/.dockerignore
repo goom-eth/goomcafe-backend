@@ -10,3 +10,8 @@ bin/
 *.exe
 *.test
 *.out
+
+# Only for development: the dev database, and the tools that generate code.
+compose.yaml
+tools/
+sqlc.yaml

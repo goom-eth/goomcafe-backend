@@ -1,13 +1,18 @@
 # syntax=docker/dockerfile:1
 
 # The Goom Cafe core as one small image: a single static program, no shell,
-# not running as root.
+# not running as root. The database's migrations are inside the program.
 #
 # Build from the server/ folder:
 #
 #   docker build -t goomcafe-server --build-arg VERSION=0.1.0 .
+#
+# It needs GOOMCAFE_DATABASE_URL to run. Bring the database to the program's
+# version first, with the same image:
+#
+#   docker run --rm -e GOOMCAFE_DATABASE_URL=… goomcafe-server migrate up
 
-FROM golang:1.25-alpine AS build
+FROM golang:1.26-alpine AS build
 WORKDIR /src
 
 # Dependencies first, so that they are cached between builds.
