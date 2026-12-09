@@ -13,18 +13,28 @@ What is built, in which order, and what must be true before moving on is in
 
 ```
 server/
-├── cmd/goomcafe/          the program: serve, version, healthcheck
+├── cmd/goomcafe/          the program: serve, migrate, version, healthcheck
 ├── internal/
 │   ├── app/               puts everything together; the only package that knows all the others
-│   │   ├── app.go         start, serve, stop gracefully
+│   │   ├── app.go         start, serve, stop gracefully; Deps: what main opens and passes in
 │   │   └── routes.go      the route table; one line per feature
 │   ├── config/            settings from GOOMCAFE_* variables, checked once at start
-│   ├── platform/          shared tools; no business rules; no third-party packages
+│   ├── platform/          shared tools; no business rules
 │   │   ├── apierr/        the one error format, and the general error codes
 │   │   ├── httpx/         router, middleware, JSON in and out, the one place errors are written
 │   │   ├── logx/          the logger, and the "no names in logs" rule in code
-│   │   └── buildinfo/     version and commit, stamped in at build time
-│   └── system/            /healthz, /readyz, /api/v1/meta; also the model of a feature package
+│   │   ├── buildinfo/     version and commit, stamped in at build time
+│   │   ├── db/            the PostgreSQL pool, the one transaction helper, reading its errors
+│   │   ├── migrate/       applies the migrations; says whether the database fits the program
+│   │   └── dbtest/        gives each test a database of its own
+│   ├── system/            /healthz, /readyz, /api/v1/meta; also the model of a feature package
+│   └── cafe/              the cafe and its branches; also the model of a feature's queries
+│       ├── queries.sql    the SQL, written by hand
+│       └── cafedb/        the Go for it, written by sqlc; never edited
+├── migrations/            the schema: numbered SQL files, built into the program
+├── tools/go.mod           pins the tools that generate code (sqlc); not part of the program
+├── sqlc.yaml              which queries become which package
+├── compose.yaml           the development database
 ├── .env.example           every setting, with its default
 ├── Dockerfile
 └── go.mod                 module goomcafe.et/server
@@ -32,15 +42,19 @@ server/
 
 Everything is under `internal/`, so nothing outside this program can import it.
 
+Third-party packages are few, and each stays in one place: **pgx** (the PostgreSQL driver)
+in `platform/db` and in generated query code, **goose** (migrations) in `platform/migrate`,
+**google/uuid** for IDs. `apierr`, `httpx`, `logx` and `buildinfo` use the standard library
+only, so they can be shared with the relay as they are.
+
 ### Where the next pieces go
 
 | Piece | Package | Comes with |
 |---|---|---|
-| Database pool, transactions | `internal/platform/db` | GOO-14 |
-| Migrations (goose, SQL files, built into the program) | `server/migrations/`, plus a `goomcafe migrate` command | GOO-14 |
 | Who is calling: staff ID, role, branch | `internal/platform/actor` (the type and its place in the context) | GOO-44 |
 | Logins, tokens, the login middleware | `internal/auth` | GOO-44 |
-| Branches, staff, roles | `internal/staff` | GOO-86 |
+| The cafe's settings and its branches: the endpoints | `internal/cafe` (its queries are there already) | GOO-60, GOO-86 |
+| Staff and roles | `internal/staff` | GOO-86 |
 | The audit log | `internal/audit` | GOO-87 |
 | Tables, menus, shifts, orders, requests, payments, stock, ratings, reports | one package each under `internal/` | their own tasks |
 | Events and the open lines (`/events`) | `internal/events` | Sprint 6 |
@@ -139,6 +153,34 @@ Every route is under `/api/v1`. The waiter app, the pages and the server ship to
 one package, so `v1` can grow freely: new endpoints, new fields, new error codes. A `v2`
 is only for the day an old app must keep working against a new server.
 
+### 2.8 The database
+
+- **A feature owns its SQL.** It is in `internal/<feature>/queries.sql`; sqlc writes the Go
+  into `internal/<feature>/<feature>db/`. A feature never runs another feature's queries.
+- **A feature does not import pgx.** It uses `*db.DB` for single statements, `db.Tx` inside
+  a transaction, and the helpers `db.IsNoRows`, `db.IsUnique`, `db.IsForeignKey` and
+  `db.IsCheck` to read an error. Generated code is the only other place pgx appears.
+- **One action, one transaction.** `database.InTx(ctx, func(tx db.Tx) error { … })` commits
+  when the function returns nil and undoes everything otherwise, a panic included. A
+  feature that takes part in another feature's action receives that `tx` as an argument.
+- **The database decides who is first.** Uniqueness, "only one", and "belongs to the same
+  branch" are constraints, each with a name. The code tries the write and reads the name of
+  the constraint that refused it (`db.IsUnique(err, "staff_login_key")`); it does not look
+  first and write after.
+- **The program never migrates by itself.** `goomcafe migrate up` does. `serve` refuses to
+  start on a database that is older or newer than the program.
+- **The schema is changed only by a migration**, numbered in order, with a Down part that
+  undoes it exactly. Tests prove both on every run.
+- **Tests use a real PostgreSQL**, never a fake: `dbtest.New(t)` gives each test its own
+  database.
+- **The address is a secret.** It is a `logx.Secret`, and its password never reaches an
+  error or a log. (When the database cannot be reached, the log names the host and the
+  database, so that it is clear which one failed.) A PostgreSQL error's `Detail` is never
+  logged: it repeats the row's values.
+
+**Why:** the rules that protect money and the order of events are only as strong as the
+place that enforces them. The database is the one place every request goes through.
+
 ## 3. The address space of one installation
 
 | Address | What | Where |
@@ -151,7 +193,8 @@ is only for the day an old app must keep working against a new server.
 | `/app/…` | The waiter app's APK | reserved for `web` |
 
 `/healthz` answers as long as the program runs. `/readyz` runs the checks that parts add
-with `health.Add` (the database adds `"db"`), and answers 503 while one fails.
+with `health.Add`, and answers 503 while one fails. The database's check is `"db"`. The
+answer says only `ok` or `failed`; the reason goes to the log.
 
 ## 4. The life of a request
 
@@ -197,8 +240,11 @@ Caddy (HTTPS)
    }
    ```
 
-3. **Add one line to `app/routes.go`:** `tables.Register(api, tableStore)`.
-4. **Test the handlers** with `httptest`, as `system_test.go` does.
+3. **Write its queries** in `internal/tables/queries.sql`, add an entry for it in
+   `sqlc.yaml`, and run `go generate ./...`. `internal/cafe` is the example.
+4. **Add one line to `app/routes.go`:** `tables.Register(api, tableStore)`.
+5. **Test the handlers** with `httptest`, as `system_test.go` does, and the queries with
+   `dbtest.New(t)`, as `cafe/queries_test.go` does.
 
 ## 6. Data conventions
 
@@ -216,11 +262,6 @@ From the design documents; they apply to every table and every JSON field.
 
 Nothing below needs a change to what exists. Each has its place already.
 
-- **The database (GOO-14).** One suggestion, to settle in that task: keep each feature's
-  SQL and its generated sqlc code inside the feature, and share one transaction helper in
-  `platform/db`. sqlc's code accepts a transaction, so "confirm an order" can mark the
-  order, write the stock movements and write the events in **one transaction** while each
-  feature still owns its own queries.
 - **Events.** Every change writes its event in the same transaction as the change. The
   function that appends an event therefore takes the transaction as an argument.
 - **Stopping with open lines.** When `/events` exists, its hub must close its lines when
@@ -243,7 +284,12 @@ change now and expensive later.
 | Module path | `goomcafe.et/server` (a name; nothing is fetched from it) | The repository's own path, once it exists. One find-and-replace. |
 | Router | The standard library's, with a thin wrapper | chi. The technical design allows either. |
 | One Go module per program | `server/` now; `relay/` gets its own | One module at the repository root. Separate modules keep the relay's Google packages out of the program clients receive. |
-| Sharing with the relay | `platform/*` has no dependencies, so it can move to a shared module | Copy what the relay needs |
+| Sharing with the relay | `apierr`, `httpx`, `logx` and `buildinfo` have no dependencies, so they can move to a shared module | Copy what the relay needs |
+| Go version | 1.26, which the migration tool (goose 3.30) requires | An older goose on Go 1.25 |
+| Migrations | Run by a command (`goomcafe migrate up`); `serve` refuses a database of another version | Run by `serve` at start |
+| Queries | sqlc, per feature, pinned in `tools/go.mod` | One shared package of queries |
+| IDs in Go | `github.com/google/uuid` | pgx's own `pgtype.UUID` |
+| Tests and the database | A real PostgreSQL, one database per test | A fake, or one shared database |
 | Validation status | 422 `validation_failed`, with `fields` | 400 |
 | Unknown JSON fields | Refused | Ignored |
 | Contract format | OpenAPI 3.0.3, the widest support in Dart and TypeScript generators | 3.1 |

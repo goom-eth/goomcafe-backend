@@ -7,19 +7,29 @@ lines, the guest pages, the staff pages and the waiter app, and run the backgrou
   a feature.
 - **The API contract:** [`../contract/openapi.yaml`](../contract/openapi.yaml).
 
-It needs **Go 1.25 or newer** and nothing else yet. There are no third-party packages.
+It needs **Go 1.26 or newer** and **PostgreSQL 16**. On your machine the database runs in
+Docker, from `compose.yaml`.
 
 ## Run it
 
 ```
 cd server
-go run ./cmd/goomcafe
+docker compose up -d                  the development database (PostgreSQL 16, on 127.0.0.1:5432)
+go run ./cmd/goomcafe migrate up      create its tables
+go run ./cmd/goomcafe                 the server
 ```
+
+- The server never changes the database by itself. When the database is not at the
+  program's version, it refuses to start and says so: run `migrate up`.
+- If port 5432 is taken, start the database with `GOOMCAFE_DEV_DB_PORT=5433` set, and put
+  the same port in `GOOMCAFE_DATABASE_URL`.
+- To start again from nothing: `docker compose down -v` deletes the development database.
 
 Then, from another terminal:
 
 ```
 curl http://localhost:8080/healthz         {"status":"ok"}
+curl http://localhost:8080/readyz          {"status":"ready","checks":{"db":"ok"}}
 curl http://localhost:8080/api/v1/meta     the server's name, version and clock
 curl http://localhost:8080/api/v1/nothing  an error, in the error format
 ```
@@ -37,24 +47,97 @@ go test -race ./...
 `go test ./...` starts the real server on a free port and calls it, so a green run means
 "the server starts and errors come back in the agreed format".
 
+**The tests use a real PostgreSQL**, the one from `compose.yaml`:
+
+- Each test gets a database of its own, with every migration applied and no rows
+  (`dbtest.New(t)`). Tests run in parallel and never see each other's rows. Your
+  development data is not touched.
+- With no PostgreSQL running, those tests are **skipped** on your machine and **fail** in
+  CI (where `CI` is set), so a missing database cannot hide there. `go test -v` shows what
+  was skipped.
+- The test databases are named `goomcafe_t_…` and are dropped when their test ends. One
+  `goomcafe_tpl_…` database stays: the template they are copied from. Old ones are removed
+  by later runs.
+- To use another PostgreSQL, set `GOOMCAFE_TEST_DATABASE_URL`. Its user must be allowed to
+  create databases.
+
 On Windows, `go test -race` needs a C compiler (for example MSYS2's gcc). If it fails to
 build from Git Bash, run it from PowerShell.
 
-## What CI should run
+## The database
 
-From the `server/` folder, on every pull request:
+### Migrations
+
+The schema is the SQL files in [`migrations/`](migrations/), applied in the order of their
+numbers. They are built into the program, so a release carries the exact schema it needs.
 
 ```
-test -z "$(gofmt -l .)"
+goomcafe migrate status   list the migrations and which are applied
+goomcafe migrate up       apply the ones that are missing
+goomcafe migrate down     undo the newest one; it deletes data, and is refused in prod
+```
+
+To add one:
+
+1. Create `migrations/000NN_what_it_does.sql` with the next number, an `-- +goose Up` part
+   and an `-- +goose Down` part that undoes it exactly.
+2. Run `go test ./migrations/`. It applies every migration to an empty database, undoes
+   them one by one, applies them again, and fails if anything is left behind or differs.
+3. Add tests for the rules the new tables enforce, next to the ones in
+   `migrations/migrations_test.go`.
+
+Two people who add a migration at the same time pick the same number. The second one to
+merge renumbers; a test fails until they do. Once a migration has reached an installation
+it is never edited: a correction is a new migration.
+
+### Queries
+
+Queries are plain SQL, and [sqlc](https://sqlc.dev) writes the Go for them. Each feature
+keeps its own:
+
+```
+internal/cafe/queries.sql     the SQL you write
+internal/cafe/cafedb/         the Go that sqlc writes from it; never edit it
+```
+
+After changing a query or a migration:
+
+```
+go generate ./...
+```
+
+- sqlc is pinned in `tools/go.mod` and built on first use; nothing is installed. The first
+  build takes a few minutes. If it fails with a cgo error (it does from Git Bash on
+  Windows), set `CGO_ENABLED=0` and run it again.
+- To check without changing anything: `go tool -modfile=tools/go.mod sqlc diff`. In
+  PowerShell, put the flag in quotes: `go tool "-modfile=tools/go.mod" sqlc diff`.
+- To give a feature its own queries, copy the entry under `sql:` in `sqlc.yaml`.
+- IDs are `uuid.UUID`, times are `time.Time` in UTC, money is `int64` cents, and a column
+  that may be NULL is a pointer.
+
+## What CI runs
+
+[`.github/workflows/server.yml`](../.github/workflows/server.yml) runs on every pull
+request that touches `server/`, with a PostgreSQL 16 beside it. Run the same before you
+push, from the `server/` folder:
+
+```
+gofmt -l .                                                 prints nothing when all is formatted
+go mod tidy -diff                                          prints nothing when go.mod is tidy
 go vet ./...
+CGO_ENABLED=0 go tool -modfile=tools/go.mod sqlc diff      fails when generated code is out of date
 go test -race -count=1 ./...
 go build ./cmd/goomcafe
 ```
 
+CI also starts the built program on a new database (`migrate up`, `serve`, `/readyz`) and
+builds the Docker image. GitHub sets `CI=true`; with it, a test that cannot reach the
+database fails instead of being skipped.
+
 ## Settings
 
-Settings are environment variables that start with `GOOMCAFE_`. Every one has a default,
-so the server runs with none set.
+Settings are environment variables that start with `GOOMCAFE_`. On your machine every one
+has a default, so the server runs with none set.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -64,6 +147,8 @@ so the server runs with none set.
 | `GOOMCAFE_LOG_FORMAT` | `text` in dev, `json` elsewhere | `text` or `json` |
 | `GOOMCAFE_REQUEST_TIMEOUT` | `30s` | The longest one normal API request may take |
 | `GOOMCAFE_SHUTDOWN_TIMEOUT` | `20s` | How long it waits for requests in flight when stopping |
+| `GOOMCAFE_DATABASE_URL` | the database of `compose.yaml` in dev; **required** in test and prod | `postgres://user:password@host:5432/database`. A secret: it is never logged |
+| `GOOMCAFE_DB_MAX_CONNS` | `10` | The largest number of database connections kept open |
 
 - **On your machine:** copy `.env.example` to `.env` and edit it. The server reads `.env`
   at start. A variable set in your shell wins over the file. `.env` is ignored by git.
@@ -71,13 +156,21 @@ so the server runs with none set.
   that is wrong.
 - **A variable that starts with `GOOMCAFE_` but is not a setting** gets a warning at start.
   It is almost always a spelling mistake.
+- **The database's password is never printed.** When the database cannot be reached, the
+  log names the host and the database, so that you can see which one failed.
+
+Two more variables are read by the tools, not by the server: `GOOMCAFE_TEST_DATABASE_URL`
+(the tests) and `GOOMCAFE_DEV_DB_PORT` (`compose.yaml`).
 
 ## Commands
 
 ```
-goomcafe serve         run the server (the default)
-goomcafe version       print the version
-goomcafe healthcheck   ask a running server whether it is alive (exit code 0 = alive)
+goomcafe serve            run the server (the default)
+goomcafe migrate up       bring the database to this program's version
+goomcafe migrate status   list the migrations and which are applied
+goomcafe migrate down     undo the newest migration; it deletes data (never in prod)
+goomcafe version          print the version
+goomcafe healthcheck      ask a running server whether it is alive (exit code 0 = alive)
 ```
 
 ## Build a release program
@@ -90,11 +183,16 @@ go build -trimpath -ldflags "-s -w -X goomcafe.et/server/internal/platform/build
 
 ```
 docker build -t goomcafe-server --build-arg VERSION=0.1.0 .
-docker run --rm -p 8080:8080 goomcafe-server
+docker run --rm -e GOOMCAFE_DATABASE_URL=… goomcafe-server migrate up
+docker run --rm -e GOOMCAFE_DATABASE_URL=… -p 8080:8080 goomcafe-server
 ```
 
-The image holds only the program. It has no shell and does not run as root. Its health
-check is the program's own `healthcheck` command.
+The image holds only the program, with the migrations inside it. It has no shell and does
+not run as root. Its health check is the program's own `healthcheck` command. It runs as
+`prod`, so it does not start without `GOOMCAFE_DATABASE_URL`.
+
+To reach the development database from a container on your machine, use the host
+`host.docker.internal` in the address instead of `127.0.0.1`.
 
 ## Working on the pages or the app against this server
 
