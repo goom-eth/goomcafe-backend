@@ -182,3 +182,29 @@ func TestRequireBranch(t *testing.T) {
 		}
 	}
 }
+
+func TestPathID(t *testing.T) {
+	id := uuid.MustParse("2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e")
+	for raw, want := range map[string]uuid.UUID{
+		"2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e":          id,
+		"2A4C6E80-1B3D-4F5A-9C7E-0B2D4F6A8C1E":          id,
+		"{2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e}":        uuid.Nil,
+		"urn:uuid:2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e": uuid.Nil,
+		"2a4c6e801b3d4f5a9c7e0b2d4f6a8c1e":              uuid.Nil,
+		"2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1x":          uuid.Nil,
+		"7":                                             uuid.Nil,
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.SetPathValue("branch_id", raw)
+		got, err := access.PathID(r, "branch_id")
+		if want == uuid.Nil {
+			if e := apierr.From(err); err == nil || e.Code != apierr.CodeNotFound {
+				t.Errorf("%q: err = %v, want not_found", raw, err)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Errorf("%q = %s, %v; want %s", raw, got, err, want)
+		}
+	}
+}
