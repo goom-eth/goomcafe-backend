@@ -27,11 +27,12 @@ info:
       it is. `null` is accepted only where a field says so, and clears it.
     - **Things are switched off, not deleted** (`active: false`), so that orders, payments
       and the log can still point at them. `DELETE` exists only for a phone and a photo.
-    - **Lists are whole.** Phase 1 has no list long enough to need pages.
+    - **Lists are whole.** Phase 1 has one list long enough to need pages: the audit log.
     - **Names** are 1 to 80 characters; spaces at the ends are cut. A name in Amharic
       (`name_am`) is always optional.
     - **An ID in a path** that is not a UUID answers 404 `not_found`.
-    - **Every change is written to the audit log**, with who made it and when.
+    - **Every change is written to the audit log**, with who made it and when. See
+      `GET /audit-log`.
 
     ## Errors
 
@@ -169,6 +170,8 @@ tags:
     description: Shared menus, each branch's own menu, and what is on them
   - name: shifts
     description: Shifts, and which waiter has which tables
+  - name: audit
+    description: The record of who changed what, and when
   - name: guest
     description: What a guest's phone reads, with no login
 
@@ -1844,6 +1847,110 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /audit-log:
+    get:
+      tags: [audit]
+      operationId: listAuditLog
+      summary: Who changed what, in the whole cafe
+      x-access-level: owner
+      description: |
+        Every change that was made through this API, newest first: the changes in every
+        branch, and those that belong to no branch (the cafe's settings, a new branch).
+
+        The log is only added to. Nothing in it is ever changed or deleted, and there is
+        no endpoint that does either.
+
+        **It is read in pages.** An answer holds at most `limit` entries. When `next` is
+        not `null`, send it back as `before` to get the entries before these.
+
+        The actions of phase 1. New ones come with later phases, so a screen shows an
+        action it does not know as a general change.
+
+        | `action` | `thing_type` | When |
+        |---|---|---|
+        | `cafe.updated` | `cafe` | The cafe's settings changed |
+        | `branch.created`, `branch.updated` | `branch` | A branch was added, changed, or switched off or on |
+        | `owner.password_changed`, `owner.settings_updated` | `staff` | The owner changed his password or his own settings |
+        | `staff.created`, `staff.updated` | `staff` | A person was added, renamed, or switched off or on |
+        | `staff.pin_reset`, `staff.moved` | `staff` | A person got a new PIN, or moved to another branch |
+        | `join_code.created` | `staff` | A one-time code was made for a waiter's phone |
+        | `device.joined`, `device.removed` | `device` | A phone joined, or was removed |
+        | `area.created`, `area.updated` | `area` | |
+        | `table.created`, `table.updated`, `table.sticker_replaced` | `table` | |
+        | `menu.created`, `menu.updated`, `menu.given` | `menu` | |
+        | `menu_category.created`, `menu_category.updated` | `menu_category` | |
+        | `menu_item.created`, `menu_item.updated` | `menu_item` | A price change and "sold out" are `menu_item.updated` |
+        | `menu_item.photo_set`, `menu_item.photo_removed` | `menu_item` | |
+        | `item_size.created`, `item_size.updated` | `item_size` | |
+        | `item_option.created`, `item_option.updated` | `item_option` | |
+        | `shift.created`, `shift.updated`, `shift.assignments_set` | `shift` | |
+        | `shift.opened`, `shift.closed` | `shift` | |
+      parameters:
+        - $ref: "#/components/parameters/AuditLimit"
+        - $ref: "#/components/parameters/AuditBefore"
+      responses:
+        "200":
+          description: One page of the log
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLog"
+              example:
+                entries:
+                  - id: 8d7c6b5a-4f3e-4d2c-9b1a-0f9e8d7c6b5a
+                    at: "2026-12-08T10:49:04Z"
+                    staff_id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    staff_name: Sara Haile
+                    staff_role: manager
+                    branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    action: menu_item.updated
+                    thing_type: menu_item
+                    thing_id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                    details:
+                      price_cents:
+                        from: 4500
+                        to: 5000
+                  - id: 7c6b5a4f-3e2d-4c1b-8a09-f8e7d6c5b4a3
+                    at: "2026-12-08T09:12:40Z"
+                    staff_id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    staff_name: Sara Haile
+                    staff_role: manager
+                    branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    action: staff.pin_reset
+                    thing_type: staff
+                    thing_id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                    details: {}
+                next: MjAyNi0xMi0wOFQwOToxMjo0MFo
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/audit-log:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [audit]
+      operationId: listBranchAuditLog
+      summary: Who changed what, in one branch
+      x-access-level: manager
+      description: |
+        The changes that belong to the branch, newest first. It is read in pages, and has
+        the same actions, as `GET /audit-log`.
+
+        A manager reads the log of his own branch. Changes that belong to no branch are
+        not in it.
+      parameters:
+        - $ref: "#/components/parameters/AuditLimit"
+        - $ref: "#/components/parameters/AuditBefore"
+      responses:
+        "200":
+          description: One page of the branch's log
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLog"
+        default:
+          $ref: "#/components/responses/Error"
+
   /guest/tables/{sticker_code}:
     parameters:
       - $ref: "#/components/parameters/StickerCode"
@@ -2018,6 +2125,26 @@ components:
       schema:
         type: string
         format: uuid
+    AuditLimit:
+      name: limit
+      in: query
+      required: false
+      description: The most entries to answer with
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    AuditBefore:
+      name: before
+      in: query
+      required: false
+      description: |
+        The `next` of the page before. Left out: the newest entries. It is an opaque text:
+        send it back as it came.
+      schema:
+        type: string
+        maxLength: 200
     StickerCode:
       name: sticker_code
       in: path
@@ -3242,6 +3369,74 @@ components:
           description: "`null` when no shift is open"
           allOf:
             - $ref: "#/components/schemas/Shift"
+
+    # --- The audit log -------------------------------------------------------
+
+    AuditLog:
+      type: object
+      additionalProperties: false
+      required: [entries, next]
+      properties:
+        entries:
+          type: array
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+        next:
+          type: string
+          nullable: true
+          description: |
+            Send it as `before` to get the entries before these. `null` when these are the
+            oldest.
+
+    AuditEntry:
+      type: object
+      additionalProperties: false
+      required: [id, at, staff_id, staff_name, staff_role, branch_id, action, thing_type, thing_id, details]
+      properties:
+        id:
+          type: string
+          format: uuid
+        at:
+          type: string
+          format: date-time
+          description: When the change was made
+        staff_id:
+          type: string
+          format: uuid
+          description: Who made it
+        staff_name:
+          type: string
+          description: Their name when the change was made
+        staff_role:
+          $ref: "#/components/schemas/Role"
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The branch the change belongs to. `null` for a change to the whole cafe.
+        action:
+          type: string
+          description: |
+            The stable name of what was done. Screens choose their text from it. See the
+            table in `GET /audit-log`.
+          example: menu_item.updated
+        thing_type:
+          type: string
+          description: The kind of thing that was changed
+          example: menu_item
+        thing_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The thing that was changed. `null` for the cafe's settings.
+        details:
+          type: object
+          additionalProperties: true
+          description: |
+            What changed, when the action has something to say: for a changed field, its
+            value `from` and `to`. Empty otherwise. It never holds a PIN, a password, a
+            join code or a phone's secret.
 
     # --- What a guest's phone reads ------------------------------------------
 
