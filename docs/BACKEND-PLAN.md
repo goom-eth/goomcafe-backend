@@ -332,7 +332,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-24 | **Goom Cafe repository, branch rules and CI** | J | 1 | Abreham | — | Every pull request runs CI for all parts; main is protected and green. |
 | GOO-26 | **OpenAPI tooling and client generation** | I | 1 | Abreham | — | A contract change regenerates both clients in CI; an invalid contract fails CI. |
 | GOO-44 | **Logins for owner, managers and waiters** *(built; CI runs it; waits for Abreham's review)* | B | 2 | Bethe | — | Each role logs in; a token for one branch is refused on another branch. |
-| GOO-60 | First endpoints: login, who am I, list branches | B | 2 | Bethe | — | The three endpoints pass their tests and answer on the test server. |
+| GOO-60 | First endpoints: login, who am I, list branches *(built; CI runs it; not yet on the test server, which is GOO-68; waits for Abreham's review)* | B | 2 | Bethe | — | The three endpoints pass their tests and answer on the test server. |
 | GOO-65 | **Write the phase 1 API contract** | I | 2 | Bethe | — | Reviewed and approved by all four; mocks generated for the app and the web. |
 | GOO-68 | **The test server** | J | 2 | Abreham | — | All three parts answer over HTTPS on the test address. |
 | GOO-71 | **The fake Goom Verify partner API** | H | 2 | Abreham | — | Every answer can be triggered from a test. |

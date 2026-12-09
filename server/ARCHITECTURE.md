@@ -59,8 +59,7 @@ only, so they can be shared with the relay as they are.
 
 | Piece | Package | Comes with |
 |---|---|---|
-| Who am I, and the list of branches | `internal/auth`, `internal/cafe` | GOO-60 |
-| The cafe's settings and its branches: the endpoints | `internal/cafe` (its queries are there already) | GOO-60, GOO-86 |
+| Changing the cafe's settings and its branches | `internal/cafe` (the list of branches is there already) | GOO-86 |
 | Staff and roles | `internal/staff` | GOO-86 |
 | The audit log | `internal/audit` | GOO-87 |
 | Tables, menus, shifts, orders, requests, payments, stock, ratings, reports | one package each under `internal/` | their own tasks |
@@ -252,7 +251,9 @@ Caddy (HTTPS)
 
 `internal/system` is the smallest example. For a feature called `tables`:
 
-1. **Write the endpoints in `contract/openapi.yaml`** and get them reviewed.
+1. **Write the endpoints in `contract/openapi.yaml`**, each with its `x-access-level`, and
+   get them reviewed. Until they are built, list them in `notBuiltYet` in
+   `app/contract_test.go`.
 2. **Create `internal/tables/`** with a `Register` function:
 
    ```go
@@ -283,8 +284,8 @@ Caddy (HTTPS)
 3. **Write its queries** in `internal/tables/queries.sql`, add an entry for it in
    `sqlc.yaml`, and run `go generate ./...`. `internal/cafe` is the example.
 4. **Add one line to `app/routes.go`:** `tables.Register(api, tableStore)`.
-5. **Test the handlers** with `httptest`, as `system_test.go` does, and the queries with
-   `dbtest.New(t)`, as `cafe/queries_test.go` does.
+5. **Test the handlers** with `httptest` and a chosen caller, as `cafe/cafe_test.go` does,
+   and the queries with `dbtest.New(t)`, as `cafe/queries_test.go` does.
 
 ## 6. Data conventions
 

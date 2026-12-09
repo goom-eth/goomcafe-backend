@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 
+	"goomcafe.et/server/internal/cafe"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/system"
@@ -39,6 +40,7 @@ func (a *App) routes() http.Handler {
 	a.api = api
 
 	a.auth.Register(api)
+	cafe.Register(api, a.db)
 	system.Register(root, api, a.health, a.build)
 
 	// Outermost first: every request is observed, a panic becomes a 500

@@ -596,3 +596,67 @@ func TestNewRefusesWeakOptions(t *testing.T) {
 		}()
 	}
 }
+
+// "Who am I?" answers with the caller as the database has them now.
+func TestMe(t *testing.T) {
+	w := newWorld(t)
+	cases := []struct {
+		name   string
+		token  string
+		id     uuid.UUID
+		person string
+		role   actor.Role
+		branch *uuid.UUID
+	}{
+		{"the owner", w.token(w.loginOwner("0911234567", ownerPassword)), w.owner, "Almaz Tesfaye", actor.RoleOwner, nil},
+		{"a manager", w.token(w.loginStaff("M01", pin)), w.manager, "Sara Haile", actor.RoleManager, &w.bole},
+		{"a waiter", w.token(w.loginStaff("1042", pin)), w.waiter, "Dawit Bekele", actor.RoleWaiter, &w.bole},
+		{"a waiter of another branch", w.token(w.loginStaff("2077", pin)), w.piassaHana, "Hana Girma", actor.RoleWaiter, &w.piassa},
+	}
+	for _, c := range cases {
+		a := w.get("/me", c.token)
+		if a.status != http.StatusOK {
+			t.Errorf("%s: status %d body %s", c.name, a.status, a.body)
+			continue
+		}
+		// Exactly the contract's Me: no field more, none less.
+		var me auth.Me
+		dec := json.NewDecoder(bytes.NewReader(a.body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&me); err != nil {
+			t.Errorf("%s: not a Me: %v\n%s", c.name, err, a.body)
+			continue
+		}
+		if me.ID != c.id || me.Name != c.person || me.Role != c.role {
+			t.Errorf("%s: me = %+v", c.name, me)
+		}
+		if (me.BranchID == nil) != (c.branch == nil) || (c.branch != nil && *me.BranchID != *c.branch) {
+			t.Errorf("%s: branch_id = %v, want %v", c.name, me.BranchID, c.branch)
+		}
+		if c.branch == nil && !bytes.Contains(a.body, []byte(`"branch_id":null`)) {
+			t.Errorf("%s: branch_id must be null, not left out: %s", c.name, a.body)
+		}
+		for _, secret := range []string{"secret", "hash", "login", "token", "+251"} {
+			if bytes.Contains(a.body, []byte(secret)) {
+				t.Errorf("%s: the answer holds %q: %s", c.name, secret, a.body)
+			}
+		}
+	}
+
+	// As the database has them now: a corrected name shows at once, with
+	// the token already held.
+	waiter := cases[2].token
+	w.exec(`UPDATE staff SET name = 'Dawit B. Bekele' WHERE id = $1`, w.waiter)
+	if a := w.get("/me", waiter); !bytes.Contains(a.body, []byte(`"name":"Dawit B. Bekele"`)) {
+		t.Errorf("after the name changed: %s", a.body)
+	}
+
+	// Nobody logged in is nobody.
+	if a := w.get("/me", ""); a.status != http.StatusUnauthorized || a.errorCode() != apierr.CodeUnauthorized {
+		t.Errorf("without a token: status %d body %s", a.status, a.body)
+	}
+	// It reads; it never changes anything.
+	if a := w.do("POST", "/me", waiter, map[string]string{"name": "x"}); a.status != http.StatusMethodNotAllowed {
+		t.Errorf("POST /me: status %d, want 405", a.status)
+	}
+}
