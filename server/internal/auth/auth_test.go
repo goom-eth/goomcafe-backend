@@ -508,7 +508,8 @@ func TestTheLogNamesTheCallerByIDOnly(t *testing.T) {
 	w.get("/probe/owner", token)
 
 	out := w.logs.String()
-	for _, secret := range []string{"Dawit", "Bekele", "1042", pin, "0000", token, strings.Split(token, ".")[2]} {
+	// What is long or made of letters cannot be in the text by chance.
+	for _, secret := range []string{"Dawit", "Bekele", token, strings.Split(token, ".")[2]} {
 		if strings.Contains(out, secret) {
 			t.Errorf("the log holds %q:\n%s", secret, out)
 		}
@@ -517,16 +518,50 @@ func TestTheLogNamesTheCallerByIDOnly(t *testing.T) {
 	if len(lines) != 4 {
 		t.Fatalf("want 4 access log lines, got %d:\n%s", len(lines), out)
 	}
-	for i, wantCaller := range []bool{true, false, true, true} { // login, failed login, probe, forbidden probe
-		has := strings.Contains(lines[i], `"staff_id":"`+w.waiter.String()+`"`) &&
-			strings.Contains(lines[i], `"role":"waiter"`) &&
-			strings.Contains(lines[i], `"branch_id":"`+w.bole.String()+`"`)
-		if has != wantCaller {
-			t.Errorf("line %d: caller logged = %v, want %v: %s", i+1, has, wantCaller, lines[i])
-		}
+
+	// A line holds these fields and no others: a new field that carried a
+	// name or a login would fail here.
+	known := map[string]bool{
+		"time": true, "level": true, "msg": true, "request_id": true, "method": true, "route": true,
+		"status": true, "bytes": true, "duration_ms": true, "error_code": true,
+		"staff_id": true, "role": true, "branch_id": true,
 	}
-	if !strings.Contains(lines[3], `"status":403`) {
-		t.Errorf("the refused request should be logged with who tried: %s", lines[3])
+	// A code and a PIN are four digits, which a time or an ID can hold by
+	// chance. They are looked for in the fields that are neither.
+	chance := map[string]bool{"time": true, "request_id": true, "staff_id": true, "branch_id": true, "duration_ms": true, "bytes": true}
+
+	wantStatus := []float64{200, 401, 200, 403} // login, failed login, probe, forbidden probe
+	wantCaller := []bool{true, false, true, true}
+	for i, line := range lines {
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("line %d is not JSON: %v\n%s", i+1, err, line)
+		}
+		for name, value := range fields {
+			if !known[name] {
+				t.Errorf("line %d has an unexpected field %q: %s", i+1, name, line)
+			}
+			if chance[name] {
+				continue
+			}
+			for _, secret := range []string{"1042", pin, "0000"} {
+				if strings.Contains(fmt.Sprint(value), secret) {
+					t.Errorf("line %d: the field %q holds %q: %s", i+1, name, secret, line)
+				}
+			}
+		}
+		if fields["status"] != wantStatus[i] {
+			t.Errorf("line %d: status %v, want %v", i+1, fields["status"], wantStatus[i])
+		}
+		has := fields["staff_id"] == w.waiter.String() && fields["role"] == "waiter" && fields["branch_id"] == w.bole.String()
+		none := fields["staff_id"] == nil && fields["role"] == nil && fields["branch_id"] == nil
+		if wantCaller[i] && !has {
+			t.Errorf("line %d does not name the caller by ID: %s", i+1, line)
+		}
+		// A login that failed names nobody: not even who was tried.
+		if !wantCaller[i] && !none {
+			t.Errorf("line %d names somebody for a login that failed: %s", i+1, line)
+		}
 	}
 }
 
