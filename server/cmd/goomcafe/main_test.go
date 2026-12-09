@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"regexp"
 	"strings"
 	"testing"
 
+	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/dbtest"
+	"goomcafe.et/server/internal/platform/passhash"
 )
 
 func TestCommands(t *testing.T) {
@@ -174,5 +178,98 @@ func TestABadDatabaseAddressIsNeverRepeated(t *testing.T) {
 	}
 	if strings.Contains(all, "S3CRETPW") {
 		t.Errorf("the output shows the password:\n%s", all)
+	}
+}
+
+func TestPercentToBasisPoints(t *testing.T) {
+	good := map[string]int32{"15": 1500, "15%": 1500, " 15 % ": 1500, "15.5": 1550, "15.25": 1525, "0": 0, "0.5": 50, ".5": 50, "100": 10000}
+	for in, want := range good {
+		if got, err := percentToBasisPoints(in); err != nil || got != want {
+			t.Errorf("percentToBasisPoints(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "  ", "%", "fifteen", "-1", "15.123", "100.01", "101", "1e2", "15,5"} {
+		if got, err := percentToBasisPoints(in); err == nil {
+			t.Errorf("percentToBasisPoints(%q) = %d, want it refused", in, got)
+		}
+	}
+}
+
+var setupArgs = []string{"setup", "-cafe", "Entoto Cafe", "-calendar", "ethiopian", "-vat", "15.5", "-owner", "Almaz Tesfaye", "-phone", "0911 23 45 67"}
+
+// "goomcafe setup" makes an empty installation usable, once, and shows the
+// owner's first password.
+func TestSetupCommand(t *testing.T) {
+	url := dbtest.NewURL(t)
+
+	code, stdout, stderr := command(t, url, setupArgs...)
+	if code != 0 {
+		t.Fatalf("setup: exit %d\n%s%s", code, stdout, stderr)
+	}
+	password := regexp.MustCompile(`password\s+(\S+)`).FindStringSubmatch(stdout)
+	if !strings.Contains(stdout, "+251911234567") || password == nil || len(password[1]) != 19 {
+		t.Fatalf("setup should print the login and the first password:\n%s", stdout)
+	}
+
+	database, err := db.Open(context.Background(), url, db.Options{MaxConns: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	var vat int
+	var hash string
+	if err := database.QueryRow(context.Background(),
+		"SELECT c.vat_rate_bp, s.secret_hash FROM cafe c, staff s WHERE s.role = 'owner'").Scan(&vat, &hash); err != nil {
+		t.Fatal(err)
+	}
+	if vat != 1550 {
+		t.Errorf("vat_rate_bp = %d, want 1550 for 15.5 percent", vat)
+	}
+	if !passhash.Matches(hash, password[1]) {
+		t.Error("the printed password is not the one that was stored")
+	}
+
+	// Once only.
+	code, stdout, stderr = command(t, url, setupArgs...)
+	if code != 1 || !strings.Contains(stderr, "already set up") || strings.Contains(stdout, "password") {
+		t.Errorf("a second setup: exit %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+func TestSetupCommandRefusesBadInput(t *testing.T) {
+	url := dbtest.NewURL(t)
+	with := func(flag, value string) []string {
+		args := append([]string(nil), setupArgs...)
+		for i := range args {
+			if args[i] == flag {
+				args[i+1] = value
+			}
+		}
+		return args
+	}
+	cases := map[string][]string{
+		"the calendar":     with("-calendar", "lunar"),
+		"the VAT rate":     with("-vat", "a lot"),
+		"is required":      with("-vat", ""),
+		"phone number":     with("-phone", "1042"),
+		"the cafe's name":  with("-cafe", " "),
+		"not defined":      append(append([]string(nil), setupArgs...), "-password", "x"),
+		"takes flags only": append(append([]string(nil), setupArgs...), "extra"),
+	}
+	for want, args := range cases {
+		code, stdout, stderr := command(t, url, args...)
+		if code != 2 || !strings.Contains(stderr, want) || strings.Contains(stdout, "password") {
+			t.Errorf("%v: exit %d, want 2 and %q in:\n%s%s", args[1:], code, want, stdout, stderr)
+		}
+	}
+	if code, _, stderr := command(t, url, "setup", "-h"); code != 0 || !strings.Contains(stderr, "Usage: goomcafe setup") {
+		t.Errorf("setup -h: exit %d\n%s", code, stderr)
+	}
+}
+
+func TestSetupNeedsAMigratedDatabase(t *testing.T) {
+	code, stdout, stderr := command(t, dbtest.NewEmptyURL(t), setupArgs...)
+	if code != 1 || !strings.Contains(stderr, "goomcafe migrate up") {
+		t.Errorf("setup on an empty database: exit %d\n%s%s", code, stdout, stderr)
 	}
 }

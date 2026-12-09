@@ -42,11 +42,18 @@ const (
 // a developer's machine only: its password is public.
 const DevDatabaseURL = "postgres://goomcafe:goomcafe@127.0.0.1:5432/goomcafe?sslmode=disable"
 
+// DevAuthKey signs tokens on a developer's machine only. It is public, so a
+// token signed with it proves nothing anywhere else.
+const DevAuthKey = "dev-only-signing-key-do-not-use-outside-dev"
+
+// MinAuthKeyLen is the shortest signing key accepted.
+const MinAuthKeyLen = 32
+
 // Config is every setting of the server.
 //
-// When a secret is added (the key that signs tokens, the key that encrypts
-// the Goom Verify and buzz keys), give it the type logx.Secret so that it
-// cannot be printed, and leave it out of LogValue.
+// When a secret is added (the key that encrypts the Goom Verify and buzz
+// keys), give it the type logx.Secret so that it cannot be printed, and
+// leave it out of LogValue.
 type Config struct {
 	Env             Env
 	HTTPAddr        string
@@ -59,6 +66,12 @@ type Config struct {
 	DatabaseURL logx.Secret
 	// DBMaxConns is the largest number of database connections kept open.
 	DBMaxConns int
+
+	// AuthKey signs the login tokens: a secret. Whoever has it can log in
+	// as anyone, and changing it logs everyone out.
+	AuthKey logx.Secret
+	// AuthTokenTTL is how long a login lasts by itself.
+	AuthTokenTTL time.Duration
 }
 
 // Keys lists every variable Load reads, without the prefix.
@@ -72,6 +85,8 @@ func Keys() []string {
 		"SHUTDOWN_TIMEOUT",
 		"DATABASE_URL",
 		"DB_MAX_CONNS",
+		"AUTH_KEY",
+		"AUTH_TOKEN_TTL",
 	}
 }
 
@@ -96,25 +111,67 @@ func FromEnv() (Config, error) {
 	return Load(os.LookupEnv)
 }
 
+// Database is the part of the settings that the commands which only touch
+// the database need: "migrate" and "setup". They are not given the key that
+// signs tokens, because they have no use for it.
+type Database struct {
+	Env Env
+	// URL is the PostgreSQL address, password included: a secret.
+	URL logx.Secret
+}
+
+// DatabaseFromEnv is FromEnv for a command that only touches the database.
+func DatabaseFromEnv() (Database, error) {
+	if err := LoadDotEnv(".env"); err != nil {
+		return Database{}, err
+	}
+	return LoadDatabase(os.LookupEnv)
+}
+
+// LoadDatabase reads and checks only ENV and DATABASE_URL.
+func LoadDatabase(lookup LookupFunc) (Database, error) {
+	r := reader{lookup: lookup}
+	env, address := r.database()
+	if err := r.err(); err != nil {
+		return Database{}, err
+	}
+	return Database{Env: env, URL: logx.Secret(address)}, nil
+}
+
+// database reads where the program runs and which database it uses.
+func (r *reader) database() (Env, string) {
+	env := Env(r.oneOf("ENV", string(EnvDev), string(EnvDev), string(EnvTest), string(EnvProd)))
+	// Only a developer's machine has a default database. Anywhere else a
+	// forgotten setting must stop the program, not point it at the wrong one.
+	def := ""
+	if env == EnvDev {
+		def = DevDatabaseURL
+	}
+	return env, r.postgresURL("DATABASE_URL", def)
+}
+
 // Load reads and checks the settings. The error lists every problem.
 func Load(lookup LookupFunc) (Config, error) {
 	r := reader{lookup: lookup}
+	env, databaseURL := r.database()
 
 	cfg := Config{
-		Env:             Env(r.oneOf("ENV", string(EnvDev), string(EnvDev), string(EnvTest), string(EnvProd))),
+		Env:             env,
+		DatabaseURL:     logx.Secret(databaseURL),
 		HTTPAddr:        r.addr("HTTP_ADDR", ":8080"),
 		RequestTimeout:  r.duration("REQUEST_TIMEOUT", 30*time.Second, time.Second, 5*time.Minute),
 		ShutdownTimeout: r.duration("SHUTDOWN_TIMEOUT", 20*time.Second, time.Second, 5*time.Minute),
 		DBMaxConns:      r.integer("DB_MAX_CONNS", 10, 2, 200),
+		AuthTokenTTL:    r.duration("AUTH_TOKEN_TTL", 12*time.Hour, 5*time.Minute, 30*24*time.Hour),
 	}
 
-	// Only a developer's machine has a default database. Anywhere else a
-	// forgotten setting must stop the server, not point it at the wrong one.
-	defaultDB := ""
+	// Like the database, the key that signs tokens has a default in dev
+	// only: a public one.
+	defaultKey := ""
 	if cfg.Env == EnvDev {
-		defaultDB = DevDatabaseURL
+		defaultKey = DevAuthKey
 	}
-	cfg.DatabaseURL = logx.Secret(r.postgresURL("DATABASE_URL", defaultDB))
+	cfg.AuthKey = logx.Secret(r.secret("AUTH_KEY", defaultKey, MinAuthKeyLen))
 
 	cfg.LogLevel = slog.LevelInfo
 	if v, ok := r.get("LOG_LEVEL"); ok {
@@ -138,8 +195,8 @@ func Load(lookup LookupFunc) (Config, error) {
 		cfg.LogFormat = format
 	}
 
-	if len(r.errs) > 0 {
-		return Config{}, errors.Join(r.errs...)
+	if err := r.err(); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }
@@ -154,6 +211,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("request_timeout", c.RequestTimeout),
 		slog.Duration("shutdown_timeout", c.ShutdownTimeout),
 		slog.Int("db_max_conns", c.DBMaxConns),
+		slog.Duration("auth_token_ttl", c.AuthTokenTTL),
 	)
 }
 
@@ -196,6 +254,14 @@ func (r *reader) get(key string) (string, bool) {
 
 // fail records a problem. Messages for secret settings must not repeat the
 // value.
+// err returns every problem found so far, as one error.
+func (r *reader) err() error {
+	if len(r.errs) > 0 {
+		return errors.Join(r.errs...)
+	}
+	return nil
+}
+
 func (r *reader) fail(key string, err error) {
 	r.errs = append(r.errs, fmt.Errorf("%s%s: %w", Prefix, key, err))
 }
@@ -246,6 +312,23 @@ func (r *reader) integer(key string, def, min, max int) int {
 		return def
 	}
 	return n
+}
+
+// secret reads a secret of at least minLen characters. No message repeats
+// it, not even in part.
+func (r *reader) secret(key, def string, minLen int) string {
+	v, ok := r.get(key)
+	if !ok {
+		if def == "" {
+			r.fail(key, fmt.Errorf("is required outside dev; make one with: openssl rand -base64 48"))
+		}
+		return def
+	}
+	if len(v) < minLen {
+		r.fail(key, fmt.Errorf("is too short: it needs at least %d characters", minLen))
+		return def
+	}
+	return v
 }
 
 // postgresURL reads a PostgreSQL address. The value holds a password, so no

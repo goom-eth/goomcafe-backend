@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/buildinfo"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/logx"
@@ -79,10 +80,10 @@ func (h *Health) run(ctx context.Context) (results map[string]string, ready bool
 
 // Register adds the system routes: the health routes on root, and meta on
 // the API group.
-func Register(root, api *httpx.Router, health *Health, build buildinfo.Info) {
+func Register(root *httpx.Router, api *access.Router, health *Health, build buildinfo.Info) {
 	root.Get("/healthz", live)
 	root.Get("/readyz", health.ready)
-	api.Get("/meta", meta(build))
+	api.Get(access.Public, "/meta", meta(build))
 }
 
 type statusResponse struct {

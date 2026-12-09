@@ -1,0 +1,184 @@
+package access_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"goomcafe.et/server/internal/platform/access"
+	"goomcafe.et/server/internal/platform/access/accesstest"
+	"goomcafe.et/server/internal/platform/actor"
+	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/httpx"
+)
+
+func TestAllows(t *testing.T) {
+	roles := []actor.Role{actor.RoleWaiter, actor.RoleManager, actor.RoleOwner}
+	want := map[access.Level][]bool{
+		//                waiter manager owner
+		access.Public:  {true, true, true},
+		access.Guest:   {false, false, false}, // a guest's phone, never staff
+		access.Staff:   {true, true, true},
+		access.Manager: {false, true, true},
+		access.Owner:   {false, false, true},
+	}
+	for level, row := range want {
+		for i, role := range roles {
+			if got := access.Allows(level, role); got != row[i] {
+				t.Errorf("%s may pass %s = %v, want %v", role, level, got, row[i])
+			}
+		}
+		// Somebody with no role, or an unknown one, passes only public.
+		if got := access.Allows(level, "cashier"); got != (level == access.Public) {
+			t.Errorf("an unknown role passes %s = %v", level, got)
+		}
+	}
+	if access.Allows(access.Level(0), actor.RoleOwner) || access.Allows(access.Level(99), actor.RoleOwner) {
+		t.Error("a level that does not exist lets the owner through")
+	}
+}
+
+func TestLevelNames(t *testing.T) {
+	names := map[access.Level]string{
+		access.Public: "public", access.Guest: "guest", access.Staff: "staff",
+		access.Manager: "manager", access.Owner: "owner", access.Level(0): "invalid",
+	}
+	for level, want := range names {
+		if level.String() != want {
+			t.Errorf("Level(%d) = %q, want %q", int(level), level.String(), want)
+		}
+		if level.Valid() != (want != "invalid") {
+			t.Errorf("Level(%d).Valid() = %v", int(level), level.Valid())
+		}
+	}
+}
+
+func ok(w http.ResponseWriter, r *http.Request) error { return httpx.NoContent(w) }
+
+func call(h http.Handler, method, target string) int {
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(method, target, nil))
+	return rr.Code
+}
+
+func TestRouterGuardsEveryRouteAndListsIt(t *testing.T) {
+	waiter := actor.Actor{StaffID: uuid.New(), Role: actor.RoleWaiter, BranchID: uuid.New()}
+	root := httpx.NewRouter()
+	api := access.NewRouter(root.Group("/api/v1"), accesstest.As(&waiter))
+
+	api.Get(access.Public, "/meta", ok)
+	api.Get(access.Staff, "/me", ok)
+	api.Post(access.Manager, "/tables", ok)
+	api.Put(access.Manager, "/tables/{id}", ok)
+	api.Patch(access.Manager, "/tables/{id}", ok)
+	api.Delete(access.Owner, "/branches/{id}", ok)
+	api.Group("/menus").Get(access.Staff, "/{id}", ok)
+
+	for target, want := range map[string]int{
+		"GET /api/v1/meta":          http.StatusNoContent,
+		"GET /api/v1/me":            http.StatusNoContent,
+		"GET /api/v1/menus/7":       http.StatusNoContent,
+		"POST /api/v1/tables":       http.StatusForbidden,
+		"PUT /api/v1/tables/7":      http.StatusForbidden,
+		"PATCH /api/v1/tables/7":    http.StatusForbidden,
+		"DELETE /api/v1/branches/7": http.StatusForbidden,
+	} {
+		method, path, _ := splitTarget(target)
+		if got := call(root, method, path); got != want {
+			t.Errorf("%s as a waiter = %d, want %d", target, got, want)
+		}
+	}
+
+	got := api.Routes()
+	want := []access.Route{
+		{Method: "DELETE", Path: "/api/v1/branches/{id}", Level: access.Owner},
+		{Method: "GET", Path: "/api/v1/me", Level: access.Staff},
+		{Method: "GET", Path: "/api/v1/menus/{id}", Level: access.Staff},
+		{Method: "GET", Path: "/api/v1/meta", Level: access.Public},
+		{Method: "POST", Path: "/api/v1/tables", Level: access.Manager},
+		{Method: "PATCH", Path: "/api/v1/tables/{id}", Level: access.Manager},
+		{Method: "PUT", Path: "/api/v1/tables/{id}", Level: access.Manager},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("Routes = %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("route %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func splitTarget(s string) (method, path string, ok bool) {
+	for i := range s {
+		if s[i] == ' ' {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return "", "", false
+}
+
+func TestNobodyLoggedIn(t *testing.T) {
+	root := httpx.NewRouter()
+	api := access.NewRouter(root.Group("/api/v1"), accesstest.As(nil))
+	api.Get(access.Public, "/meta", ok)
+	api.Get(access.Staff, "/me", ok)
+	if got := call(root, "GET", "/api/v1/meta"); got != http.StatusNoContent {
+		t.Errorf("a public route = %d", got)
+	}
+	if got := call(root, "GET", "/api/v1/me"); got != http.StatusUnauthorized {
+		t.Errorf("a staff route with nobody logged in = %d, want 401", got)
+	}
+}
+
+func TestARouteWithoutALevelCannotExist(t *testing.T) {
+	api := access.NewRouter(httpx.NewRouter(), accesstest.As(nil))
+	for _, level := range []access.Level{0, -1, 6} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("a route with level %d was registered", int(level))
+				}
+			}()
+			api.Get(level, "/x", ok)
+		}()
+	}
+	if len(api.Routes()) != 0 {
+		t.Errorf("Routes = %+v, want none", api.Routes())
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Error("a router without a guard was made")
+		}
+	}()
+	access.NewRouter(httpx.NewRouter(), nil)
+}
+
+func TestRequireBranch(t *testing.T) {
+	bole, piassa := uuid.New(), uuid.New()
+	as := func(a actor.Actor) context.Context { return actor.With(context.Background(), a) }
+	owner := as(actor.Actor{StaffID: uuid.New(), Role: actor.RoleOwner})
+	waiter := as(actor.Actor{StaffID: uuid.New(), Role: actor.RoleWaiter, BranchID: bole})
+
+	if err := access.RequireBranch(waiter, bole); err != nil {
+		t.Errorf("a waiter in his own branch: %v", err)
+	}
+	if err := access.RequireBranch(owner, piassa); err != nil {
+		t.Errorf("the owner in any branch: %v", err)
+	}
+	// Another branch, no branch, nobody logged in: all "not found", so that
+	// nothing is learned about what another branch holds.
+	for name, err := range map[string]error{
+		"a waiter in another branch": access.RequireBranch(waiter, piassa),
+		"a thing with no branch":     access.RequireBranch(waiter, uuid.Nil),
+		"nobody logged in":           access.RequireBranch(context.Background(), bole),
+	} {
+		if e := apierr.From(err); err == nil || e.Code != apierr.CodeNotFound {
+			t.Errorf("%s: err = %v, want not_found", name, err)
+		}
+	}
+}

@@ -16,8 +16,11 @@ import (
 	"net/http"
 	"time"
 
+	"goomcafe.et/server/internal/auth"
 	"goomcafe.et/server/internal/config"
+	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/buildinfo"
+	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/system"
 )
@@ -26,11 +29,14 @@ import (
 // real ones and closes them after the server has stopped; a test passes its
 // own (dbtest.New for the database).
 //
-// The next ones belong here too, so that tests can replace them: the clock,
-// the Goom Verify client, the buzz relay client.
+// The next ones belong here too, so that tests can replace them: the Goom
+// Verify client, the buzz relay client.
 type Deps struct {
 	// DB is the database, open and at the version this program needs.
 	DB *db.DB
+	// Clock tells the time. Nil means the real clock; a test passes one it
+	// can set.
+	Clock clock.Clock
 }
 
 // App is the assembled server.
@@ -39,7 +45,10 @@ type App struct {
 	log     *slog.Logger
 	build   buildinfo.Info
 	db      *db.DB
+	clock   clock.Clock
+	auth    *auth.Service
 	health  *system.Health
+	api     *access.Router
 	handler http.Handler
 }
 
@@ -49,13 +58,22 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		// A mistake in the program, not something that can happen at run time.
 		panic("app.New: Deps.DB is required")
 	}
+	if deps.Clock == nil {
+		deps.Clock = clock.System()
+	}
 	a := &App{
 		cfg:    cfg,
 		log:    log,
 		build:  buildinfo.Get(),
 		db:     deps.DB,
+		clock:  deps.Clock,
 		health: system.NewHealth(),
 	}
+	a.auth = auth.New(a.db, auth.Options{
+		Key:      []byte(cfg.AuthKey.Reveal()),
+		TokenTTL: cfg.AuthTokenTTL,
+		Clock:    a.clock,
+	})
 	a.health.Add("db", a.db.Check)
 	a.handler = a.routes()
 	return a

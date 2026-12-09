@@ -7,8 +7,8 @@
 #
 #   docker build -t goomcafe-server --build-arg VERSION=0.1.0 .
 #
-# It needs GOOMCAFE_DATABASE_URL to run. Bring the database to the program's
-# version first, with the same image:
+# It needs GOOMCAFE_DATABASE_URL and GOOMCAFE_AUTH_KEY to run. Bring the
+# database to the program's version first, with the same image:
 #
 #   docker run --rm -e GOOMCAFE_DATABASE_URL=… goomcafe-server migrate up
 

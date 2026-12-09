@@ -44,11 +44,35 @@ overrides:
 sql:
   - engine: "postgresql"
     schema: "migrations"
+    queries: "internal/auth/queries.sql"
+    gen:
+      go:
+        package: "authdb"
+        out: "internal/auth/authdb"
+        sql_package: "pgx/v5"
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+
+  - engine: "postgresql"
+    schema: "migrations"
     queries: "internal/cafe/queries.sql"
     gen:
       go:
         package: "cafedb"
         out: "internal/cafe/cafedb"
+        sql_package: "pgx/v5"
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+
+  - engine: "postgresql"
+    schema: "migrations"
+    queries: "internal/setup/queries.sql"
+    gen:
+      go:
+        package: "setupdb"
+        out: "internal/setup/setupdb"
         sql_package: "pgx/v5"
         emit_pointers_for_null_types: true
         emit_empty_slices: true
