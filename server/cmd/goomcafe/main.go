@@ -6,6 +6,7 @@
 //	goomcafe migrate up       bring the database to this program's version
 //	goomcafe migrate status   list the migrations and which are applied
 //	goomcafe migrate down     undo the newest migration (never in prod)
+//	goomcafe setup            create the cafe and its owner, once
 //	goomcafe version          print the version
 //	goomcafe healthcheck      ask a running server whether it is alive
 //
@@ -48,6 +49,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return serve(stdout, stderr)
 	case "migrate":
 		return migrateCmd(args[1:], stdout, stderr)
+	case "setup":
+		return setupCmd(args[1:], stdout, stderr)
 	case "version":
 		b := buildinfo.Get()
 		fmt.Fprintf(stdout, "%s %s (commit %s, built %s, %s)\n", b.Service, b.Version, b.Commit, b.Date, b.Go)
@@ -72,6 +75,7 @@ Commands:
   migrate up       bring the database to this program's version
   migrate status   list the migrations and which are applied
   migrate down     undo the newest migration; it deletes data (never in prod)
+  setup            create the cafe and its owner, once; "goomcafe setup -h" lists what it asks
   version          print the version
   healthcheck      ask a running server whether it is alive (exit code 0 = alive)
 
@@ -140,7 +144,8 @@ func migrateCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	cfg, err := config.FromEnv()
+	// Only the database's settings: migrating needs no other secret.
+	cfg, err := config.DatabaseFromEnv()
 	if err != nil {
 		fmt.Fprintf(stderr, "goomcafe: the configuration is not valid:\n%v\n", err)
 		return 1
@@ -153,7 +158,7 @@ func migrateCmd(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	database, err := db.Open(ctx, cfg.DatabaseURL.Reveal(), db.Options{MaxConns: 2})
+	database, err := db.Open(ctx, cfg.URL.Reveal(), db.Options{MaxConns: 2})
 	if err != nil {
 		fmt.Fprintf(stderr, "goomcafe: cannot use the database: %v\n", err)
 		return 1

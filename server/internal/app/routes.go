@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 
+	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/system"
 )
@@ -20,16 +21,24 @@ import (
 // A feature adds itself with one line below. Keep the lines sorted by
 // feature name, so that two people adding features rarely touch the same
 // line.
+//
+// Every API route is registered with its level (access.Public, Staff,
+// Manager, Owner): who may call it. Routes lists them all.
 func (a *App) routes() http.Handler {
 	root := httpx.NewRouter()
 
 	// Every normal API route: never cached, and limited in time. The
 	// streaming routes are registered on root, without the time limit.
-	api := root.Group("/api/"+system.APIVersion,
-		httpx.NoStore(),
-		httpx.Timeout(a.cfg.RequestTimeout),
+	api := access.NewRouter(
+		root.Group("/api/"+system.APIVersion,
+			httpx.NoStore(),
+			httpx.Timeout(a.cfg.RequestTimeout),
+		),
+		a.auth.Guard,
 	)
+	a.api = api
 
+	a.auth.Register(api)
 	system.Register(root, api, a.health, a.build)
 
 	// Outermost first: every request is observed, a panic becomes a 500
@@ -40,3 +49,7 @@ func (a *App) routes() http.Handler {
 		httpx.SecurityHeaders(),
 	)
 }
+
+// Routes returns every API route with its level: the list that is compared
+// with the API contract, and read in a security review.
+func (a *App) Routes() []access.Route { return a.api.Routes() }

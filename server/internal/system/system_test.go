@@ -10,13 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"goomcafe.et/server/internal/platform/access"
+	"goomcafe.et/server/internal/platform/access/accesstest"
 	"goomcafe.et/server/internal/platform/buildinfo"
 	"goomcafe.et/server/internal/platform/httpx"
 )
 
 func newHandler(health *Health) http.Handler {
 	root := httpx.NewRouter()
-	api := root.Group("/api/" + APIVersion)
+	// Nobody is logged in: the system routes must answer anyway.
+	api := access.NewRouter(root.Group("/api/"+APIVersion), accesstest.As(nil))
 	Register(root, api, health, buildinfo.Info{Service: "goomcafe-server", Version: "1.2.3", Commit: "abc123"})
 	return root
 }

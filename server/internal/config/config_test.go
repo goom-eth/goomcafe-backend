@@ -32,6 +32,8 @@ func TestDefaults(t *testing.T) {
 		ShutdownTimeout: 20 * time.Second,
 		DatabaseURL:     DevDatabaseURL,
 		DBMaxConns:      10,
+		AuthKey:         DevAuthKey,
+		AuthTokenTTL:    12 * time.Hour,
 	}
 	if cfg != want {
 		t.Errorf("defaults =\n%+v\nwant\n%+v", cfg, want)
@@ -47,13 +49,16 @@ func TestOverrides(t *testing.T) {
 		"GOOMCAFE_SHUTDOWN_TIMEOUT": " 1m ",
 		"GOOMCAFE_DATABASE_URL":     "postgresql://cafe:pw@db:5432/cafe",
 		"GOOMCAFE_DB_MAX_CONNS":     "25",
+		"GOOMCAFE_AUTH_KEY":         "0123456789abcdef0123456789abcdef",
+		"GOOMCAFE_AUTH_TOKEN_TTL":   "8h",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Env != EnvProd || cfg.HTTPAddr != "127.0.0.1:9090" || cfg.LogLevel != slog.LevelDebug ||
 		cfg.RequestTimeout != 45*time.Second || cfg.ShutdownTimeout != time.Minute ||
-		cfg.DatabaseURL.Reveal() != "postgresql://cafe:pw@db:5432/cafe" || cfg.DBMaxConns != 25 {
+		cfg.DatabaseURL.Reveal() != "postgresql://cafe:pw@db:5432/cafe" || cfg.DBMaxConns != 25 ||
+		cfg.AuthKey.Reveal() != "0123456789abcdef0123456789abcdef" || cfg.AuthTokenTTL != 8*time.Hour {
 		t.Errorf("cfg = %+v", cfg)
 	}
 	if cfg.LogFormat != logx.FormatJSON {
@@ -66,6 +71,7 @@ func TestLogFormatCanBeChosen(t *testing.T) {
 		"GOOMCAFE_ENV":          "prod",
 		"GOOMCAFE_LOG_FORMAT":   "text",
 		"GOOMCAFE_DATABASE_URL": "postgres://cafe:pw@db:5432/cafe",
+		"GOOMCAFE_AUTH_KEY":     "0123456789abcdef0123456789abcdef",
 	}))
 	if err != nil || cfg.LogFormat != logx.FormatText {
 		t.Errorf("LogFormat = %s, %v", cfg.LogFormat, err)
@@ -89,6 +95,8 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		"GOOMCAFE_SHUTDOWN_TIMEOUT": "2h",
 		"GOOMCAFE_DATABASE_URL":     "mysql://cafe:pw@db/cafe",
 		"GOOMCAFE_DB_MAX_CONNS":     "plenty",
+		"GOOMCAFE_AUTH_KEY":         "short",
+		"GOOMCAFE_AUTH_TOKEN_TTL":   "1s",
 	}))
 	if err == nil {
 		t.Fatal("want an error")
@@ -152,6 +160,61 @@ func TestDatabaseURL(t *testing.T) {
 	log.Info("settings", slog.Any("config", cfg), slog.Any("url", cfg.DatabaseURL))
 	if strings.Contains(buf.String(), "S3CRETPW") || strings.Contains(buf.String(), "db:5432") {
 		t.Errorf("the log shows the database address: %s", buf.String())
+	}
+}
+
+// "migrate" and "setup" only touch the database. They must work without the
+// key that signs tokens, and must still refuse a missing database address.
+func TestLoadDatabase(t *testing.T) {
+	const address = "postgres://cafe:S3CRETPW@db:5432/cafe"
+	got, err := LoadDatabase(env(map[string]string{"GOOMCAFE_ENV": "prod", "GOOMCAFE_DATABASE_URL": address}))
+	if err != nil || got.Env != EnvProd || got.URL.Reveal() != address {
+		t.Errorf("prod with only the database address: %+v, %v", got, err)
+	}
+	// A setting it does not read cannot stop it, however wrong.
+	if _, err := LoadDatabase(env(map[string]string{"GOOMCAFE_AUTH_KEY": "short", "GOOMCAFE_HTTP_ADDR": "nonsense"})); err != nil {
+		t.Errorf("settings it does not use stopped it: %v", err)
+	}
+	if got, _ := LoadDatabase(env(nil)); got.Env != EnvDev || got.URL.Reveal() != DevDatabaseURL {
+		t.Errorf("defaults = %+v", got)
+	}
+	for name, vars := range map[string]map[string]string{
+		"no address in prod": {"GOOMCAFE_ENV": "prod"},
+		"a wrong address":    {"GOOMCAFE_DATABASE_URL": "mysql://cafe:S3CRETPW@db/cafe"},
+		"an unknown env":     {"GOOMCAFE_ENV": "production"},
+	} {
+		_, err := LoadDatabase(env(vars))
+		if err == nil || strings.Contains(err.Error(), "S3CRETPW") {
+			t.Errorf("%s: err = %v, want it refused without the password", name, err)
+		}
+	}
+}
+
+// The key that signs tokens: public in dev, required everywhere else, long
+// enough, and never printed.
+func TestAuthKey(t *testing.T) {
+	const db = "postgres://cafe:pw@db:5432/cafe"
+	for _, e := range []string{"test", "prod"} {
+		_, err := Load(env(map[string]string{"GOOMCAFE_ENV": e, "GOOMCAFE_DATABASE_URL": db}))
+		if err == nil || !strings.Contains(err.Error(), "GOOMCAFE_AUTH_KEY") {
+			t.Errorf("env %s with no key: err = %v, want it required", e, err)
+		}
+	}
+
+	_, err := Load(env(map[string]string{"GOOMCAFE_AUTH_KEY": "S3CRETKEY-too-short"}))
+	if err == nil || strings.Contains(err.Error(), "S3CRETKEY") {
+		t.Errorf("a short key: err = %v, want it refused without being repeated", err)
+	}
+
+	cfg, err := Load(env(map[string]string{"GOOMCAFE_AUTH_KEY": "S3CRETKEY-0123456789abcdef0123456789"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	log := logx.New(&buf, logx.Options{Format: logx.FormatJSON})
+	log.Info("settings", slog.Any("config", cfg), slog.Any("key", cfg.AuthKey))
+	if strings.Contains(buf.String(), "S3CRETKEY") {
+		t.Errorf("the log shows the key: %s", buf.String())
 	}
 }
 

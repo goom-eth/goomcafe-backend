@@ -18,6 +18,7 @@ import (
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/dbtest"
 	"goomcafe.et/server/internal/platform/logx"
+	"goomcafe.et/server/internal/setup"
 )
 
 type syncBuffer struct {
@@ -298,4 +299,70 @@ func TestNewNeedsADatabase(t *testing.T) {
 	}()
 	cfg, _ := config.Load(func(string) (string, bool) { return "", false })
 	New(cfg, logx.New(io.Discard, logx.Options{}), Deps{})
+}
+
+func postJSON(t *testing.T, url, body string) (*http.Response, []byte) {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, b
+}
+
+// The whole way, through the real server: an empty installation is set up,
+// and its owner logs in with the password that setup handed out.
+func TestSetUpThenLogIn(t *testing.T) {
+	base, logs, _, database := startServerWithDB(t)
+
+	// Nobody can log in to an empty installation.
+	resp, body := postJSON(t, base+"/api/v1/auth/login/owner", `{"phone":"0911234567","password":"anything at all"}`)
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(body), `"invalid_credentials"`) {
+		t.Fatalf("before setup: status %d body %s", resp.StatusCode, body)
+	}
+
+	res, err := setup.Run(context.Background(), database, setup.Input{
+		CafeName: "Entoto Cafe", Calendar: "ethiopian", VATRateBP: 1500,
+		OwnerName: "Almaz Tesfaye", OwnerPhone: "0911234567",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, body = postJSON(t, base+"/api/v1/auth/login/owner", `{"phone":"0911234567","password":"`+res.Password+`"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("after setup: status %d body %s", resp.StatusCode, body)
+	}
+	var login struct {
+		Token string `json:"token"`
+		Me    struct {
+			ID   string `json:"id"`
+			Role string `json:"role"`
+		} `json:"me"`
+	}
+	if err := json.Unmarshal(body, &login); err != nil {
+		t.Fatal(err)
+	}
+	if login.Token == "" || login.Me.Role != "owner" || login.Me.ID != res.OwnerID.String() {
+		t.Errorf("login = %s", body)
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" {
+		t.Error("a login answer must never be cached")
+	}
+
+	// Nothing of it reaches the log but the owner's ID.
+	out := logs.String()
+	for _, secret := range []string{res.Password, login.Token, "Almaz", "0911234567", "251911234567"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("the log holds %q", secret)
+		}
+	}
+	if !strings.Contains(out, res.OwnerID.String()) {
+		t.Errorf("the log does not say who logged in, by ID:\n%s", out)
+	}
 }
