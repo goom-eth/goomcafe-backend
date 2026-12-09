@@ -6,6 +6,9 @@ exist yet will go, and the few rules that keep three people able to work in it a
 It follows the technical design (`GOOM-CAFE-TECHNICAL-DESIGN`). Where the two disagree,
 the design wins; correct this file.
 
+What is built, in which order, and what must be true before moving on is in
+[`docs/BACKEND-PLAN.md`](../docs/BACKEND-PLAN.md): the backend in six phases.
+
 ## 1. The layout
 
 ```
