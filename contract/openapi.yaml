@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -69,13 +69,53 @@ info:
     An endpoint adds its own codes (for example `receipt_already_used`) in its own
     description.
 
+    ## Logging in
+
+    - The owner logs in with a phone number and a password
+      (`POST /auth/login/owner`). A manager or a waiter logs in with a code and a PIN
+      (`POST /auth/login/staff`).
+    - Both answer with a **token**. Send it with every other request:
+      `Authorization: Bearer <token>`.
+    - The token names the caller; the server's database decides. On every request the
+      server checks that the person is still active and still has the role and the branch
+      the token was made for. A token therefore stops working **at once** when the person
+      is switched off, moved to another branch, or given a new PIN or password. It also
+      stops at `expires_at`.
+    - A request with no token, or with one that no longer works, gets 401 `unauthorized`.
+      The screen then shows the login again.
+
+    ## Who may call what
+
+    Every endpoint has one level, written in its `x-access-level`:
+
+    | Level | Who passes |
+    |---|---|
+    | `public` | Anyone. No token is needed |
+    | `guest` | A guest's phone, for its own visit only |
+    | `staff` | Anyone logged in: a waiter, a manager or the owner |
+    | `manager` | A manager, or the owner |
+    | `owner` | The owner |
+
+    - A caller below the level gets 403 `forbidden`.
+    - **The branch comes from the login, never from the request.** A waiter or a manager
+      works in one branch. A thing in another branch answers 404 `not_found`, as if it did
+      not exist. The owner reaches every branch.
+
 servers:
   - url: /api/v1
     description: The same server that serves the page or the app
 
+# Every endpoint needs a login, unless it says `security: []`.
+security:
+  - bearerAuth: []
+
 tags:
   - name: system
     description: About the server itself
+  - name: auth
+    description: Logging in, and who is logged in
+  - name: branches
+    description: The cafe's branches
 
 paths:
   /meta:
@@ -83,6 +123,7 @@ paths:
       tags: [system]
       operationId: getMeta
       summary: Which server is this?
+      x-access-level: public
       description: |
         Says which server and version is answering. It needs no login. Every part uses it
         to say hello to the server, and the waiter app uses `time` to notice that the
@@ -104,7 +145,159 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /auth/login/owner:
+    post:
+      tags: [auth]
+      operationId: loginOwner
+      summary: Log in as the owner
+      x-access-level: public
+      description: |
+        The owner logs in with his phone number and his password.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 401 | `invalid_credentials` | The phone number or the password is wrong |
+
+        The answer is the same whether the phone number is unknown, the password is wrong
+        or the account is switched off, so that nobody can find out which numbers exist.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OwnerLoginRequest"
+            example:
+              phone: "0911234567"
+              password: correct horse battery staple
+      responses:
+        "200":
+          description: Logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+              example:
+                token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI…
+                expires_at: "2026-12-08T22:49:04Z"
+                me:
+                  id: 6b1f0c1e-5d0a-4c53-9d4e-2f8f3a1b7c90
+                  name: Almaz Tesfaye
+                  role: owner
+                  branch_id: null
+        default:
+          $ref: "#/components/responses/Error"
+
+  /auth/login/staff:
+    post:
+      tags: [auth]
+      operationId: loginStaff
+      summary: Log in as a manager or a waiter
+      x-access-level: public
+      description: |
+        A manager or a waiter logs in with the code his manager gave him and his PIN.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 401 | `invalid_credentials` | The code or the PIN is wrong |
+
+        The answer is the same whether the code is unknown, the PIN is wrong or the person
+        is switched off.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffLoginRequest"
+            example:
+              code: "1042"
+              pin: "4821"
+      responses:
+        "200":
+          description: Logged in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+              example:
+                token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI…
+                expires_at: "2026-12-08T22:49:04Z"
+                me:
+                  id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                  name: Dawit Bekele
+                  role: waiter
+                  branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      summary: Who am I?
+      x-access-level: staff
+      description: |
+        The person the token belongs to, as the database has them now. A screen calls it
+        when it starts, to learn the role and the branch it works for.
+      responses:
+        "200":
+          description: The caller
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+              example:
+                id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                name: Dawit Bekele
+                role: waiter
+                branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches:
+    get:
+      tags: [branches]
+      operationId: listBranches
+      summary: The branches the caller works for
+      x-access-level: staff
+      description: |
+        The owner gets every branch, switched off or not, ordered by name. A manager or a
+        waiter gets one: his own.
+      responses:
+        "200":
+          description: The branches
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchList"
+              example:
+                branches:
+                  - id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    name: Bole
+                    address: Bole road, next to the stadium
+                    active: true
+                  - id: 7f1e3d5c-9b8a-4c6d-8e2f-1a3b5c7d9e0f
+                    name: Piassa
+                    address: ""
+                    active: false
+        default:
+          $ref: "#/components/responses/Error"
+
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        The token from a login. Screens treat it as an opaque string: they store it, send
+        it and never read inside it.
+
   responses:
     Error:
       description: Any error. See "Errors" at the top of this file.
@@ -146,6 +339,102 @@ components:
           type: string
           format: date-time
           description: The server's clock, in UTC
+
+    OwnerLoginRequest:
+      type: object
+      additionalProperties: false
+      required: [phone, password]
+      properties:
+        phone:
+          type: string
+          description: |
+            The owner's Ethiopian mobile number, in any usual form: `0911234567`,
+            `+251911234567`, `251911234567` or `911234567`. Spaces and dashes are ignored.
+          example: "0911234567"
+        password:
+          type: string
+          format: password
+
+    StaffLoginRequest:
+      type: object
+      additionalProperties: false
+      required: [code, pin]
+      properties:
+        code:
+          type: string
+          description: The code the manager gave. Capital and small letters are the same.
+          example: "1042"
+        pin:
+          type: string
+          format: password
+          description: The PIN, as digits
+          example: "4821"
+
+    LoginResponse:
+      type: object
+      additionalProperties: false
+      required: [token, expires_at, me]
+      properties:
+        token:
+          type: string
+          description: Send it as `Authorization` `Bearer <token>` with every other request
+        expires_at:
+          type: string
+          format: date-time
+          description: |
+            When the token stops working by itself. It stops earlier when the person is
+            switched off, moved, or given a new PIN or password.
+        me:
+          $ref: "#/components/schemas/Me"
+
+    Role:
+      type: string
+      enum: [owner, manager, waiter]
+
+    Me:
+      type: object
+      additionalProperties: false
+      required: [id, name, role, branch_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The branch a manager or a waiter works in. `null` for the owner.
+
+    Branch:
+      type: object
+      additionalProperties: false
+      required: [id, name, address, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        address:
+          type: string
+          description: Empty when none was entered
+        active:
+          type: boolean
+          description: "`false` when the branch has been switched off"
+
+    BranchList:
+      type: object
+      additionalProperties: false
+      required: [branches]
+      properties:
+        branches:
+          type: array
+          items:
+            $ref: "#/components/schemas/Branch"
 
     # Named ApiError, not Error: Dart and TypeScript both have their own Error.
     ErrorResponse:
