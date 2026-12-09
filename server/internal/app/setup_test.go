@@ -123,6 +123,34 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
 	}
 
+	// --- Reading the log (GOO-87) --------------------------------------------
+	// The owner reads all of it, newest first, as it was written.
+	var whole struct {
+		Entries []struct{ Action string } `json:"entries"`
+		Next    *string                   `json:"next"`
+	}
+	api.ok(owner, "GET", "/audit-log?limit=200", nil, 200).decode(&whole)
+	var newestFirst []string
+	for i := len(want) - 1; i >= 0; i-- {
+		newestFirst = append(newestFirst, want[i])
+	}
+	var read []string
+	for _, e := range whole.Entries {
+		read = append(read, e.Action)
+	}
+	if !reflect.DeepEqual(read, newestFirst) || whole.Next != nil {
+		t.Errorf("GET /audit-log says %v (next %v)", read, whole.Next)
+	}
+	// Sara reads Bole's part: the people she and the owner changed there.
+	var boleLog struct {
+		Entries []struct{ Action string } `json:"entries"`
+	}
+	api.ok(sara, "GET", "/branches/"+bole+"/audit-log", nil, 200).decode(&boleLog)
+	if len(boleLog.Entries) != 8 {
+		t.Errorf("Bole's log has %d entries, want 8: %+v", len(boleLog.Entries), boleLog.Entries)
+	}
+	api.ok(sara, "GET", "/audit-log", nil, 403)
+
 	api.everyChangeLeftATrace()
 }
 
@@ -248,7 +276,8 @@ func (c *client) send(who person, method, path string, body any) answer {
 		c.t.Fatal(err)
 	}
 
-	k := call{route: c.route(method, "/api/v1"+path), status: resp.StatusCode}
+	route, _, _ := strings.Cut(path, "?")
+	k := call{route: c.route(method, "/api/v1"+route), status: resp.StatusCode}
 	if who.id != "" {
 		k.by = uuid.MustParse(who.id)
 	}

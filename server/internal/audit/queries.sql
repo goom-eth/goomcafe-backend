@@ -15,3 +15,25 @@ SELECT sqlc.arg(at)::timestamptz,
 FROM staff s
 WHERE s.id = sqlc.arg(staff_id)::uuid
 RETURNING id;
+
+-- name: ListEntries :many
+-- One page of the whole log, newest first: the entries before the one
+-- numbered before. Asking for one more than a page tells whether there is
+-- a next page.
+SELECT id, seq, at, staff_id, staff_name, staff_role, branch_id, action, thing_type, thing_id, details
+FROM audit_log
+WHERE seq < sqlc.arg(before)::bigint
+ORDER BY seq DESC
+LIMIT sqlc.arg(max_rows)::int;
+
+-- name: ListBranchEntries :many
+-- One page of one branch's log, newest first.
+SELECT id, seq, at, staff_id, staff_name, staff_role, branch_id, action, thing_type, thing_id, details
+FROM audit_log
+WHERE branch_id = sqlc.arg(branch_id)::uuid
+  AND seq < sqlc.arg(before)::bigint
+ORDER BY seq DESC
+LIMIT sqlc.arg(max_rows)::int;
+
+-- name: BranchExists :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1);

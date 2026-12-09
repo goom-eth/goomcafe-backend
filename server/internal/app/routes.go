@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 
+	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/cafe"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/httpx"
@@ -40,6 +41,7 @@ func (a *App) routes() http.Handler {
 	)
 	a.api = api
 
+	audit.Register(api, a.db)
 	a.auth.Register(api)
 	cafe.Register(api, a.db, a.audit)
 	staff.Register(api, a.db, a.audit)
