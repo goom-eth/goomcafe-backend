@@ -30,6 +30,8 @@ func TestDefaults(t *testing.T) {
 		LogFormat:       logx.FormatText,
 		RequestTimeout:  30 * time.Second,
 		ShutdownTimeout: 20 * time.Second,
+		DatabaseURL:     DevDatabaseURL,
+		DBMaxConns:      10,
 	}
 	if cfg != want {
 		t.Errorf("defaults =\n%+v\nwant\n%+v", cfg, want)
@@ -43,12 +45,15 @@ func TestOverrides(t *testing.T) {
 		"GOOMCAFE_LOG_LEVEL":        "debug",
 		"GOOMCAFE_REQUEST_TIMEOUT":  "45s",
 		"GOOMCAFE_SHUTDOWN_TIMEOUT": " 1m ",
+		"GOOMCAFE_DATABASE_URL":     "postgresql://cafe:pw@db:5432/cafe",
+		"GOOMCAFE_DB_MAX_CONNS":     "25",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Env != EnvProd || cfg.HTTPAddr != "127.0.0.1:9090" || cfg.LogLevel != slog.LevelDebug ||
-		cfg.RequestTimeout != 45*time.Second || cfg.ShutdownTimeout != time.Minute {
+		cfg.RequestTimeout != 45*time.Second || cfg.ShutdownTimeout != time.Minute ||
+		cfg.DatabaseURL.Reveal() != "postgresql://cafe:pw@db:5432/cafe" || cfg.DBMaxConns != 25 {
 		t.Errorf("cfg = %+v", cfg)
 	}
 	if cfg.LogFormat != logx.FormatJSON {
@@ -57,7 +62,11 @@ func TestOverrides(t *testing.T) {
 }
 
 func TestLogFormatCanBeChosen(t *testing.T) {
-	cfg, err := Load(env(map[string]string{"GOOMCAFE_ENV": "prod", "GOOMCAFE_LOG_FORMAT": "text"}))
+	cfg, err := Load(env(map[string]string{
+		"GOOMCAFE_ENV":          "prod",
+		"GOOMCAFE_LOG_FORMAT":   "text",
+		"GOOMCAFE_DATABASE_URL": "postgres://cafe:pw@db:5432/cafe",
+	}))
 	if err != nil || cfg.LogFormat != logx.FormatText {
 		t.Errorf("LogFormat = %s, %v", cfg.LogFormat, err)
 	}
@@ -78,6 +87,8 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		"GOOMCAFE_LOG_FORMAT":       "xml",
 		"GOOMCAFE_REQUEST_TIMEOUT":  "soon",
 		"GOOMCAFE_SHUTDOWN_TIMEOUT": "2h",
+		"GOOMCAFE_DATABASE_URL":     "mysql://cafe:pw@db/cafe",
+		"GOOMCAFE_DB_MAX_CONNS":     "plenty",
 	}))
 	if err == nil {
 		t.Fatal("want an error")
@@ -102,12 +113,57 @@ func TestBadAddresses(t *testing.T) {
 	}
 }
 
+// The database address holds the password. Outside a developer's machine it
+// has no default, and a wrong one is refused without being repeated.
+func TestDatabaseURL(t *testing.T) {
+	for _, e := range []string{"test", "prod"} {
+		_, err := Load(env(map[string]string{"GOOMCAFE_ENV": e}))
+		if err == nil || !strings.Contains(err.Error(), "GOOMCAFE_DATABASE_URL") {
+			t.Errorf("env %s with no database address: err = %v, want it required", e, err)
+		}
+	}
+
+	for _, bad := range []string{
+		"mysql://cafe:S3CRETPW@db:3306/cafe",
+		"postgres://cafe:S3CRETPW@/cafe",
+		"postgres://cafe:S3CRETPW@db:5432",
+		"postgres://cafe:S3CRETPW@db:5432/",
+		"cafe:S3CRETPW@db/cafe",
+		"postgres://cafe:S3CRETPW@db:54 32/cafe",
+		"host=db user=cafe password=S3CRETPW dbname=cafe",
+	} {
+		_, err := Load(env(map[string]string{"GOOMCAFE_DATABASE_URL": bad}))
+		if err == nil {
+			t.Errorf("%q should be refused", bad)
+			continue
+		}
+		if strings.Contains(err.Error(), "S3CRETPW") || strings.Contains(err.Error(), "cafe:") {
+			t.Errorf("the error repeats the address: %v", err)
+		}
+	}
+
+	cfg, err := Load(env(map[string]string{"GOOMCAFE_DATABASE_URL": "postgres://cafe:S3CRETPW@db:5432/cafe?sslmode=disable"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It must not be printed with the other settings, in any form.
+	var buf strings.Builder
+	log := logx.New(&buf, logx.Options{Format: logx.FormatJSON})
+	log.Info("settings", slog.Any("config", cfg), slog.Any("url", cfg.DatabaseURL))
+	if strings.Contains(buf.String(), "S3CRETPW") || strings.Contains(buf.String(), "db:5432") {
+		t.Errorf("the log shows the database address: %s", buf.String())
+	}
+}
+
 func TestUnknownVars(t *testing.T) {
 	got := UnknownVars([]string{
 		"PATH=/usr/bin",
 		"GOOMCAFE_HTTP_ADDR=:8080",
 		"GOOMCAFE_HTTP_ADRR=:9090",
 		"GOOMCAFE_LOGLEVEL=debug",
+		// Read by the tests and by compose.yaml, not by the server.
+		"GOOMCAFE_TEST_DATABASE_URL=postgres://x",
+		"GOOMCAFE_DEV_DB_PORT=5433",
 	})
 	if len(got) != 2 || got[0] != "GOOMCAFE_HTTP_ADRR" || got[1] != "GOOMCAFE_LOGLEVEL" {
 		t.Errorf("UnknownVars = %v", got)

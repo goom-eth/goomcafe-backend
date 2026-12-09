@@ -15,6 +15,8 @@ import (
 
 	"goomcafe.et/server/internal/config"
 	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/platform/dbtest"
 	"goomcafe.et/server/internal/platform/logx"
 )
 
@@ -35,10 +37,18 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// startServer runs the real server on a free port, the way main does, and
-// returns its address, its log and a function that stops it.
+// startServer runs the real server on a free port, the way main does, with a
+// database of its own. It returns the server's address, its log and a
+// function that stops it.
 func startServer(t *testing.T) (base string, logs *syncBuffer, stop func() error) {
 	t.Helper()
+	base, logs, stop, _ = startServerWithDB(t)
+	return base, logs, stop
+}
+
+func startServerWithDB(t *testing.T) (base string, logs *syncBuffer, stop func() error, database *db.DB) {
+	t.Helper()
+	database = dbtest.New(t)
 	cfg, err := config.Load(func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +64,7 @@ func startServer(t *testing.T) (base string, logs *syncBuffer, stop func() error
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- New(cfg, log).Serve(ctx, ln) }()
+	go func() { done <- New(cfg, log, Deps{DB: database}).Serve(ctx, ln) }()
 
 	var once sync.Once
 	var stopErr error
@@ -70,7 +80,7 @@ func startServer(t *testing.T) (base string, logs *syncBuffer, stop func() error
 		return stopErr
 	}
 	t.Cleanup(func() { _ = stop() })
-	return "http://" + ln.Addr().String(), logs, stop
+	return "http://" + ln.Addr().String(), logs, stop, database
 }
 
 func get(t *testing.T, url string) (*http.Response, []byte) {
@@ -100,9 +110,9 @@ func TestServerStartsAndAnswers(t *testing.T) {
 	})
 
 	t.Run("readyz", func(t *testing.T) {
-		resp, _ := get(t, base+"/readyz")
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("status = %d", resp.StatusCode)
+		resp, body := get(t, base+"/readyz")
+		if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != `{"status":"ready","checks":{"db":"ok"}}` {
+			t.Errorf("status %d body %s", resp.StatusCode, body)
 		}
 	})
 
@@ -188,7 +198,7 @@ func TestShutdownLetsRequestsFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(cfg, logx.New(io.Discard, logx.Options{}))
+	a := New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t)})
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -253,8 +263,39 @@ func TestRunFailsWhenThePortIsTaken(t *testing.T) {
 
 	cfg, _ := config.Load(func(string) (string, bool) { return "", false })
 	cfg.HTTPAddr = ln.Addr().String()
-	err = New(cfg, logx.New(io.Discard, logx.Options{})).Run(context.Background())
+	err = New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t)}).Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "listen on") {
 		t.Errorf("Run = %v, want a listen error", err)
 	}
+}
+
+// When the database stops answering, the server stays alive (so that it is
+// not restarted for nothing) but says it cannot serve, and says why only in
+// its own log.
+func TestNotReadyWhenTheDatabaseIsDown(t *testing.T) {
+	base, logs, _, database := startServerWithDB(t)
+
+	database.Close() // the database goes away
+
+	resp, body := get(t, base+"/readyz")
+	if resp.StatusCode != http.StatusServiceUnavailable ||
+		strings.TrimSpace(string(body)) != `{"status":"not_ready","checks":{"db":"failed"}}` {
+		t.Errorf("readyz: status %d body %s", resp.StatusCode, body)
+	}
+	if resp, body := get(t, base+"/healthz"); resp.StatusCode != http.StatusOK {
+		t.Errorf("healthz: status %d body %s; the server itself is still alive", resp.StatusCode, body)
+	}
+	if !strings.Contains(logs.String(), "readiness check failed") {
+		t.Errorf("the log does not say why:\n%s", logs.String())
+	}
+}
+
+func TestNewNeedsADatabase(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("New without a database should panic: it is a mistake in the program")
+		}
+	}()
+	cfg, _ := config.Load(func(string) (string, bool) { return "", false })
+	New(cfg, logx.New(io.Discard, logx.Options{}), Deps{})
 }

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -37,11 +38,15 @@ const (
 	EnvProd Env = "prod"
 )
 
+// DevDatabaseURL is the database of server/compose.yaml. It is the default on
+// a developer's machine only: its password is public.
+const DevDatabaseURL = "postgres://goomcafe:goomcafe@127.0.0.1:5432/goomcafe?sslmode=disable"
+
 // Config is every setting of the server.
 //
-// When a secret is added (the database password, the key that encrypts the
-// Goom Verify and buzz keys), give it the type logx.Secret so that it cannot
-// be printed, and leave it out of LogValue.
+// When a secret is added (the key that signs tokens, the key that encrypts
+// the Goom Verify and buzz keys), give it the type logx.Secret so that it
+// cannot be printed, and leave it out of LogValue.
 type Config struct {
 	Env             Env
 	HTTPAddr        string
@@ -49,6 +54,11 @@ type Config struct {
 	LogFormat       logx.Format
 	RequestTimeout  time.Duration
 	ShutdownTimeout time.Duration
+
+	// DatabaseURL is the PostgreSQL address, password included: a secret.
+	DatabaseURL logx.Secret
+	// DBMaxConns is the largest number of database connections kept open.
+	DBMaxConns int
 }
 
 // Keys lists every variable Load reads, without the prefix.
@@ -60,7 +70,16 @@ func Keys() []string {
 		"LOG_FORMAT",
 		"REQUEST_TIMEOUT",
 		"SHUTDOWN_TIMEOUT",
+		"DATABASE_URL",
+		"DB_MAX_CONNS",
 	}
+}
+
+// notSettings are variables that start with Prefix and are read by something
+// other than the server: the tests and compose.yaml. They are not mistakes.
+var notSettings = []string{
+	"TEST_DATABASE_URL",
+	"DEV_DB_PORT",
 }
 
 // LookupFunc returns the value of an environment variable and whether it is
@@ -86,7 +105,16 @@ func Load(lookup LookupFunc) (Config, error) {
 		HTTPAddr:        r.addr("HTTP_ADDR", ":8080"),
 		RequestTimeout:  r.duration("REQUEST_TIMEOUT", 30*time.Second, time.Second, 5*time.Minute),
 		ShutdownTimeout: r.duration("SHUTDOWN_TIMEOUT", 20*time.Second, time.Second, 5*time.Minute),
+		DBMaxConns:      r.integer("DB_MAX_CONNS", 10, 2, 200),
 	}
+
+	// Only a developer's machine has a default database. Anywhere else a
+	// forgotten setting must stop the server, not point it at the wrong one.
+	defaultDB := ""
+	if cfg.Env == EnvDev {
+		defaultDB = DevDatabaseURL
+	}
+	cfg.DatabaseURL = logx.Secret(r.postgresURL("DATABASE_URL", defaultDB))
 
 	cfg.LogLevel = slog.LevelInfo
 	if v, ok := r.get("LOG_LEVEL"); ok {
@@ -125,6 +153,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("log_format", string(c.LogFormat)),
 		slog.Duration("request_timeout", c.RequestTimeout),
 		slog.Duration("shutdown_timeout", c.ShutdownTimeout),
+		slog.Int("db_max_conns", c.DBMaxConns),
 	)
 }
 
@@ -132,8 +161,11 @@ func (c Config) LogValue() slog.Value {
 // start with Prefix but are not settings of this server. Almost always a
 // spelling mistake; the server warns about each one at start.
 func UnknownVars(environ []string) []string {
-	known := make(map[string]bool, len(Keys()))
+	known := make(map[string]bool, len(Keys())+len(notSettings))
 	for _, k := range Keys() {
+		known[Prefix+k] = true
+	}
+	for _, k := range notSettings {
 		known[Prefix+k] = true
 	}
 	var unknown []string
@@ -197,6 +229,43 @@ func (r *reader) duration(key string, def, min, max time.Duration) time.Duration
 		return def
 	}
 	return d
+}
+
+func (r *reader) integer(key string, def, min, max int) int {
+	v, ok := r.get(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		r.fail(key, fmt.Errorf("%q is not a whole number", v))
+		return def
+	}
+	if n < min || n > max {
+		r.fail(key, fmt.Errorf("%d is outside %d to %d", n, min, max))
+		return def
+	}
+	return n
+}
+
+// postgresURL reads a PostgreSQL address. The value holds a password, so no
+// message repeats it, not even in part.
+func (r *reader) postgresURL(key, def string) string {
+	const shape = "postgres://user:password@host:5432/database"
+	v, ok := r.get(key)
+	if !ok {
+		if def == "" {
+			r.fail(key, fmt.Errorf("is required outside dev; it looks like %s", shape))
+		}
+		return def
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") ||
+		u.Hostname() == "" || strings.Trim(u.Path, "/") == "" {
+		r.fail(key, fmt.Errorf("is not a PostgreSQL address; it looks like %s", shape))
+		return def
+	}
+	return v
 }
 
 func (r *reader) addr(key, def string) string {
