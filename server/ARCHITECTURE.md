@@ -13,7 +13,7 @@ What is built, in which order, and what must be true before moving on is in
 
 ```
 server/
-├── cmd/goomcafe/          the program: serve, migrate, version, healthcheck
+├── cmd/goomcafe/          the program: serve, migrate, setup, version, healthcheck
 ├── internal/
 │   ├── app/               puts everything together; the only package that knows all the others
 │   │   ├── app.go         start, serve, stop gracefully; Deps: what main opens and passes in
@@ -26,8 +26,15 @@ server/
 │   │   ├── buildinfo/     version and commit, stamped in at build time
 │   │   ├── db/            the PostgreSQL pool, the one transaction helper, reading its errors
 │   │   ├── migrate/       applies the migrations; says whether the database fits the program
-│   │   └── dbtest/        gives each test a database of its own
+│   │   ├── dbtest/        gives each test a database of its own
+│   │   ├── actor/         the caller of a request: staff ID, role, branch. IDs only
+│   │   ├── access/        the five levels; the router that requires one for every route
+│   │   ├── clock/         the clock, which tests can set
+│   │   ├── passhash/      passwords and PINs as bcrypt hashes
+│   │   └── phone/         Ethiopian mobile numbers, in one form
 │   ├── system/            /healthz, /readyz, /api/v1/meta; also the model of a feature package
+│   ├── auth/              the two logins, the token, and the check on every request
+│   ├── setup/             creates the cafe and the first owner ("goomcafe setup")
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited
@@ -44,6 +51,7 @@ Everything is under `internal/`, so nothing outside this program can import it.
 
 Third-party packages are few, and each stays in one place: **pgx** (the PostgreSQL driver)
 in `platform/db` and in generated query code, **goose** (migrations) in `platform/migrate`,
+**golang-jwt** (tokens) in `auth`, **x/crypto/bcrypt** in `platform/passhash`, and
 **google/uuid** for IDs. `apierr`, `httpx`, `logx` and `buildinfo` use the standard library
 only, so they can be shared with the relay as they are.
 
@@ -51,8 +59,7 @@ only, so they can be shared with the relay as they are.
 
 | Piece | Package | Comes with |
 |---|---|---|
-| Who is calling: staff ID, role, branch | `internal/platform/actor` (the type and its place in the context) | GOO-44 |
-| Logins, tokens, the login middleware | `internal/auth` | GOO-44 |
+| Who am I, and the list of branches | `internal/auth`, `internal/cafe` | GOO-60 |
 | The cafe's settings and its branches: the endpoints | `internal/cafe` (its queries are there already) | GOO-60, GOO-86 |
 | Staff and roles | `internal/staff` | GOO-86 |
 | The audit log | `internal/audit` | GOO-87 |
@@ -181,6 +188,38 @@ is only for the day an old app must keep working against a new server.
 **Why:** the rules that protect money and the order of events are only as strong as the
 place that enforces them. The database is the one place every request goes through.
 
+### 2.9 Every route says who may call it
+
+- **A route cannot be registered without a level.** Features register on an
+  `access.Router`, and its first argument is the level:
+  `api.Get(access.Staff, "/me", h.me)`.
+
+  | Level | Who passes |
+  |---|---|
+  | `access.Public` | Anyone. No token is read |
+  | `access.Guest` | A guest's phone, for its own visit. Built in phase B3 |
+  | `access.Staff` | Anyone logged in: a waiter, a manager or the owner |
+  | `access.Manager` | A manager, or the owner |
+  | `access.Owner` | The owner |
+
+- **The token names the caller; the database decides.** On every request the guard
+  (`auth.Service.Guard`) loads the person, and refuses the token when they are switched
+  off, or when their role, branch or token version is not what the token says. Switching
+  someone off, moving them or resetting their PIN works on their next request.
+- **A handler reads the caller with `actor.Must(r.Context())`.** It holds IDs only. A name
+  never travels in the context.
+- **The branch comes from the login, never from the request.** A handler loads the thing,
+  takes the branch from the row, and calls `access.RequireBranch(ctx, row.BranchID)`. A
+  thing in another branch answers `not_found`, as if it did not exist.
+- **The level is written in the contract too** (`x-access-level`), and a test compares the
+  route table with it (`app/contract_test.go`). An endpoint that is built and not in the
+  contract, or open to more people than the contract says, fails that test.
+- **A feature's tests choose their caller** with `accesstest.As(&actor.Actor{…})`, without
+  logging in.
+
+**Why:** "who may do this?" then has one answer per route, in one list (`App.Routes`),
+which the security review reads instead of hunting through handlers.
+
 ## 3. The address space of one installation
 
 | Address | What | Where |
@@ -204,8 +243,9 @@ Caddy (HTTPS)
       └─ httpx.Recover      a panic becomes a 500 in the error format, logged with its stack
           └─ httpx.SecurityHeaders
               └─ httpx.Router              no route: 404 or 405, in the error format
-                  └─ the group's middleware (NoStore, Timeout; later: login, role)
-                      └─ the handler       returns an error, or writes its answer
+                  └─ the group's middleware (NoStore, Timeout)
+                      └─ the guard         the route's level: 401 without a login, 403 below it
+                          └─ the handler   returns an error, or writes its answer
 ```
 
 ## 5. Adding a feature
@@ -218,10 +258,10 @@ Caddy (HTTPS)
    ```go
    package tables
 
-   func Register(api *httpx.Router, store Store) {
+   func Register(api *access.Router, store Store) {
        h := &handlers{store: store}
-       api.Get("/branches/{branch_id}/tables", h.list)
-       api.Post("/branches/{branch_id}/tables", h.create)
+       api.Get(access.Staff, "/branches/{branch_id}/tables", h.list)
+       api.Post(access.Manager, "/branches/{branch_id}/tables", h.create)
    }
 
    func (h *handlers) create(w http.ResponseWriter, r *http.Request) error {
@@ -290,6 +330,12 @@ change now and expensive later.
 | Queries | sqlc, per feature, pinned in `tools/go.mod` | One shared package of queries |
 | IDs in Go | `github.com/google/uuid` | pgx's own `pgtype.UUID` |
 | Tests and the database | A real PostgreSQL, one database per test | A fake, or one shared database |
+| The token | A JWT signed with HS256 (golang-jwt, as the technical design lists), sent as `Authorization: Bearer` | A random token kept in the database |
+| How long a login lasts | 12 hours, a setting (`GOOMCAFE_AUTH_TOKEN_TTL`). Plan point 2 is still open | Until the phone is removed |
+| The pages' login | Not built. Plan point 3 is still open: a cookie can be added without changing the endpoints | A cookie now |
+| A manager on a waiter's route | Passes, and so does the owner. Plan point 4 is still open | Waiters only |
+| Password and PIN hashes | bcrypt, cost 10 | A higher cost, or argon2 |
+| The first owner | `goomcafe setup`, which prints a made password once. Plan point 1 | A first-run page |
 | Validation status | 422 `validation_failed`, with `fields` | 400 |
 | Unknown JSON fields | Refused | Ignored |
 | Contract format | OpenAPI 3.0.3, the widest support in Dart and TypeScript generators | 3.1 |

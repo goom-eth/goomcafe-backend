@@ -16,8 +16,12 @@ Docker, from `compose.yaml`.
 cd server
 docker compose up -d                  the development database (PostgreSQL 16, on 127.0.0.1:5432)
 go run ./cmd/goomcafe migrate up      create its tables
+go run ./cmd/goomcafe setup -cafe "Test Cafe" -calendar ethiopian -vat 15 -owner "Test Owner" -phone 0911234567
 go run ./cmd/goomcafe                 the server
 ```
+
+`setup` creates the cafe and its owner, once, and prints the owner's first password. Keep
+it: it is shown only then.
 
 - The server never changes the database by itself. When the database is not at the
   program's version, it refuses to start and says so: run `migrate up`.
@@ -35,6 +39,13 @@ curl http://localhost:8080/api/v1/nothing  an error, in the error format
 ```
 
 Stop it with Ctrl+C. It finishes the requests in flight first.
+
+To log in, and call something that needs a login:
+
+```
+curl -H 'Content-Type: application/json' -d '{"phone":"0911234567","password":"…"}' http://localhost:8080/api/v1/auth/login/owner
+curl -H 'Authorization: Bearer <the token from the answer>' http://localhost:8080/api/v1/…
+```
 
 ## Test it
 
@@ -149,6 +160,8 @@ has a default, so the server runs with none set.
 | `GOOMCAFE_SHUTDOWN_TIMEOUT` | `20s` | How long it waits for requests in flight when stopping |
 | `GOOMCAFE_DATABASE_URL` | the database of `compose.yaml` in dev; **required** in test and prod | `postgres://user:password@host:5432/database`. A secret: it is never logged |
 | `GOOMCAFE_DB_MAX_CONNS` | `10` | The largest number of database connections kept open |
+| `GOOMCAFE_AUTH_KEY` | a public key in dev; **required** in test and prod | Signs the login tokens; at least 32 characters. A secret: whoever has it can log in as anyone, and changing it logs everyone out. Make one with `openssl rand -base64 48` |
+| `GOOMCAFE_AUTH_TOKEN_TTL` | `12h` | How long a login lasts by itself, from `5m` to `720h` |
 
 - **On your machine:** copy `.env.example` to `.env` and edit it. The server reads `.env`
   at start. A variable set in your shell wins over the file. `.env` is ignored by git.
@@ -156,6 +169,8 @@ has a default, so the server runs with none set.
   that is wrong.
 - **A variable that starts with `GOOMCAFE_` but is not a setting** gets a warning at start.
   It is almost always a spelling mistake.
+- **`migrate` and `setup` read only `GOOMCAFE_ENV` and `GOOMCAFE_DATABASE_URL`.** They are
+  not given the signing key, because they have no use for it.
 - **The database's password is never printed.** When the database cannot be reached, the
   log names the host and the database, so that you can see which one failed.
 
@@ -169,6 +184,7 @@ goomcafe serve            run the server (the default)
 goomcafe migrate up       bring the database to this program's version
 goomcafe migrate status   list the migrations and which are applied
 goomcafe migrate down     undo the newest migration; it deletes data (never in prod)
+goomcafe setup            create the cafe and its owner, once; "goomcafe setup -h" lists what it asks
 goomcafe version          print the version
 goomcafe healthcheck      ask a running server whether it is alive (exit code 0 = alive)
 ```
@@ -184,12 +200,13 @@ go build -trimpath -ldflags "-s -w -X goomcafe.et/server/internal/platform/build
 ```
 docker build -t goomcafe-server --build-arg VERSION=0.1.0 .
 docker run --rm -e GOOMCAFE_DATABASE_URL=… goomcafe-server migrate up
-docker run --rm -e GOOMCAFE_DATABASE_URL=… -p 8080:8080 goomcafe-server
+docker run --rm -e GOOMCAFE_DATABASE_URL=… goomcafe-server setup -cafe … -calendar … -vat … -owner … -phone …
+docker run --rm -e GOOMCAFE_DATABASE_URL=… -e GOOMCAFE_AUTH_KEY=… -p 8080:8080 goomcafe-server
 ```
 
 The image holds only the program, with the migrations inside it. It has no shell and does
 not run as root. Its health check is the program's own `healthcheck` command. It runs as
-`prod`, so it does not start without `GOOMCAFE_DATABASE_URL`.
+`prod`, so it does not start without `GOOMCAFE_DATABASE_URL` and `GOOMCAFE_AUTH_KEY`.
 
 To reach the development database from a container on your machine, use the host
 `host.docker.internal` in the address instead of `127.0.0.1`.

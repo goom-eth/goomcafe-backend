@@ -90,12 +90,13 @@ jobs:
       - name: Build
         run: go build -o /tmp/goomcafe ./cmd/goomcafe
 
-      - name: The program migrates a new database and starts on it
+      - name: The program sets up a new database, starts on it, and its owner logs in
         env:
           GOOMCAFE_DATABASE_URL: postgres://goomcafe:goomcafe@127.0.0.1:5432/goomcafe?sslmode=disable
           GOOMCAFE_HTTP_ADDR: 127.0.0.1:8080
         run: |
           /tmp/goomcafe migrate up
+          password="$(/tmp/goomcafe setup -cafe "CI Cafe" -calendar ethiopian -vat 15 -owner "CI Owner" -phone 0911234567 | awk '$1 == "password" { print $2 }')"
           /tmp/goomcafe serve &
           server=$!
           for i in $(seq 1 20); do
@@ -103,6 +104,11 @@ jobs:
             sleep 0.5
           done
           curl --fail --silent --show-error http://127.0.0.1:8080/readyz
+          # The answer holds a token, so it is not printed.
+          curl --fail --silent --show-error --output /dev/null \
+            --header 'Content-Type: application/json' \
+            --data "{\"phone\":\"0911234567\",\"password\":\"$password\"}" \
+            http://127.0.0.1:8080/api/v1/auth/login/owner
           # Asked to stop, it must finish cleanly: exit code 0.
           kill "$server"
           wait "$server"
