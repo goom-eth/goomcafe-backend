@@ -5,9 +5,11 @@ import (
 
 	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/cafe"
+	"goomcafe.et/server/internal/devices"
 	"goomcafe.et/server/internal/guest"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/httpx"
+	"goomcafe.et/server/internal/platform/ratelimit"
 	"goomcafe.et/server/internal/staff"
 	"goomcafe.et/server/internal/system"
 	"goomcafe.et/server/internal/tables"
@@ -20,6 +22,8 @@ import (
 //	/api/v1/…           the API, described in contract/       (here)
 //	/events             the open lines (Server-Sent Events)   (reserved)
 //	/t/<sticker code>   the guest pages                       (reserved)
+//	/join/<code>        what a phone's join QR holds; the app reads the code
+//	                    from it, and nothing is served there
 //	/staff/…            the staff pages                       (reserved)
 //	/app/…              the waiter app's APK                  (reserved)
 //
@@ -29,8 +33,21 @@ import (
 //
 // Every API route is registered with its level (access.Public, Staff,
 // Manager, Owner): who may call it. Routes lists them all.
+//
+// Every route of level public is limited per address (the contract, "Who
+// may call what"): publicPerMinute requests a minute, publicBurst at once.
+// A guest's page or a login makes a few requests, and many guests of one
+// cafe may share an address.
 func (a *App) routes() http.Handler {
 	root := httpx.NewRouter()
+	public := ratelimit.NewLimiter(a.clock, publicPerMinute, publicBurst).PerAddress(a.cfg.TrustedProxies)
+	guard := func(level access.Level) httpx.Middleware {
+		check := a.auth.Guard(level)
+		if level != access.Public {
+			return check
+		}
+		return func(next http.Handler) http.Handler { return public(check(next)) }
+	}
 
 	// Every normal API route: never cached, and limited in time. The
 	// streaming routes are registered on root, without the time limit.
@@ -39,13 +56,14 @@ func (a *App) routes() http.Handler {
 			httpx.NoStore(),
 			httpx.Timeout(a.cfg.RequestTimeout),
 		),
-		a.auth.Guard,
+		guard,
 	)
 	a.api = api
 
 	audit.Register(api, a.db)
 	a.auth.Register(api)
 	cafe.Register(api, a.db, a.audit)
+	devices.Register(api, a.db, a.audit, devices.Options{PublicURL: a.cfg.PublicURL, Proxies: a.cfg.TrustedProxies, Clock: a.clock})
 	guest.Register(api, a.db)
 	staff.Register(api, a.db, a.audit)
 	system.Register(root, api, a.health, a.build)
@@ -59,6 +77,12 @@ func (a *App) routes() http.Handler {
 		httpx.SecurityHeaders(),
 	)
 }
+
+// The limit on the routes with no login, per address.
+const (
+	publicPerMinute = 120
+	publicBurst     = 120
+)
 
 // Routes returns every API route with its level: the list that is compared
 // with the API contract, and read in a security review.

@@ -30,6 +30,9 @@ x-server: &server
     GOOMCAFE_AUTH_KEY: ${GOOMCAFE_TEST_AUTH_KEY:?set it in deploy/test/.env}
     # The address the stickers open: the one Caddy answers at.
     GOOMCAFE_PUBLIC_URL: https://${GOOMCAFE_TEST_HOST:-localhost}:${GOOMCAFE_TEST_HTTPS_PORT:-8443}
+    # Caddy's fixed address on the project's network (below): the only sender
+    # believed when it names the client, for the limits per address.
+    GOOMCAFE_TRUSTED_PROXY: 172.29.68.10
 
 services:
   db:
@@ -67,6 +70,9 @@ services:
 
   caddy:
     image: caddy:2.11.9-alpine
+    networks:
+      default:
+        ipv4_address: 172.29.68.10
     environment:
       GOOMCAFE_TEST_HOST: ${GOOMCAFE_TEST_HOST:-localhost}
     ports:
@@ -90,6 +96,13 @@ services:
       # Its switches (/_fake/...) are for testers on this machine only.
       - "127.0.0.1:${GOOMCAFE_TEST_FAKEGV_PORT:-8090}:8090"
     restart: unless-stopped
+
+# A fixed range, so that Caddy has a fixed address the server can trust.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.29.68.0/24
 
 volumes:
   db-data:

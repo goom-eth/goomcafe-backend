@@ -31,10 +31,12 @@ server/
 │   │   ├── access/        the five levels; the router that requires one for every route
 │   │   ├── valid/         field checks that gather every problem into one answer
 │   │   ├── clock/         the clock, which tests can set
-│   │   ├── passhash/      passwords and PINs as bcrypt hashes
+│   │   ├── passhash/      passwords and PINs as bcrypt hashes; the server's own random secrets as SHA-256
+│   │   ├── ratelimit/     limits per address, slowing down wrong tries; the client's address behind Caddy
 │   │   └── phone/         Ethiopian mobile numbers, in one form
 │   ├── system/            /healthz, /readyz, /api/v1/meta; also the model of a feature package
-│   ├── auth/              the two logins, the token, and the check on every request
+│   ├── auth/              the two logins, the token, and the check on every request; a waiter's phone
+│   ├── devices/           the waiters' phones: one-time join codes, joining, removing
 │   ├── setup/             creates the cafe and the first owner ("goomcafe setup")
 │   ├── audit/             the audit log: one entry per change, in its transaction; reading it in pages
 │   ├── staff/             the managers and waiters of each branch; who may manage whom

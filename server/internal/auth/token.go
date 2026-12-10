@@ -31,6 +31,9 @@ type tokenData struct {
 	Role     actor.Role
 	BranchID uuid.UUID // uuid.Nil for the owner
 	Version  int32
+	// Device is the phone a waiter logged in from: the token belongs to it.
+	// uuid.Nil for a manager and the owner, who need no phone.
+	Device uuid.UUID
 }
 
 // claims is the token's body: a signed JSON object (a JWT, HS256).
@@ -38,6 +41,7 @@ type claims struct {
 	Role   string `json:"role"`
 	Branch string `json:"branch,omitempty"`
 	Ver    int32  `json:"ver"`
+	Device string `json:"dev,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -83,6 +87,9 @@ func (t *tokens) issue(d tokenData) (token string, expiresAt time.Time, err erro
 	if d.BranchID != uuid.Nil {
 		c.Branch = d.BranchID.String()
 	}
+	if d.Device != uuid.Nil {
+		c.Device = d.Device.String()
+	}
 	token, err = jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(t.key)
 	return token, expiresAt, err
 }
@@ -111,9 +118,16 @@ func (t *tokens) parse(raw string) (tokenData, error) {
 			return tokenData{}, errBadToken
 		}
 	}
-	// The owner has no branch; everyone else has one. A token that says
-	// otherwise was not made here.
-	if (d.Role == actor.RoleOwner) != (d.BranchID == uuid.Nil) {
+	if c.Device != "" {
+		if d.Device, err = uuid.Parse(c.Device); err != nil || d.Device == uuid.Nil {
+			return tokenData{}, errBadToken
+		}
+	}
+	// The owner has no branch; everyone else has one. A waiter's token
+	// belongs to a phone; nobody else's does. A token that says otherwise
+	// was not made here.
+	if (d.Role == actor.RoleOwner) != (d.BranchID == uuid.Nil) ||
+		(d.Role == actor.RoleWaiter) != (d.Device != uuid.Nil) {
 		return tokenData{}, errBadToken
 	}
 	return d, nil

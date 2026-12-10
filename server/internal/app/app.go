@@ -78,6 +78,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		TokenTTL: cfg.AuthTokenTTL,
 		Clock:    a.clock,
 		Audit:    a.audit,
+		Proxies:  cfg.TrustedProxies,
 	})
 	a.health.Add("db", a.db.Check)
 	a.handler = a.routes()

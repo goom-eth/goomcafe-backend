@@ -25,7 +25,7 @@ func TestTokenRoundTrip(t *testing.T) {
 	for _, d := range []tokenData{
 		{StaffID: uuid.New(), Role: actor.RoleOwner, Version: 1},
 		{StaffID: uuid.New(), Role: actor.RoleManager, BranchID: uuid.New(), Version: 3},
-		{StaffID: uuid.New(), Role: actor.RoleWaiter, BranchID: uuid.New(), Version: 1},
+		{StaffID: uuid.New(), Role: actor.RoleWaiter, BranchID: uuid.New(), Version: 1, Device: uuid.New()},
 	} {
 		raw, expires, err := tok.issue(d)
 		if err != nil {
@@ -109,6 +109,11 @@ func TestForgedTokensAreRefused(t *testing.T) {
 		"a branch that is no ID":  sign(t, jwt.SigningMethodHS256, testKey, edit(func(c *claims) { c.Branch = "bole" })),
 		"a manager of no branch":  sign(t, jwt.SigningMethodHS256, testKey, edit(func(c *claims) { c.Branch = "" })),
 		"an owner of a branch":    sign(t, jwt.SigningMethodHS256, testKey, edit(func(c *claims) { c.Role = "owner" })),
+		"a waiter with no phone":  sign(t, jwt.SigningMethodHS256, testKey, edit(func(c *claims) { c.Role = "waiter" })),
+		"a manager with a phone":  sign(t, jwt.SigningMethodHS256, testKey, edit(func(c *claims) { c.Device = uuid.NewString() })),
+		"a phone that is no ID": sign(t, jwt.SigningMethodHS256, testKey, edit(func(c *claims) {
+			c.Role, c.Device = "waiter", "samsung"
+		})),
 	}
 
 	// The body changed after signing: a waiter who makes himself the owner.

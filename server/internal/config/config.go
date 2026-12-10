@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -63,7 +64,11 @@ type Config struct {
 	// PublicURL is the cafe's own address, as guests' phones reach it: the
 	// start of the address that every table's sticker opens. A scheme and a
 	// name, with no "/" at the end: https://entoto.goomcafe.et.
-	PublicURL       string
+	PublicURL string
+	// TrustedProxies are where Caddy is: the only senders believed when they
+	// name the client's address (in X-Real-IP). The limits per address need
+	// it; behind Caddy without it, every client would share Caddy's address.
+	TrustedProxies  []netip.Prefix
 	LogLevel        slog.Level
 	LogFormat       logx.Format
 	RequestTimeout  time.Duration
@@ -87,6 +92,7 @@ func Keys() []string {
 		"ENV",
 		"HTTP_ADDR",
 		"PUBLIC_URL",
+		"TRUSTED_PROXY",
 		"LOG_LEVEL",
 		"LOG_FORMAT",
 		"REQUEST_TIMEOUT",
@@ -187,6 +193,9 @@ func Load(lookup LookupFunc) (Config, error) {
 		defaultURL = DevPublicURL
 	}
 	cfg.PublicURL = r.publicURL("PUBLIC_URL", defaultURL)
+	// So is the proxy: forgotten, one client's wrong logins would lock out
+	// every client behind Caddy. "none" says that nothing is in front.
+	cfg.TrustedProxies = r.proxies("TRUSTED_PROXY", cfg.Env != EnvDev)
 
 	cfg.LogLevel = slog.LevelInfo
 	if v, ok := r.get("LOG_LEVEL"); ok {
@@ -222,6 +231,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("env", string(c.Env)),
 		slog.String("http_addr", c.HTTPAddr),
 		slog.String("public_url", c.PublicURL),
+		slog.String("trusted_proxy", proxiesText(c.TrustedProxies)),
 		slog.String("log_level", c.LogLevel.String()),
 		slog.String("log_format", string(c.LogFormat)),
 		slog.Duration("request_timeout", c.RequestTimeout),
@@ -229,6 +239,18 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("db_max_conns", c.DBMaxConns),
 		slog.Duration("auth_token_ttl", c.AuthTokenTTL),
 	)
+}
+
+// proxiesText is the proxies as the setting writes them: "none" for none.
+func proxiesText(list []netip.Prefix) string {
+	if len(list) == 0 {
+		return "none"
+	}
+	parts := make([]string, len(list))
+	for i, p := range list {
+		parts[i] = p.String()
+	}
+	return strings.Join(parts, ",")
 }
 
 // UnknownVars returns the variables in environ (as from os.Environ) that
@@ -385,6 +407,37 @@ func (r *reader) publicURL(key, def string) string {
 		return def
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+// proxies reads addresses and ranges, separated by commas:
+// "172.29.68.10" or "10.0.0.0/8". "none" is an empty list. Not set is an
+// empty list too, unless the setting is required.
+func (r *reader) proxies(key string, required bool) []netip.Prefix {
+	v, ok := r.get(key)
+	if !ok {
+		if required {
+			r.fail(key, fmt.Errorf(`is required outside dev: Caddy's address, such as 172.29.68.10, or "none" when nothing is in front`))
+		}
+		return nil
+	}
+	if v == "none" {
+		return nil
+	}
+	var list []netip.Prefix
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		p, err := netip.ParsePrefix(part)
+		if err != nil {
+			a, aerr := netip.ParseAddr(part)
+			if aerr != nil {
+				r.fail(key, fmt.Errorf("%q is not an address or a range such as 172.29.68.10 or 10.0.0.0/8", part))
+				return nil
+			}
+			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
+		}
+		list = append(list, p.Masked())
+	}
+	return list
 }
 
 func (r *reader) addr(key, def string) string {

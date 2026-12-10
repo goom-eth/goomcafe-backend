@@ -24,6 +24,7 @@ import (
 	"goomcafe.et/server/internal/platform/dbtest"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/logx"
+	"goomcafe.et/server/internal/platform/passhash"
 )
 
 // world is a small cafe with the login service in front of it:
@@ -32,15 +33,21 @@ import (
 //	Bole         Sara (manager, code M01), Dawit (waiter, code 1042)
 //	Piassa       Hana (waiter, code 2077)
 //	switched off Kebede (waiter in Bole, code 1050)
+//
+// Dawit and Hana each have a phone that joined (phones).
 type world struct {
 	t     *testing.T
 	db    *db.DB
 	h     http.Handler
 	clock *clock.Fake
 	logs  *bytes.Buffer
+	// addr is the address requests come from: "192.0.2.1:1234" when empty.
+	// realIP, when set, is sent as X-Real-IP, as Caddy sends it.
+	addr, realIP string
 
 	bole, piassa                       uuid.UUID
 	owner, manager, waiter, piassaHana uuid.UUID
+	dawitsPhone, hanasPhone            uuid.UUID
 }
 
 const (
@@ -50,6 +57,12 @@ const (
 )
 
 var testKey = []byte("a test key that is long enough..")
+
+// phones are the secrets of the waiters' joined phones, by the waiter's code.
+var phones = map[string]string{
+	"1042": "DAWITSPHONEDAWITSPHONEDAWI",
+	"2077": "HANASPHONEHANASPHONEHANASP",
+}
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
@@ -78,6 +91,9 @@ func newWorld(t *testing.T) *world {
 		($4, $8,   'waiter',  'Hana Girma',    '2077',          $6, true),
 		(gen_random_uuid(), $7, 'waiter', 'Kebede Alemu', '1050', $6, false)`,
 		w.owner, w.manager, w.waiter, w.piassaHana, hash(ownerPassword), hash(pin), w.bole, w.piassa)
+	w.dawitsPhone, w.hanasPhone = uuid.New(), uuid.New()
+	w.exec(`INSERT INTO staff_devices (id, staff_id, secret_hash, label) VALUES ($1, $2, $3, 'Tecno Spark'), ($4, $5, $6, '')`,
+		w.dawitsPhone, w.waiter, passhash.SHA256(phones["1042"]), w.hanasPhone, w.piassaHana, passhash.SHA256(phones["2077"]))
 
 	w.h = w.handler(testKey)
 	return w
@@ -86,7 +102,7 @@ func newWorld(t *testing.T) *world {
 // handler builds the login routes and one probe route per level, the way
 // app/routes.go builds the real table.
 func (w *world) handler(key []byte) http.Handler {
-	svc := auth.New(w.db, auth.Options{Key: key, TokenTTL: testTTL, Clock: w.clock})
+	svc := auth.New(w.db, auth.Options{Key: key, TokenTTL: testTTL, Clock: w.clock, Proxies: testProxies})
 	root := httpx.NewRouter()
 	api := access.NewRouter(root.Group("/api/v1"), svc.Guard)
 	svc.Register(api)
@@ -146,6 +162,12 @@ func (w *world) do(method, path, token string, body any) answer {
 		}
 	}
 	req := httptest.NewRequest(method, "/api/v1"+path, &buf)
+	if w.addr != "" {
+		req.RemoteAddr = w.addr
+	}
+	if w.realIP != "" {
+		req.Header.Set("X-Real-IP", w.realIP)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -163,8 +185,20 @@ func (w *world) loginOwner(phone, password string) answer {
 	return w.do("POST", "/auth/login/owner", "", map[string]string{"phone": phone, "password": password})
 }
 
+// loginStaff logs in with a code and a PIN, from the waiter's own phone
+// when the code is a waiter's who has one.
 func (w *world) loginStaff(code, pin string) answer {
-	return w.do("POST", "/auth/login/staff", "", map[string]string{"code": code, "pin": pin})
+	return w.loginFrom(phones[code], code, pin)
+}
+
+// loginFrom logs in from the phone whose secret is phone; "" is the staff
+// pages, which send none.
+func (w *world) loginFrom(phone, code, pin string) answer {
+	body := map[string]string{"code": code, "pin": pin}
+	if phone != "" {
+		body["device_secret"] = phone
+	}
+	return w.do("POST", "/auth/login/staff", "", body)
 }
 
 // token logs in and returns the token.
@@ -386,7 +420,7 @@ func TestTheDatabaseDecides(t *testing.T) {
 		"moved to another branch":  `UPDATE staff SET branch_id = (SELECT id FROM branches WHERE name = 'Piassa') WHERE id = $1`,
 		"made a manager":           `UPDATE staff SET role = 'manager' WHERE id = $1`,
 		"given a new PIN":          `UPDATE staff SET token_version = token_version + 1 WHERE id = $1`,
-		"removed from the records": `DELETE FROM staff WHERE id = $1`,
+		"removed from the records": `WITH phones AS (DELETE FROM staff_devices WHERE staff_id = $1) DELETE FROM staff WHERE id = $1`,
 	}
 	for name, change := range changes {
 		t.Run(name, func(t *testing.T) {
@@ -486,7 +520,7 @@ func TestATokenFromAnotherKeyIsRefused(t *testing.T) {
 	w := newWorld(t)
 	other := w.handler([]byte("the key of some other installation"))
 
-	body := `{"code":"1042","pin":"` + pin + `"}`
+	body := `{"code":"M01","pin":"` + pin + `"}`
 	req := httptest.NewRequest("POST", "/api/v1/auth/login/staff", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
@@ -509,7 +543,7 @@ func TestTheLogNamesTheCallerByIDOnly(t *testing.T) {
 
 	out := w.logs.String()
 	// What is long or made of letters cannot be in the text by chance.
-	for _, secret := range []string{"Dawit", "Bekele", token, strings.Split(token, ".")[2]} {
+	for _, secret := range []string{"Dawit", "Bekele", phones["1042"], token, strings.Split(token, ".")[2]} {
 		if strings.Contains(out, secret) {
 			t.Errorf("the log holds %q:\n%s", secret, out)
 		}

@@ -1,8 +1,16 @@
-// Package passhash stores passwords and PINs. Only a bcrypt hash is kept;
-// the secret itself cannot be read back by anyone, us included.
+// Package passhash stores secrets as hashes: the secret itself cannot be
+// read back by anyone, us included.
+//
+//   - A password or a PIN, which a person chose or must remember, is short
+//     enough to guess: it gets a slow bcrypt hash (Hash, Matches).
+//   - A secret the server made itself (a phone's secret, a join code) is
+//     long and random: a fast hash is safe, and it lets the database find
+//     the row by it (SHA256).
 package passhash
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sync"
 
@@ -21,6 +29,14 @@ var ErrTooLong = errors.New("the password is longer than 72 bytes")
 
 // ErrEmpty is returned by Hash for an empty secret.
 var ErrEmpty = errors.New("the password is empty")
+
+// SHA256 returns the hash to store, and to look up by, for a long random
+// secret that the server made: hex, 64 characters. Never for a password or
+// a PIN: see Hash.
+func SHA256(secret string) string {
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:])
+}
 
 // Hash returns the hash to store for a password or a PIN.
 func Hash(secret string) (string, error) {

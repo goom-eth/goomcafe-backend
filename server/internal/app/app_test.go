@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"goomcafe.et/server/internal/config"
 	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/dbtest"
 	"goomcafe.et/server/internal/platform/logx"
@@ -393,5 +395,48 @@ func TestSetUpThenLogIn(t *testing.T) {
 	}
 	if !strings.Contains(out, res.OwnerID.String()) {
 		t.Errorf("the log does not say who logged in, by ID:\n%s", out)
+	}
+}
+
+// Every route with no login is limited per address (the contract, "Who may
+// call what"), and only those: the health checks are not, nor is anyone
+// logged in.
+func TestRoutesWithNoLoginAreLimitedPerAddress(t *testing.T) {
+	cfg, err := config.Load(func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clock.NewFake(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))
+	h := New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t), Clock: clk}).Handler()
+	get := func(path, from string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", path, nil)
+		r.RemoteAddr = from
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, r)
+		return rr
+	}
+
+	for i := range publicBurst {
+		if rr := get("/api/v1/meta", "196.188.1.5:1"); rr.Code != http.StatusOK {
+			t.Fatalf("request %d: %d", i+1, rr.Code)
+		}
+	}
+	rr := get("/api/v1/guest/tables/AAAAAAAAAAAAAAAAAAAAAAAAAA", "196.188.1.5:1")
+	if rr.Code != http.StatusTooManyRequests || rr.Header().Get("Retry-After") != "1" {
+		t.Errorf("one more: %d, Retry-After %q; want 429 and 1", rr.Code, rr.Header().Get("Retry-After"))
+	}
+	if rr := get("/api/v1/meta", "196.188.1.6:1"); rr.Code != http.StatusOK {
+		t.Errorf("another address: %d", rr.Code)
+	}
+	if rr := get("/healthz", "196.188.1.5:1"); rr.Code != http.StatusOK {
+		t.Errorf("the health check: %d", rr.Code)
+	}
+	// A route with a login is not limited this way: it answers 401, not 429.
+	if rr := get("/api/v1/me", "196.188.1.5:1"); rr.Code != http.StatusUnauthorized {
+		t.Errorf("a route with a login: %d", rr.Code)
+	}
+	clk.Advance(time.Second)
+	if rr := get("/api/v1/meta", "196.188.1.5:1"); rr.Code != http.StatusOK {
+		t.Errorf("a second later: %d", rr.Code)
 	}
 }

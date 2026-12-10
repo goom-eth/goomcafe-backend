@@ -13,5 +13,9 @@
 	reverse_proxy server:8080 {
 		# The open lines (/events, from B3) must reach the client at once.
 		flush_interval -1
+		# Who the client is, for the limits per address. It replaces any
+		# X-Real-IP the client sent; the server believes it only from Caddy
+		# (GOOMCAFE_TRUSTED_PROXY).
+		header_up X-Real-IP {remote_host}
 	}
 }
