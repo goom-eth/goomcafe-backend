@@ -20,7 +20,6 @@ import (
 	"goomcafe.et/server/internal/platform/apierr"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/httpx"
-	"goomcafe.et/server/internal/platform/money"
 	"goomcafe.et/server/internal/platform/valid"
 )
 
@@ -252,20 +251,16 @@ type paid struct {
 }
 
 // pay saves a verified receipt's payment, with the table locked: the
-// receipt is taken, the amount split against what is due, and at 0 the
-// visit is settled. The try is saved with it.
+// receipt is taken, then the payment, and the try with it.
 func (p *Payments) pay(ctx context.Context, v visit, c aCheck, found goomverify.CheckResult, try paymentsdb.AddTryParams) (paid, error) {
 	var out paid
 	err := p.db.InTx(ctx, func(tx db.Tx) error {
 		q := paymentsdb.New(tx)
-		if _, err := q.LockTable(ctx, v.TableID); err != nil {
-			return err
-		}
-		state, err := q.VisitState(ctx, v.ID)
+		ok, err := lockPayable(ctx, q, v)
 		if err != nil {
 			return err
 		}
-		if !payable(state) {
+		if !ok {
 			out.closed = true
 			return q.AddTry(ctx, try)
 		}
@@ -278,17 +273,11 @@ func (p *Payments) pay(ctx context.Context, v visit, c aCheck, found goomverify.
 		if took == 0 {
 			return p.used(ctx, q, c, found, try, &out)
 		}
-
-		b, err := workOut(ctx, q, v)
-		if err != nil {
-			return err
-		}
-		split := money.SplitPayment(found.AmountCents, b.DueCents)
-		out.payment, err = q.AddPayment(ctx, paymentsdb.AddPaymentParams{
+		var made []events.Event
+		out.payment, made, err = p.take(ctx, tx, v, paymentsdb.AddPaymentParams{
 			ID: id, BranchID: v.BranchID, VisitID: v.ID, Kind: kindBankChecked, ClientID: c.clientID,
-			AmountCents: found.AmountCents, SalesCents: split.Sales, RoundingCents: split.Rounding, TipCents: split.Tip,
-			Bank: &c.bank, Reference: &found.Reference, PaidAt: found.PaidAt, PayerName: orNil(found.PayerName),
-			TakenBy: try.StaffID, TakenAt: try.At,
+			AmountCents: found.AmountCents, Bank: &c.bank, Reference: &found.Reference, PaidAt: found.PaidAt,
+			PayerName: orNil(found.PayerName), TakenBy: try.StaffID, TakenAt: try.At,
 		})
 		if err != nil {
 			return err
@@ -297,7 +286,7 @@ func (p *Payments) pay(ctx context.Context, v visit, c aCheck, found goomverify.
 		if err := q.AddTry(ctx, try); err != nil {
 			return err
 		}
-		return p.paymentMade(ctx, tx, v, try.StaffID, b.DueCents-split.Sales)
+		return p.record(ctx, tx, made)
 	})
 	return out, err
 }
@@ -322,31 +311,8 @@ func (p *Payments) used(ctx context.Context, q *paymentsdb.Queries, c aCheck, fo
 	return q.AddTry(ctx, try)
 }
 
-// paymentMade writes the events of a payment, last: payment.made, and at 0
-// the visit settled, by the payment's taker.
-func (p *Payments) paymentMade(ctx context.Context, tx db.Tx, v visit, by uuid.UUID, due int64) error {
-	to, err := p.service.Audience(ctx, tx, v.TableID, v.ID)
-	if err != nil {
-		return err
-	}
-	list := []events.Event{{Kind: eventPaymentMade, BranchID: v.BranchID, TableID: v.TableID, VisitID: v.ID, To: to}}
-	if due == 0 {
-		settled, err := p.service.Settle(ctx, tx, v.ID, by)
-		if err != nil {
-			return err
-		}
-		list = append(list, settled...)
-	}
-	for _, e := range list {
-		if err := p.events.Record(ctx, tx, e); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// answerPaid answers a payment saved: verified, and what its visit owes
-// now.
+// answerPaid answers a receipt's payment: verified, and what its visit
+// owes now.
 func (p *Payments) answerPaid(ctx context.Context, w http.ResponseWriter, pay paymentsdb.Payment) error {
 	b, err := p.readBill(ctx, pay.VisitID)
 	if err != nil {

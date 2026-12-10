@@ -505,6 +505,16 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("the guest's phone after paying: %+v", paidVisit)
 	}
 	api.ok(sara, "GET", "/visits/"+visitID+"/bill", nil, 200)
+	// Dawit's day: the receipt, and its tip (GOO-144).
+	var day struct {
+		BankCheckedCents int `json:"bank_checked_cents"`
+		CashCents        int `json:"cash_cents"`
+		TipsCents        int `json:"tips_cents"`
+	}
+	api.ok(dawitIn, "GET", "/me/day", nil, 200).decode(&day)
+	if day.BankCheckedCents != 10000 || day.CashCents != 0 || day.TipsCents != 3600 {
+		t.Errorf("Dawit's day: %+v", day)
+	}
 
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)

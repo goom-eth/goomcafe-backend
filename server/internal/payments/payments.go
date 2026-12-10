@@ -1,8 +1,10 @@
 // Package payments is paying for a visit: its bill, worked out and never
 // stored, and the payments that settle it (phase B4).
 //
-//	GET  /api/v1/visits/{visit_id}/bill     staff   what the table owes, and how
-//	POST /api/v1/visits/{visit_id}/checks   staff   pay with a bank receipt, checked through Goom Verify
+//	GET  /api/v1/visits/{visit_id}/bill       staff   what the table owes, and how
+//	POST /api/v1/visits/{visit_id}/checks     staff   pay with a bank receipt, checked through Goom Verify
+//	POST /api/v1/visits/{visit_id}/payments   staff   pay in cash, or as "paid, not checked"
+//	GET  /api/v1/me/day                       staff   my sales and my tips in the shift
 //
 // What holds, whatever the order of the requests:
 //
@@ -112,6 +114,8 @@ func New(database *db.DB, ev *events.Log, svc Service, gv *goomverify.Client, lo
 func (p *Payments) Register(api *access.Router) {
 	api.Get(access.Staff, "/visits/{visit_id}/bill", p.getBill)
 	api.Post(access.Staff, "/visits/{visit_id}/checks", p.check)
+	api.Post(access.Staff, "/visits/{visit_id}/payments", p.payByHand)
+	api.Get(access.Staff, "/me/day", p.myDay)
 }
 
 // now is the clock's time, as the database keeps it: to the microsecond, so

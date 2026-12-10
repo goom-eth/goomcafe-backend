@@ -82,3 +82,25 @@ VALUES (@id, @branch_id, @visit_id, @kind, @client_id, @amount_cents, @sales_cen
         @tip_cents, sqlc.narg(bank), sqlc.narg(reference), sqlc.narg(paid_at), sqlc.narg(payer_name),
         @taken_by, @taken_at)
 RETURNING *;
+
+-- --- My day ------------------------------------------------------------------
+
+-- name: CountedShift :one
+-- The branch's open shift, or else the last one that opened.
+SELECT id, opened_at, closed_at FROM shifts
+WHERE branch_id = $1 AND opened_at IS NOT NULL
+ORDER BY state = 'open' DESC, opened_at DESC
+LIMIT 1;
+
+-- name: MyDay :one
+-- The payments a person took in a branch in a time. Rounding is the cafe's,
+-- and counts with the sales.
+SELECT count(*)::int AS payments,
+       coalesce(sum(amount_cents) FILTER (WHERE kind = 'bank_checked'), 0)::bigint AS bank_checked_cents,
+       coalesce(sum(amount_cents) FILTER (WHERE kind = 'cash'), 0)::bigint AS cash_cents,
+       coalesce(sum(amount_cents) FILTER (WHERE kind = 'not_checked'), 0)::bigint AS not_checked_cents,
+       coalesce(sum(sales_cents + rounding_cents), 0)::bigint AS sales_cents,
+       coalesce(sum(tip_cents), 0)::bigint AS tips_cents
+FROM payments
+WHERE taken_by = @taken_by AND branch_id = @branch_id AND taken_at >= @since::timestamptz
+  AND (sqlc.narg(until)::timestamptz IS NULL OR taken_at <= sqlc.narg(until)::timestamptz);
