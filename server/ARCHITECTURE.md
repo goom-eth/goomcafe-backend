@@ -66,8 +66,7 @@ Everything is under `internal/`, so nothing outside this program can import it.
 Third-party packages are few, and each stays in one place: **pgx** (the PostgreSQL driver)
 in `platform/db` and in generated query code, **goose** (migrations) in `platform/migrate`,
 **golang-jwt** (tokens) in `auth`, **x/crypto/bcrypt** in `platform/passhash`, and
-**google/uuid** for IDs. `apierr`, `httpx`, `logx` and `buildinfo` use the standard library
-only, so they can be shared with the relay as they are.
+**google/uuid** for IDs.
 
 ### Where the next pieces go
 
@@ -369,22 +368,20 @@ From the design documents; they apply to every table and every JSON field.
 
 Nothing below needs a change to what exists. Each has its place already.
 
-- **The client's address** (for rate limits) must come from Caddy's forwarded header, and
-  only when the request really came from Caddy. It is not logged today.
 - **Addis time.** The night report needs the `Africa/Addis_Ababa` time zone. The Docker
   image carries time zones; importing `time/tzdata` makes the program carry its own.
 
-## 8. Decisions for Abreham to confirm
+## 8. Decisions to confirm
 
-He owns the server. These were made to get the skeleton working, and each is cheap to
-change now and expensive later.
+The backend's owner confirms these. They were made to get the skeleton working, and each is
+cheap to change now and expensive later.
 
 | Decision | Chosen | The other way |
 |---|---|---|
 | Module path | `goomcafe.et/server` (a name; nothing is fetched from it) | The repository's own path, once it exists. One find-and-replace. |
 | Router | The standard library's, with a thin wrapper | chi. The technical design allows either. |
-| One Go module per program | `server/` now; `relay/` gets its own | One module at the repository root. Separate modules keep the relay's Google packages out of the program clients receive. |
-| Sharing with the relay | `apierr`, `httpx`, `logx` and `buildinfo` have no dependencies, so they can move to a shared module | Copy what the relay needs |
+| One Go module per program | `server/`, and `relay/` with its own (and `fake-goomverify/`) | One module at the repository root |
+| Sharing with the relay | Nothing is shared: the relay uses the standard library only, Google's sign-in included | A shared module of `apierr`, `httpx` and `logx` |
 | Go version | 1.26, which the migration tool (goose 3.30) requires | An older goose on Go 1.25 |
 | Migrations | Run by a command (`goomcafe migrate up`); `serve` refuses a database of another version | Run by `serve` at start |
 | Queries | sqlc, per feature, pinned in `tools/go.mod` | One shared package of queries |
@@ -392,7 +389,7 @@ change now and expensive later.
 | Tests and the database | A real PostgreSQL, one database per test | A fake, or one shared database |
 | The token | A JWT signed with HS256 (golang-jwt, as the technical design lists), sent as `Authorization: Bearer` | A random token kept in the database |
 | How long a login lasts | 12 hours, a setting (`GOOMCAFE_AUTH_TOKEN_TTL`). Plan point 2 is still open | Until the phone is removed |
-| The pages' login | Not built. Plan point 3 is still open: a cookie can be added without changing the endpoints | A cookie now |
+| The pages' login | A cookie, `goomcafe_login`, as plan point 3 suggests: the open line (`GET /events`) cannot send a header. The waiter app sends its token as a header | A header only |
 | A manager on a waiter's route | Passes, and so does the owner. Plan point 4 is still open | Waiters only |
 | Password and PIN hashes | bcrypt, cost 10 | A higher cost, or argon2 |
 | The first owner | `goomcafe setup`, which prints a made password once. Plan point 1 | A first-run page |
