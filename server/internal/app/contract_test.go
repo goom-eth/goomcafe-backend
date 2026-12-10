@@ -25,7 +25,6 @@ import (
 // test below fails if a built endpoint is still listed here.
 var notBuiltYet = []string{
 	// The phase 3 contract: paying (B4).
-	"PUT /api/v1/visits/{visit_id}/printed-receipt",
 	"POST /api/v1/visits/{visit_id}/discounts",
 	"POST /api/v1/visits/{visit_id}/close-unpaid",
 	"POST /api/v1/payments/{payment_id}/move",

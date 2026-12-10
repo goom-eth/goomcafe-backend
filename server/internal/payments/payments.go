@@ -4,6 +4,7 @@
 //	GET  /api/v1/visits/{visit_id}/bill       staff   what the table owes, and how
 //	POST /api/v1/visits/{visit_id}/checks     staff   pay with a bank receipt, checked through Goom Verify
 //	POST /api/v1/visits/{visit_id}/payments   staff   pay in cash, or as "paid, not checked"
+//	PUT  /api/v1/visits/{visit_id}/printed-receipt   staff   the till's receipt, whose total wins
 //	GET  /api/v1/me/day                       staff   my sales and my tips in the shift
 //
 // What holds, whatever the order of the requests:
@@ -32,6 +33,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/goomverify"
 	"goomcafe.et/server/internal/payments/paymentsdb"
@@ -43,10 +45,22 @@ import (
 )
 
 // The error codes of this package. They are in the API contract.
-const CodeVisitAlreadySettled apierr.Code = "visit_already_settled"
+const (
+	CodeVisitAlreadySettled      apierr.Code = "visit_already_settled"
+	CodeReceiptNumberAlreadyUsed apierr.Code = "receipt_number_already_used"
+)
 
-// The kind of event of this package, as the contract lists it.
-const eventPaymentMade = "payment.made"
+// The kinds of events of this package, as the contract lists them.
+const (
+	eventPaymentMade = "payment.made"
+	eventBillChanged = "bill.changed"
+)
+
+// The audit actions of this package, as the contract lists them.
+const (
+	actionReceiptSaved = "printed_receipt.saved"
+	thingVisit         = "visit"
+)
 
 // The results of a check that are the cafe's own; the others are Goom
 // Verify's (goomverify.Result).
@@ -88,6 +102,7 @@ type Service interface {
 // Payments serves paying.
 type Payments struct {
 	db      *db.DB
+	audit   *audit.Log
 	events  *events.Log
 	service Service
 	gv      *goomverify.Client
@@ -100,12 +115,12 @@ type Payments struct {
 // New returns paying. gv is Goom Verify, or nil when the server has no
 // address for it: every check then answers checks_off. c may be nil for
 // the system clock.
-func New(database *db.DB, ev *events.Log, svc Service, gv *goomverify.Client, logger *slog.Logger, c clock.Clock) *Payments {
+func New(database *db.DB, log *audit.Log, ev *events.Log, svc Service, gv *goomverify.Client, logger *slog.Logger, c clock.Clock) *Payments {
 	if c == nil {
 		c = clock.System()
 	}
 	return &Payments{
-		db: database, events: ev, service: svc, gv: gv, log: logger, clock: c,
+		db: database, audit: log, events: ev, service: svc, gv: gv, log: logger, clock: c,
 		perWaiter: ratelimit.NewLimiter(c, checksPerMinute, checksBurst),
 	}
 }
@@ -115,6 +130,7 @@ func (p *Payments) Register(api *access.Router) {
 	api.Get(access.Staff, "/visits/{visit_id}/bill", p.getBill)
 	api.Post(access.Staff, "/visits/{visit_id}/checks", p.check)
 	api.Post(access.Staff, "/visits/{visit_id}/payments", p.payByHand)
+	api.Put(access.Staff, "/visits/{visit_id}/printed-receipt", p.savePrintedReceipt)
 	api.Get(access.Staff, "/me/day", p.myDay)
 }
 
@@ -188,7 +204,7 @@ type Discount struct {
 	GivenAt     time.Time  `json:"given_at"`
 }
 
-// PrintedReceipt matches the PrintedReceipt schema. It comes with GOO-145.
+// PrintedReceipt matches the PrintedReceipt schema.
 type PrintedReceipt struct {
 	Number          string    `json:"number"`
 	TotalCents      int64     `json:"total_cents"`
