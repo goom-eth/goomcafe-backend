@@ -10,22 +10,39 @@ import (
 	"github.com/google/uuid"
 )
 
+type Discount struct {
+	ID          uuid.UUID
+	BranchID    uuid.UUID
+	VisitID     uuid.UUID
+	OrderItemID *uuid.UUID
+	AmountCents int64
+	Percent     *int32
+	Reason      string
+	GivenBy     uuid.UUID
+	AskedBy     uuid.UUID
+	GivenAt     time.Time
+}
+
 type Payment struct {
-	ID            uuid.UUID
-	BranchID      uuid.UUID
-	VisitID       uuid.UUID
-	Kind          string
-	ClientID      uuid.UUID
-	AmountCents   int64
-	SalesCents    int64
-	RoundingCents int64
-	TipCents      int64
-	Bank          *string
-	Reference     *string
-	PaidAt        *time.Time
-	PayerName     *string
-	TakenBy       uuid.UUID
-	TakenAt       time.Time
+	ID             uuid.UUID
+	BranchID       uuid.UUID
+	VisitID        uuid.UUID
+	Kind           string
+	ClientID       *uuid.UUID
+	AmountCents    int64
+	SalesCents     int64
+	RoundingCents  int64
+	TipCents       int64
+	Bank           *string
+	Reference      *string
+	PaidAt         *time.Time
+	PayerName      *string
+	TakenBy        uuid.UUID
+	TakenAt        time.Time
+	MovedPaymentID *uuid.UUID
+	MovedBy        *uuid.UUID
+	MovedAt        *time.Time
+	MoveReason     *string
 }
 
 type PrintedReceipt struct {

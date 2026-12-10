@@ -394,10 +394,24 @@ SET state = 'settled', closed_at = @now::timestamptz
 WHERE id = @id AND state IN ('open', 'bill')
 RETURNING *;
 
+-- name: CloseVisitUnpaid :one
+UPDATE table_visits
+SET state = 'closed_unpaid', closed_at = @now::timestamptz
+WHERE id = @id AND state IN ('open', 'bill')
+RETURNING *;
+
+-- name: ReopenVisit :one
+-- A settled visit that owes again, at the bill stage.
+UPDATE table_visits
+SET state = 'bill', closed_at = NULL, bill_asked_at = coalesce(bill_asked_at, @now::timestamptz)
+WHERE id = @id AND state = 'settled'
+RETURNING *;
+
 -- name: EndVisitRequests :many
--- A settled visit's call and "bill please" end. Its orders that wait keep
--- their requests: confirming one opens the table's next visit.
+-- A closed visit's call and "bill please" end: settled, or cleared by the
+-- manager who closed it unpaid. Its orders that wait keep their requests:
+-- confirming one opens the table's next visit.
 UPDATE requests
-SET state = 'ended', ended_at = @now::timestamptz, end_reason = 'settled', ended_by = @ended_by::uuid
+SET state = 'ended', ended_at = @now::timestamptz, end_reason = @reason::text, ended_by = @ended_by::uuid
 WHERE visit_id = @visit_id::uuid AND kind IN ('call', 'bill') AND state <> 'ended'
 RETURNING id;

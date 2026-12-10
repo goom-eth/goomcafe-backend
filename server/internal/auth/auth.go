@@ -52,6 +52,10 @@ const (
 	// CodeDeviceRemoved answers a waiter's phone that was removed, or whose
 	// secret is not known. The app then shows the joining screen.
 	CodeDeviceRemoved apierr.Code = "device_removed"
+	// CodeApprovalInvalid answers a manager's code and PIN, typed on a
+	// waiter's screen, that do not approve: wrong, or not a manager of the
+	// branch, whatever the reason.
+	CodeApprovalInvalid apierr.Code = "approval_invalid"
 )
 
 // The limits on wrong logins (the contract: "Wrong logins are limited"). A
@@ -224,44 +228,20 @@ func (s *Service) loginStaff(w http.ResponseWriter, r *http.Request) error {
 // Every failure looks the same and takes the same time: an unknown login, a
 // wrong secret, a person who is switched off, the wrong door, a waiter with
 // no phone. Each one counts against the login and the address. Only a
-// waiter whose code and PIN are right learns that his phone is not joined.
+// waiter whose code and PIN are right learns that their phone is not joined.
 func (s *Service) login(w http.ResponseWriter, r *http.Request, a attempt) error {
 	ctx := r.Context()
-	addr := s.proxies.Addr(r)
-	if wait := max(s.wrongPerLogin.Wait(a.key()), s.wrongPerAddress.Wait(addr)); wait > 0 {
-		return apierr.RateLimited(wait)
-	}
-
-	var row authdb.GetStaffByLoginRow
-	found := false
-	if a.login != "" {
-		var err error
-		row, err = s.q.GetStaffByLogin(ctx, a.login)
-		switch {
-		case err == nil:
-			found = true
-		case !db.IsNoRows(err):
-			return err
-		}
+	row, ok, err := s.try(r, a, func(row authdb.GetStaffByLoginRow) bool {
+		role := actor.Role(row.Role)
+		return role.Valid() && (role == actor.RoleOwner) == a.owner && (role != actor.RoleWaiter || a.phone != "")
+	})
+	if err != nil {
+		return err
 	}
 	role := actor.Role(row.Role)
-	allowed := found && row.Active && role.Valid() && (role == actor.RoleOwner) == a.owner
-
-	var ok bool
-	if allowed {
-		ok = passhash.Matches(row.SecretHash, a.secret)
-	} else {
-		ok = passhash.Decoy(a.secret)
-	}
-	if ok && role == actor.RoleWaiter && a.phone == "" {
-		ok = false
-	}
 	if !ok {
-		s.wrongPerLogin.Fail(a.key())
-		s.wrongPerAddress.Fail(addr)
 		return apierr.New(http.StatusUnauthorized, CodeInvalidCredentials, "The login or the password is wrong.")
 	}
-	s.wrongPerLogin.Reset(a.key())
 
 	d := tokenData{StaffID: row.ID, Role: role, Version: row.TokenVersion}
 	if row.BranchID != nil {
@@ -288,6 +268,59 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request, a attempt) error
 		ExpiresAt: expiresAt,
 		Me:        Me{ID: row.ID, Name: row.Name, Role: role, BranchID: row.BranchID},
 	})
+}
+
+// Approve checks a manager's code and PIN, typed on a waiter's phone to
+// approve something there, such as a discount, and returns the manager. Only
+// an active manager of the branch approves. It is limited like a login, and
+// counts with the logins of the same code, so that it is no way around
+// their limit; every failure answers 403 approval_invalid.
+func (s *Service) Approve(r *http.Request, branch uuid.UUID, code, pin string) (uuid.UUID, error) {
+	row, ok, err := s.try(r, attempt{login: strings.TrimSpace(code), secret: pin}, func(row authdb.GetStaffByLoginRow) bool {
+		return actor.Role(row.Role) == actor.RoleManager && row.BranchID != nil && *row.BranchID == branch
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if !ok {
+		return uuid.Nil, apierr.New(http.StatusForbidden, CodeApprovalInvalid, "This code and PIN do not approve it: they are not a manager's of this branch.")
+	}
+	return row.ID, nil
+}
+
+// try checks a login and its secret, for a person whom allowed lets in; a
+// person who is switched off never is. A wrong try counts against the login
+// and the address, and a right one forgets the login's wrong tries. Every
+// wrong try takes the time of a right one.
+func (s *Service) try(r *http.Request, a attempt, allowed func(authdb.GetStaffByLoginRow) bool) (authdb.GetStaffByLoginRow, bool, error) {
+	var row authdb.GetStaffByLoginRow
+	if wait := max(s.wrongPerLogin.Wait(a.key()), s.wrongPerAddress.Wait(s.proxies.Addr(r))); wait > 0 {
+		return row, false, apierr.RateLimited(wait)
+	}
+	found := false
+	if a.login != "" {
+		var err error
+		row, err = s.q.GetStaffByLogin(r.Context(), a.login)
+		switch {
+		case err == nil:
+			found = true
+		case !db.IsNoRows(err):
+			return row, false, err
+		}
+	}
+	var ok bool
+	if found && row.Active && allowed(row) {
+		ok = passhash.Matches(row.SecretHash, a.secret)
+	} else {
+		ok = passhash.Decoy(a.secret)
+	}
+	if !ok {
+		s.wrongPerLogin.Fail(a.key())
+		s.wrongPerAddress.Fail(s.proxies.Addr(r))
+		return row, false, nil
+	}
+	s.wrongPerLogin.Reset(a.key())
+	return row, true, nil
 }
 
 // me answers "who am I?": the caller, as the database has them now. A

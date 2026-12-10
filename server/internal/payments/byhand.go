@@ -104,9 +104,9 @@ func (p *Payments) payByHand(w http.ResponseWriter, r *http.Request) error {
 			return alreadySettled()
 		}
 		pay, made, err := p.take(ctx, tx, visit, paymentsdb.AddPaymentParams{
-			ID: uuid.New(), BranchID: visit.BranchID, VisitID: visit.ID, Kind: body.Kind, ClientID: client,
+			ID: uuid.New(), BranchID: visit.BranchID, VisitID: visit.ID, Kind: body.Kind, ClientID: &client,
 			AmountCents: body.AmountCents, Bank: orNil(body.Bank), TakenBy: by, TakenAt: p.now(),
-		})
+		}, eventPaymentMade)
 		if err != nil {
 			return err
 		}

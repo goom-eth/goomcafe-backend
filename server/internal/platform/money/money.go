@@ -18,6 +18,15 @@ func VATPart(price int64, rateBP int32) int64 {
 	return (2*num + den) / (2 * den)
 }
 
+// PercentOf is a percent of an amount, to the nearest cent, halves up: what
+// a discount given as a percent takes off.
+func PercentOf(amount, percent int64) int64 {
+	if amount <= 0 || percent <= 0 {
+		return 0
+	}
+	return (amount*percent + 50) / 100
+}
+
 // Split is a payment's three parts. Its amount is always the three
 // together.
 type Split struct {

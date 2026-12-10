@@ -81,8 +81,12 @@ func (p *Payments) readBill(ctx context.Context, id uuid.UUID) (Bill, error) {
 // workOut works out a visit's bill from what the database holds:
 //
 //	billed = the printed receipt's total, plus the items confirmed after it   (with a printed receipt)
-//	      or the confirmed items that are not cancelled                       (without one)
+//	      or the confirmed items that are not cancelled, less the discounts  (without one)
 //	due    = billed, less the sales part of each payment, never below 0
+//
+// The discounts that count are on the whole visit, or on an item that is
+// not cancelled. With a printed receipt, its total wins, and they are not
+// counted: discount_cents is then 0.
 func workOut(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) {
 	items, err := q.ItemsCents(ctx, v.ID)
 	if err != nil {
@@ -96,11 +100,20 @@ func workOut(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) 
 	if err != nil {
 		return Bill{}, err
 	}
+	given, err := q.VisitDiscounts(ctx, v.ID)
+	if err != nil {
+		return Bill{}, err
+	}
 	b := Bill{
 		VisitID: v.ID, TableID: v.TableID, TableNumber: v.TableNumber, State: v.State,
-		ItemsCents: items, Discounts: []Discount{}, BilledCents: items,
+		ItemsCents: items, Discounts: make([]Discount, len(given)),
 		Payments: make([]Payment, len(rows)),
 	}
+	for i, d := range given {
+		b.Discounts[i] = discount(d)
+		b.DiscountCents += d.AmountCents
+	}
+	b.BilledCents = max(0, items-b.DiscountCents)
 	switch r, err := q.PrintedReceipt(ctx, v.ID); {
 	case err == nil:
 		after, err := q.ItemsCentsAfter(ctx, paymentsdb.ItemsCentsAfterParams{VisitID: v.ID, After: r.SavedAt})
@@ -108,6 +121,7 @@ func workOut(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) 
 			return Bill{}, err
 		}
 		b.PrintedReceipt, b.AfterReceiptCents, b.BilledCents = printedReceipt(r), after, r.TotalCents+after
+		b.DiscountCents = 0
 	case !db.IsNoRows(err):
 		return Bill{}, err
 	}

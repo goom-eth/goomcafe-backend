@@ -99,6 +99,8 @@ const (
 	eventTablesChanged  = "tables.changed"
 	eventMenuChanged    = "menu.changed"
 	eventVisitSettled   = "visit.settled"
+	eventVisitUnpaid    = "visit.closed_unpaid"
+	eventVisitReopened  = "visit.reopened"
 )
 
 // The states, as the database and the contract name them.
@@ -120,6 +122,7 @@ const (
 	stateEnded       = "ended"
 	endHandled       = "handled"
 	endCleared       = "cleared"
+	endSettled       = "settled"
 
 	visitOpen = "open"
 	visitBill = "bill"

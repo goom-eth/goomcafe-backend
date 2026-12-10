@@ -132,7 +132,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		partner = goomverify.New(cfg.GoomVerifyURL, a.keys.Func(keys.GoomVerify))
 	}
 	a.banks = banks.New(a.db, a.audit, partner, a.log, a.clock)
-	a.payments = payments.New(a.db, a.audit, a.events, a.service, partner, a.log, a.clock)
+	a.payments = payments.New(a.db, a.audit, a.events, a.service, a.auth, partner, a.log, a.clock)
 	if partner != nil {
 		a.jobs.Add(jobs.Job{Name: "banks.refresh", Every: banks.RefreshEvery, Run: a.banks.Refresh})
 		a.jobs.Add(jobs.Job{Name: "banks.send_accounts", Every: banks.SendEvery, Run: a.banks.SendAccounts})

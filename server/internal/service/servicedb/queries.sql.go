@@ -531,6 +531,34 @@ func (q *Queries) CancelItem(ctx context.Context, arg CancelItemParams) error {
 	return err
 }
 
+const closeVisitUnpaid = `-- name: CloseVisitUnpaid :one
+UPDATE table_visits
+SET state = 'closed_unpaid', closed_at = $1::timestamptz
+WHERE id = $2 AND state IN ('open', 'bill')
+RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at
+`
+
+type CloseVisitUnpaidParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+func (q *Queries) CloseVisitUnpaid(ctx context.Context, arg CloseVisitUnpaidParams) (TableVisit, error) {
+	row := q.db.QueryRow(ctx, closeVisitUnpaid, arg.Now, arg.ID)
+	var i TableVisit
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.State,
+		&i.OpenedAt,
+		&i.OpenedBy,
+		&i.BillAskedAt,
+		&i.ClosedAt,
+	)
+	return i, err
+}
+
 const confirmItems = `-- name: ConfirmItems :exec
 UPDATE order_items SET state = 'confirmed'
 WHERE order_id = $1 AND state = 'waiting'
@@ -735,21 +763,28 @@ func (q *Queries) EndRequest(ctx context.Context, arg EndRequestParams) (Request
 
 const endVisitRequests = `-- name: EndVisitRequests :many
 UPDATE requests
-SET state = 'ended', ended_at = $1::timestamptz, end_reason = 'settled', ended_by = $2::uuid
-WHERE visit_id = $3::uuid AND kind IN ('call', 'bill') AND state <> 'ended'
+SET state = 'ended', ended_at = $1::timestamptz, end_reason = $2::text, ended_by = $3::uuid
+WHERE visit_id = $4::uuid AND kind IN ('call', 'bill') AND state <> 'ended'
 RETURNING id
 `
 
 type EndVisitRequestsParams struct {
 	Now     time.Time
+	Reason  string
 	EndedBy uuid.UUID
 	VisitID uuid.UUID
 }
 
-// A settled visit's call and "bill please" end. Its orders that wait keep
-// their requests: confirming one opens the table's next visit.
+// A closed visit's call and "bill please" end: settled, or cleared by the
+// manager who closed it unpaid. Its orders that wait keep their requests:
+// confirming one opens the table's next visit.
 func (q *Queries) EndVisitRequests(ctx context.Context, arg EndVisitRequestsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, endVisitRequests, arg.Now, arg.EndedBy, arg.VisitID)
+	rows, err := q.db.Query(ctx, endVisitRequests,
+		arg.Now,
+		arg.Reason,
+		arg.EndedBy,
+		arg.VisitID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1604,6 +1639,35 @@ func (q *Queries) RemoveHelper(ctx context.Context, arg RemoveHelperParams) (int
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const reopenVisit = `-- name: ReopenVisit :one
+UPDATE table_visits
+SET state = 'bill', closed_at = NULL, bill_asked_at = coalesce(bill_asked_at, $1::timestamptz)
+WHERE id = $2 AND state = 'settled'
+RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at
+`
+
+type ReopenVisitParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+// A settled visit that owes again, at the bill stage.
+func (q *Queries) ReopenVisit(ctx context.Context, arg ReopenVisitParams) (TableVisit, error) {
+	row := q.db.QueryRow(ctx, reopenVisit, arg.Now, arg.ID)
+	var i TableVisit
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.State,
+		&i.OpenedAt,
+		&i.OpenedBy,
+		&i.BillAskedAt,
+		&i.ClosedAt,
+	)
+	return i, err
 }
 
 const requestsJoinVisit = `-- name: RequestsJoinVisit :exec
