@@ -138,8 +138,20 @@ func (d *DB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 //
 // fn must use the Tx it is given for every statement. A statement sent
 // through the DB instead would run outside the transaction.
-func (d *DB) InTx(ctx context.Context, fn func(tx Tx) error) (err error) {
-	tx, err := d.pool.Begin(ctx)
+func (d *DB) InTx(ctx context.Context, fn func(tx Tx) error) error {
+	return d.inTx(ctx, pgx.TxOptions{}, fn)
+}
+
+// InSnapshot runs fn inside one read-only transaction that sees the
+// database as it was when it began: several reads that make one answer,
+// such as a menu and its items, then agree with each other whatever is
+// written meanwhile.
+func (d *DB) InSnapshot(ctx context.Context, fn func(tx Tx) error) error {
+	return d.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, fn)
+}
+
+func (d *DB) inTx(ctx context.Context, opts pgx.TxOptions, fn func(tx Tx) error) error {
+	tx, err := d.pool.BeginTx(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("begin a transaction: %w", err)
 	}

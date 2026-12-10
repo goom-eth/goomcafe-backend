@@ -119,19 +119,6 @@ func (h *handlers) branchFromPath(r *http.Request) (uuid.UUID, error) {
 	return id, nil
 }
 
-// optionalName reads a name that may be left out, such as the Amharic one:
-// nil, and a name of spaces only, are none.
-func optionalName(v *valid.Fields, field string, s *string) *string {
-	if s == nil {
-		return nil
-	}
-	name := v.Text(field, *s, valid.NameMax)
-	if name == "" {
-		return nil
-	}
-	return &name
-}
-
 // --- Areas ----------------------------------------------------------------------
 
 // Area matches the Area schema in contract/openapi.yaml.
@@ -192,7 +179,7 @@ func (h *handlers) createArea(w http.ResponseWriter, r *http.Request) error {
 	}
 	var v valid.Fields
 	name := v.Name("name", req.Name)
-	nameAm := optionalName(&v, "name_am", req.NameAm)
+	nameAm := v.OptionalName("name_am", req.NameAm)
 	if req.SortOrder != nil {
 		v.Range("sort_order", *req.SortOrder, 0, math.MaxInt32)
 	}
@@ -263,7 +250,7 @@ func (h *handlers) updateArea(w http.ResponseWriter, r *http.Request) error {
 	}
 	var nameAm *string
 	if req.NameAm.Set {
-		nameAm = optionalName(&v, "name_am", req.NameAm.Ptr())
+		nameAm = v.OptionalName("name_am", req.NameAm.Ptr())
 	}
 	if req.SortOrder.Set {
 		v.Range("sort_order", req.SortOrder.Value, 0, math.MaxInt32)
@@ -400,7 +387,7 @@ func (h *handlers) createTable(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var v valid.Fields
-	area := areaID(&v, req.AreaID)
+	area := v.ID("area_id", req.AreaID, "an area")
 	if req.Number == nil {
 		v.Add("number", "required", "This field is required.")
 	} else {
@@ -467,7 +454,7 @@ func (h *handlers) updateTable(w http.ResponseWriter, r *http.Request) error {
 	var v valid.Fields
 	var area uuid.UUID
 	if req.AreaID.Set {
-		area = areaID(&v, req.AreaID.Value)
+		area = v.ID("area_id", req.AreaID.Value, "an area")
 	}
 	if req.Number.Set {
 		v.Range("number", req.Number.Value, minNumber, maxNumber)
@@ -539,20 +526,6 @@ func tableForUpdate(ctx context.Context, q *tablesdb.Queries, id uuid.UUID) (tab
 		return tableRow{}, err
 	}
 	return tableRow(got), nil
-}
-
-// areaID reads the ID of an area from a request's body.
-func areaID(v *valid.Fields, s string) uuid.UUID {
-	if s == "" {
-		v.Add("area_id", "required", "This field is required.")
-		return uuid.Nil
-	}
-	id, err := uuid.Parse(s)
-	if err != nil || len(s) != 36 {
-		v.Add("area_id", "invalid", "Must be the ID of an area.")
-		return uuid.Nil
-	}
-	return id
 }
 
 // lockAreaForTable answers validation_failed unless the area is in the

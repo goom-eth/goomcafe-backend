@@ -86,3 +86,36 @@ func TestPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionalName(t *testing.T) {
+	text := func(s string) *string { return &s }
+	var v valid.Fields
+	if got := v.OptionalName("a", nil); got != nil {
+		t.Errorf("nil: %q", *got)
+	}
+	if got := v.OptionalName("b", text("   ")); got != nil {
+		t.Errorf("spaces only: %q, want none", *got)
+	}
+	if got := v.OptionalName("c", text(" ቁርስ ")); got == nil || *got != "ቁርስ" {
+		t.Errorf("a name: %v", got)
+	}
+	v.OptionalName("d", text(strings.Repeat("ሀ", valid.NameMax+1)))
+	if p := problems(t, v.Err()); !reflect.DeepEqual(p, map[string]string{"d": "too_long"}) {
+		t.Errorf("problems = %v", p)
+	}
+}
+
+func TestID(t *testing.T) {
+	var v valid.Fields
+	const id = "2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e"
+	if got := v.ID("ok", id, "an area"); got.String() != id {
+		t.Errorf("a good ID: %s", got)
+	}
+	v.ID("empty", "", "an area")
+	v.ID("word", "table seven", "an area")
+	v.ID("braces", "{"+id+"}", "an area")
+	want := map[string]string{"empty": "required", "word": "invalid", "braces": "invalid"}
+	if p := problems(t, v.Err()); !reflect.DeepEqual(p, want) {
+		t.Errorf("problems = %v, want %v", p, want)
+	}
+}
