@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.5.4
+  version: 0.6.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -28,7 +28,8 @@ info:
     - **Things are switched off, not deleted** (`active: false`), so that orders, payments
       and the log can still point at them. `DELETE` exists only for a phone, a photo, and
       a waiter's help at a table.
-    - **Lists are whole.** One list is long enough to need pages: the audit log.
+    - **Lists are whole.** Two lists are long enough to need pages: the audit log and an
+      ingredient's stock movements.
     - **Names** are 1 to 80 characters; spaces at the ends are cut. A name in Amharic
       (`name_am`) is always optional.
     - **An ID in a path** that is not a UUID answers 404 `not_found`.
@@ -86,7 +87,7 @@ info:
     | 401 | `join_code_invalid` | A phone's one-time code is wrong, used or too old |
     | 401 | `device_removed` | This waiter phone was removed, or never joined. It must join again |
     | 409 | `login_taken` | Somebody already has this login code |
-    | 409 | `name_taken` | A branch, or an area of the branch, already has this name |
+    | 409 | `name_taken` | A branch, an area of the branch, or an ingredient of the branch already has this name |
     | 409 | `number_taken` | A table of the branch already has this number |
     | 409 | `area_in_use` | The area still has tables that are switched on |
     | 409 | `branch_has_menu` | The branch already serves from another menu |
@@ -113,6 +114,14 @@ info:
     | 409 | `visit_in_pay_group` | The visit is in an open pay group: pay through the group |
     | 409 | `pay_group_already_paid` | The group has a payment, so it can no longer be undone |
     | 409 | `receipt_number_already_used` | The branch already has a printed receipt with this number |
+
+    The own codes of phase 4, stock and ratings:
+
+    | Status | Code | Meaning |
+    |---|---|---|
+    | 409 | `ingredient_in_use` | A recipe still uses the ingredient, so it stays switched on |
+    | 409 | `visit_not_settled` | The visit is not paid yet, or was closed unpaid: it is not rated |
+    | 409 | `already_rated` | This phone already gave its stars, or its thumb for this dish |
 
     The answers of a check, "already used" included, are results, not errors (point 20).
     A missing reason is `validation_failed`, like any missing field.
@@ -390,6 +399,64 @@ info:
     - **Payer names** come from the bank and are shown to the staff. They are removed after
       30 days; the amounts, times and banks stay.
 
+    ## Stock and ratings (phase 4)
+
+    Written before it is built, like phase 3. Each "Open" point follows the backend plan's
+    suggestion, to be confirmed.
+
+    ### Ingredients and recipes
+
+    - **Ingredients are per branch**, each in one unit: `g`, `ml`, `piece` or `bottle`.
+      Amounts are whole numbers of the unit. An ingredient used in parts is kept in a
+      smaller unit: onion in grams, not in pieces.
+    - **A recipe** says what one item uses: tibs = 250 g beef, 1 onion, 2 injera. It is set
+      on the items of a branch's own menu, with that branch's ingredients. A shared menu's
+      items have no recipe: each branch sets its own on its copy.
+    - **Open (point 22):** how an item, its size and its options combine. This contract
+      follows the suggestion: a size's lines, when it has any, replace the item's; an
+      option's lines are added, and may be negative ("no onion" gives the onion back). For
+      one item sold, the amounts are added up per ingredient, and one that comes to less
+      than zero counts as zero.
+    - **A recipe that changes does not rewrite the past.** Each movement keeps the amount
+      it had.
+
+    ### Stock
+
+    - **The stock of an ingredient is the sum of its movements.** A movement is never
+      changed or deleted.
+    - **Confirming an item takes its ingredients off the branch's stock**, times its
+      quantity, in the same transaction (`sold`). **Cancelling it puts back exactly what it
+      took** (`cancelled`), whatever the recipe says by then. A refused item never took any.
+    - **Open (point 23):** the "refused-back" kind of movement of the technical design. This
+      contract follows the suggestion: there is none, since a refused item never took
+      stock. The kinds are `sold`, `cancelled`, `delivered`, `counted` and `waste`.
+    - **Open (new):** cancelling part of an item's quantity. A cancel takes a whole item, so
+      one of 2 tibs ordered on one line cannot be cancelled alone. Suggested: the cancel
+      takes an optional `quantity`. Not in this contract yet: until it is decided, an item
+      is cancelled whole.
+    - **A manager enters** a delivery, a real count, or waste
+      (`POST /branches/{branch_id}/stock-entries`). A count writes the difference: 130
+      counted against 136 expected is a movement of −6, "6 missing".
+    - **Stock never blocks a sale.** It only warns. A stock below zero is allowed and shown.
+    - **An ingredient is low** at its warning level (`warn_at`) or below. When a movement
+      brings it there, the branch's managers get the event `stock.low`. A waiter reads the
+      warnings, with the dishes they touch, in `GET /branches/{branch_id}/stock-warnings`.
+
+    ### Ratings
+
+    - **A guest rates after the visit is settled**, in any of the three ways to pay. A visit
+      closed unpaid is not rated: 409 `visit_not_settled`.
+    - **Open (point 21):** one rating per visit, or one per guest phone. This contract
+      follows the suggestion: one per phone, so that every guest at the table can rate. The
+      waiter's average counts each one.
+    - **The stars go to the waiter who settled the visit**; for tables that paid together,
+      to the waiter who settled the group.
+    - **A thumb, up or down, is for a dish of the phone's own order.**
+    - Everything is optional, and each is given once: 409 `already_rated`.
+    - A waiter sees their stars beside their sales and tips (`GET /me/day`). A manager sees
+      the stars of each waiter and the thumbs of each dish
+      (`GET /branches/{branch_id}/ratings`).
+
 servers:
   - url: /api/v1
     description: The same server that serves the page or the app
@@ -424,6 +491,10 @@ tags:
     description: "Paying a table: the bill, bank checks, cash, the printed receipt, discounts, pay together and corrections"
   - name: banks
     description: The banks a payment can go through, and the cafe's accounts
+  - name: stock
+    description: Ingredients, recipes, the stock and its warnings
+  - name: ratings
+    description: What the staff see of the guests' stars and thumbs
   - name: events
     description: The open line that tells every screen what changed
   - name: audit
@@ -2013,6 +2084,449 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /menu-items/{item_id}/recipe:
+    parameters:
+      - $ref: "#/components/parameters/ItemID"
+    get:
+      tags: [stock]
+      operationId: getRecipe
+      summary: What an item uses, with its sizes and options
+      x-access-level: manager
+      description: |
+        The item's own lines, and those of each of its sizes and options, switched off or
+        not. "Ingredients and recipes", at the top of this file, says how they combine.
+      responses:
+        "200":
+          description: The recipe
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recipe"
+              example:
+                item_id: 3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c
+                lines:
+                  - ingredient_id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    name: Beef
+                    unit: g
+                    amount: 250
+                  - ingredient_id: 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e
+                    name: Onion
+                    unit: g
+                    amount: 120
+                  - ingredient_id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                    name: Injera
+                    unit: piece
+                    amount: 2
+                sizes: []
+                options:
+                  - option_id: 4d5e6f7a-8b9c-4d0e-8f2a-3b4c5d6e7f80
+                    name: No onion
+                    lines:
+                      - ingredient_id: 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e
+                        name: Onion
+                        unit: g
+                        amount: -120
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [stock]
+      operationId: setItemRecipe
+      summary: Set what an item uses
+      x-access-level: manager
+      description: |
+        Replaces the item's own lines; an empty list clears them. What was sold before keeps
+        the amounts it took. Written to the audit log (`recipe.set`).
+
+        - The item is on a branch's own menu. A shared menu's item answers 409 `conflict`.
+        - Each ingredient is one of that branch's, switched on, and appears once. Each amount
+          is a whole number of its unit, from 1.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecipeSet"
+            example:
+              lines:
+                - ingredient_id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                  amount: 250
+                - ingredient_id: 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e
+                  amount: 120
+                - ingredient_id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                  amount: 2
+      responses:
+        "200":
+          description: The item's whole recipe, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recipe"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /item-sizes/{size_id}/recipe:
+    parameters:
+      - $ref: "#/components/parameters/SizeID"
+    put:
+      tags: [stock]
+      operationId: setSizeRecipe
+      summary: Set what a size uses, in place of the item's lines
+      x-access-level: manager
+      description: |
+        A size with lines uses them **instead of** the item's: a large tibs, 400 g of beef. A
+        size with none uses the item's. An empty list clears them. Otherwise the rules are
+        the item's (`PUT /menu-items/{item_id}/recipe`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecipeSet"
+            example:
+              lines:
+                - ingredient_id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                  amount: 400
+                - ingredient_id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                  amount: 3
+      responses:
+        "200":
+          description: The item's whole recipe, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recipe"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /item-options/{option_id}/recipe:
+    parameters:
+      - $ref: "#/components/parameters/OptionID"
+    put:
+      tags: [stock]
+      operationId: setOptionRecipe
+      summary: Set what an option adds, or gives back
+      x-access-level: manager
+      description: |
+        An option's lines are added to the item's, or to its size's. An amount may be
+        negative: "no onion" gives the onion back. It is never 0. Otherwise the rules are the
+        item's (`PUT /menu-items/{item_id}/recipe`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecipeSet"
+            example:
+              lines:
+                - ingredient_id: 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e
+                  amount: -120
+      responses:
+        "200":
+          description: The item's whole recipe, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recipe"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/ingredients:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [stock]
+      operationId: listIngredients
+      summary: The branch's ingredients and their stock
+      x-access-level: manager
+      description: |
+        Every ingredient of the branch, switched off or not, ordered by name, with its stock
+        now and whether it is low. This is the stock list.
+      responses:
+        "200":
+          description: The ingredients
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngredientList"
+              example:
+                ingredients:
+                  - id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    branch_id: 7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e
+                    name: Beef
+                    name_am: ሥጋ
+                    unit: g
+                    warn_at: 2000
+                    stock: 8500
+                    low: false
+                    active: true
+                  - id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                    branch_id: 7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e
+                    name: Injera
+                    name_am: እንጀራ
+                    unit: piece
+                    warn_at: 20
+                    stock: 12
+                    low: true
+                    active: true
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [stock]
+      operationId: createIngredient
+      summary: Add an ingredient
+      x-access-level: manager
+      description: |
+        Its stock starts at 0: a delivery or a count sets it. Its unit never changes, since
+        its movements are counted in it. Written to the audit log (`ingredient.created`).
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `name_taken` | The branch already has an ingredient of this name |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngredientCreate"
+            example:
+              name: Beef
+              name_am: ሥጋ
+              unit: g
+              warn_at: 2000
+      responses:
+        "201":
+          description: The new ingredient
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ingredient"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /ingredients/{ingredient_id}:
+    parameters:
+      - $ref: "#/components/parameters/IngredientID"
+    patch:
+      tags: [stock]
+      operationId: updateIngredient
+      summary: Change an ingredient, or switch it off
+      x-access-level: manager
+      description: |
+        Written to the audit log (`ingredient.updated`).
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `name_taken` | The branch already has an ingredient of this name |
+        | 409 | `ingredient_in_use` | A recipe still uses it, so it is not switched off |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngredientUpdate"
+            example:
+              warn_at: 3000
+      responses:
+        "200":
+          description: The ingredient, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ingredient"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /ingredients/{ingredient_id}/movements:
+    parameters:
+      - $ref: "#/components/parameters/IngredientID"
+    get:
+      tags: [stock]
+      operationId: listStockMovements
+      summary: How an ingredient's stock came to be
+      x-access-level: manager
+      description: |
+        Its movements, newest first. **It is read in pages**, like the audit log: when
+        `next` is not `null`, send it back as `before` to get the movements before these.
+      parameters:
+        - $ref: "#/components/parameters/AuditLimit"
+        - $ref: "#/components/parameters/AuditBefore"
+      responses:
+        "200":
+          description: One page of movements
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockMovementList"
+              example:
+                movements:
+                  - id: 5e6f7a8b-9c0d-4e1f-8a3b-4c5d6e7f8091
+                    ingredient_id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                    kind: counted
+                    amount: -6
+                    counted: 130
+                    order_item_id: null
+                    entry_id: 6f7a8b9c-0d1e-4f2a-8b4c-5d6e7f8091a2
+                    note: null
+                    staff_id: 2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+                    at: "2026-12-10T20:30:00Z"
+                  - id: 7a8b9c0d-1e2f-4a3b-8c5d-6e7f8091a2b3
+                    ingredient_id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                    kind: sold
+                    amount: -4
+                    counted: null
+                    order_item_id: 9c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+                    entry_id: null
+                    note: null
+                    staff_id: 8f9e0d1c-2b3a-4c5d-8e6f-7a8b9c0d1e2f
+                    at: "2026-12-10T12:41:07Z"
+                next: "eyJhdCI6IjIwMjYtMTItMTBUMTI6NDE6MDdaIn0"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/stock-entries:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    post:
+      tags: [stock]
+      operationId: enterStock
+      summary: Enter a delivery, a real count, or waste
+      x-access-level: manager
+      description: |
+        One entry, for one or more of the branch's ingredients, saved together. Written to
+        the audit log as one entry (`stock.entered`), with its lines.
+
+        | `kind` | `amount` is | The movement |
+        |---|---|---|
+        | `delivered` | What arrived, from 1 | `+amount` |
+        | `waste` | What was thrown away, from 1. `note` says why | `-amount` |
+        | `counted` | What was counted, from 0 | The difference from the stock now: 130 counted against 136 is -6, "6 missing". A count that matches writes 0 |
+
+        Each ingredient is one of the branch's, switched on, and appears once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StockEntryCreate"
+            example:
+              kind: counted
+              lines:
+                - ingredient_id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                  amount: 130
+      responses:
+        "201":
+          description: The entry, its movements, and its ingredients as they are now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockEntry"
+              example:
+                id: 6f7a8b9c-0d1e-4f2a-8b4c-5d6e7f8091a2
+                kind: counted
+                note: null
+                staff_id: 2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+                at: "2026-12-10T20:30:00Z"
+                movements:
+                  - id: 5e6f7a8b-9c0d-4e1f-8a3b-4c5d6e7f8091
+                    ingredient_id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                    kind: counted
+                    amount: -6
+                    counted: 130
+                    order_item_id: null
+                    entry_id: 6f7a8b9c-0d1e-4f2a-8b4c-5d6e7f8091a2
+                    note: null
+                    staff_id: 2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+                    at: "2026-12-10T20:30:00Z"
+                ingredients:
+                  - id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                    branch_id: 7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e
+                    name: Injera
+                    name_am: እንጀራ
+                    unit: piece
+                    warn_at: 20
+                    stock: 130
+                    low: false
+                    active: true
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/stock-warnings:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [stock]
+      operationId: listStockWarnings
+      summary: The ingredients that are low, and the dishes they are in
+      x-access-level: staff
+      description: |
+        The branch's switched-on ingredients at their warning level or below, ordered by
+        name, each with the items of the branch's menu whose recipe uses it. It only warns:
+        the items can still be ordered. A manager's screen reads it again after a
+        `stock.low` event.
+      responses:
+        "200":
+          description: The warnings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockWarningList"
+              example:
+                warnings:
+                  - ingredient:
+                      id: 3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f
+                      branch_id: 7b1e2c3d-4f5a-4b6c-8d7e-9f0a1b2c3d4e
+                      name: Injera
+                      name_am: እንጀራ
+                      unit: piece
+                      warn_at: 20
+                      stock: 12
+                      low: true
+                      active: true
+                    items:
+                      - item_id: 3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c
+                        name: Tibs
+                        name_am: ጥብስ
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/ratings:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [ratings]
+      operationId: getBranchRatings
+      summary: The stars of each waiter and the thumbs of each dish
+      x-access-level: manager
+      description: |
+        Counted over every visit of the branch so far; the phase 5 contract adds days.
+        `waiters` lists those with at least one rating, best first; `dishes`, the items with
+        at least one thumb, ordered by name.
+      responses:
+        "200":
+          description: The branch's ratings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchRatings"
+              example:
+                waiters:
+                  - staff_id: 8f9e0d1c-2b3a-4c5d-8e6f-7a8b9c0d1e2f
+                    name: Dawit Bekele
+                    ratings: 42
+                    stars_average: 4.6
+                dishes:
+                  - item_id: 3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c
+                    name: Tibs
+                    name_am: ጥብስ
+                    up: 31
+                    down: 2
+        default:
+          $ref: "#/components/responses/Error"
+
   /branches/{branch_id}/shifts:
     parameters:
       - $ref: "#/components/parameters/BranchID"
@@ -3369,11 +3883,12 @@ paths:
     get:
       tags: [payments]
       operationId: getMyDay
-      summary: My sales and my tips
+      summary: My sales, my tips and my stars
       x-access-level: staff
       description: |
         The payments the caller took in their branch's open shift, or in its last one when
-        none is open. The cash is what they hand over at the end of the shift.
+        none is open. The cash is what they hand over at the end of the shift. The stars are
+        those of the visits they settled in it.
 
         The owner, who has no branch, gets 403 `forbidden`.
       responses:
@@ -3391,6 +3906,8 @@ paths:
                 not_checked_cents: 0
                 sales_cents: 1520000
                 tips_cents: 12000
+                ratings: 6
+                stars_average: 4.5
         default:
           $ref: "#/components/responses/Error"
 
@@ -3490,6 +4007,9 @@ paths:
         | `visit.closed_unpaid` | `visit` | A manager closed a visit whose guests left without paying. `details` holds the reason and what it still owed; in a pay group, one entry for each of its visits, with `details.pay_group_id` |
         | `pay_group.made` | `pay_group` | A waiter merged tables to pay together. `details` holds the visits and the tables' numbers |
         | `pay_group.undone` | `pay_group` | The tables went back to paying alone |
+        | `ingredient.created`, `ingredient.updated` | `ingredient` | |
+        | `recipe.set` | `menu_item`, `item_size` or `item_option` | A recipe was set. `details` holds its lines before and after |
+        | `stock.entered` | `stock_entry` | A manager entered a delivery, a count or waste. `details` holds the kind, the note, and each line with its movement |
       parameters:
         - $ref: "#/components/parameters/AuditLimit"
         - $ref: "#/components/parameters/AuditBefore"
@@ -3794,6 +4314,113 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /guest/rating:
+    get:
+      tags: [guest]
+      operationId: getGuestRating
+      summary: What the phone gave, and whether it may rate
+      x-access-level: guest
+      description: |
+        `can_rate` is `true` once the phone's visit is settled. `stars` and `dishes` are what
+        this phone gave, for the page to thank the guest.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_not_open` | The phone has no visit |
+      security:
+        - guestCookie: []
+      responses:
+        "200":
+          description: The phone's rating
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestRating"
+              example:
+                can_rate: true
+                stars: 5
+                dishes:
+                  - order_item_id: 9c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+                    thumb: up
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/rating/stars:
+    post:
+      tags: [guest]
+      operationId: giveStars
+      summary: Rate the visit, 1 to 5 stars
+      x-access-level: guest
+      description: |
+        Once per phone (point 21). The stars go to the waiter who settled the visit.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_not_open` | The phone has no visit |
+        | 409 | `visit_not_settled` | The visit is not paid yet, or was closed unpaid |
+        | 409 | `already_rated` | This phone already gave its stars |
+      security:
+        - guestCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StarsCreate"
+            example:
+              stars: 5
+      responses:
+        "201":
+          description: The phone's rating, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestRating"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/rating/dishes:
+    post:
+      tags: [guest]
+      operationId: giveThumb
+      summary: A thumb up or down for one dish
+      x-access-level: guest
+      description: |
+        For an item of an order this phone sent, confirmed and not cancelled; another answers
+        422 `validation_failed`. Once per item.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_not_open` | The phone has no visit |
+        | 409 | `visit_not_settled` | The visit is not paid yet, or was closed unpaid |
+        | 409 | `already_rated` | This phone already gave a thumb for this item |
+      security:
+        - guestCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DishThumb"
+            example:
+              order_item_id: 9c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+              thumb: up
+      responses:
+        "201":
+          description: The phone's rating, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestRating"
+        default:
+          $ref: "#/components/responses/Error"
+
   /guest/orders:
     post:
       tags: [guest]
@@ -4058,6 +4685,13 @@ components:
         format: uuid
     OptionID:
       name: option_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IngredientID:
+      name: ingredient_id
       in: path
       required: true
       schema:
@@ -5962,6 +6596,7 @@ components:
         - visit.settled
         - visit.closed_unpaid
         - visit.reopened
+        - stock.low
       description: |
         | Kind | What happened |
         |---|---|
@@ -5984,6 +6619,7 @@ components:
         | `visit.settled` | A visit owes 0, and closed |
         | `visit.closed_unpaid` | A manager closed a visit whose guests left without paying |
         | `visit.reopened` | A moved payment left a settled visit owing again |
+        | `stock.low` | An ingredient of the branch went to its warning level or below. To the managers and the owner, who read the stock warnings again |
 
         A change to a pay group writes one event for each of its visits.
 
@@ -6874,7 +7510,7 @@ components:
     MyDay:
       type: object
       additionalProperties: false
-      required: [shift_id, payments, bank_checked_cents, cash_cents, not_checked_cents, sales_cents, tips_cents]
+      required: [shift_id, payments, bank_checked_cents, cash_cents, not_checked_cents, sales_cents, tips_cents, ratings, stars_average]
       description: The amounts by each way add up to the sales parts, the rounding and the tips
       properties:
         shift_id:
@@ -6901,6 +7537,16 @@ components:
         tips_cents:
           type: integer
           format: int64
+        ratings:
+          type: integer
+          minimum: 0
+          description: The guests' star ratings of the visits the caller settled in the shift
+        stars_average:
+          type: number
+          nullable: true
+          minimum: 1
+          maximum: 5
+          description: Their average, to one decimal. `null` with none
 
     GuestBill:
       type: object
@@ -7173,6 +7819,467 @@ components:
     # --- Errors --------------------------------------------------------------
 
     # Named ApiError, not Error: Dart and TypeScript both have their own Error.
+    StockUnit:
+      type: string
+      enum: [g, ml, piece, bottle]
+      description: The unit an ingredient is counted in. Amounts are whole numbers of it
+
+    Ingredient:
+      type: object
+      additionalProperties: false
+      required: [id, branch_id, name, name_am, unit, warn_at, stock, low, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        unit:
+          $ref: "#/components/schemas/StockUnit"
+        warn_at:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The warning level, in the unit. At it or below, the ingredient is low
+        stock:
+          type: integer
+          format: int64
+          description: The sum of its movements, in the unit. It may be below zero, since stock never blocks a sale
+        low:
+          type: boolean
+          description: "`stock` is at `warn_at` or below"
+        active:
+          type: boolean
+
+    IngredientList:
+      type: object
+      additionalProperties: false
+      required: [ingredients]
+      properties:
+        ingredients:
+          type: array
+          items:
+            $ref: "#/components/schemas/Ingredient"
+
+    IngredientCreate:
+      type: object
+      additionalProperties: false
+      required: [name, unit]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+        unit:
+          $ref: "#/components/schemas/StockUnit"
+        warn_at:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+          default: 0
+
+    IngredientUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+          description: "`null` clears it"
+        warn_at:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+        active:
+          type: boolean
+
+    RecipeLine:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, name, unit, amount]
+      properties:
+        ingredient_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        unit:
+          $ref: "#/components/schemas/StockUnit"
+        amount:
+          type: integer
+          format: int64
+          description: For one item, in the ingredient's unit. Negative only on an option, which gives it back
+
+    RecipeSize:
+      type: object
+      additionalProperties: false
+      required: [size_id, name, lines]
+      properties:
+        size_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        lines:
+          type: array
+          description: Empty when the size uses the item's lines
+          items:
+            $ref: "#/components/schemas/RecipeLine"
+
+    RecipeOption:
+      type: object
+      additionalProperties: false
+      required: [option_id, name, lines]
+      properties:
+        option_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecipeLine"
+
+    Recipe:
+      type: object
+      additionalProperties: false
+      required: [item_id, lines, sizes, options]
+      description: Every size and option of the item, in their order, each with its lines
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecipeLine"
+        sizes:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecipeSize"
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecipeOption"
+
+    RecipeSet:
+      type: object
+      additionalProperties: false
+      required: [lines]
+      properties:
+        lines:
+          type: array
+          maxItems: 50
+          description: The whole list. Empty clears it
+          items:
+            $ref: "#/components/schemas/RecipeLineSet"
+
+    RecipeLineSet:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, amount]
+      properties:
+        ingredient_id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: -1000000
+          maximum: 1000000
+          description: In the ingredient's unit. From 1 on an item or a size; on an option, never 0, and negative to give back
+
+    StockMovementKind:
+      type: string
+      enum: [sold, cancelled, delivered, counted, waste]
+      description: |
+        | Kind | What made it |
+        |---|---|
+        | `sold` | An item was confirmed |
+        | `cancelled` | A confirmed item was cancelled: what it took comes back |
+        | `delivered` | A delivery was entered |
+        | `counted` | A real count was entered: the difference |
+        | `waste` | Waste was entered |
+
+    StockMovement:
+      type: object
+      additionalProperties: false
+      required: [id, ingredient_id, kind, amount, counted, order_item_id, entry_id, note, staff_id, at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ingredient_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/StockMovementKind"
+        amount:
+          type: integer
+          format: int64
+          description: What it added to the stock, in the unit; negative when it took some off
+        counted:
+          type: integer
+          format: int64
+          nullable: true
+          description: "`counted`: the number counted. Otherwise `null`"
+        order_item_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: "`sold` and `cancelled`: the order item. Otherwise `null`"
+        entry_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: "`delivered`, `counted` and `waste`: the entry it is part of. Otherwise `null`"
+        note:
+          type: string
+          nullable: true
+          description: The entry's note
+        staff_id:
+          type: string
+          format: uuid
+          description: Who confirmed or cancelled the item, or entered it
+        at:
+          type: string
+          format: date-time
+
+    StockMovementList:
+      type: object
+      additionalProperties: false
+      required: [movements, next]
+      properties:
+        movements:
+          type: array
+          items:
+            $ref: "#/components/schemas/StockMovement"
+        next:
+          type: string
+          nullable: true
+          description: Send it as `before` for the movements before these. `null` at the first
+
+    StockEntryKind:
+      type: string
+      enum: [delivered, counted, waste]
+
+    StockEntryCreate:
+      type: object
+      additionalProperties: false
+      required: [kind, lines]
+      properties:
+        kind:
+          $ref: "#/components/schemas/StockEntryKind"
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/StockEntryLine"
+        note:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Why. Needed with `waste`; may be left out otherwise. Spaces at the ends are cut
+
+    StockEntryLine:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, amount]
+      properties:
+        ingredient_id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+          description: In the ingredient's unit. What arrived, was counted, or was thrown away
+
+    StockEntry:
+      type: object
+      additionalProperties: false
+      required: [id, kind, note, staff_id, at, movements, ingredients]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/StockEntryKind"
+        note:
+          type: string
+          nullable: true
+        staff_id:
+          type: string
+          format: uuid
+        at:
+          type: string
+          format: date-time
+        movements:
+          type: array
+          items:
+            $ref: "#/components/schemas/StockMovement"
+        ingredients:
+          type: array
+          description: The entry's ingredients, as they are now
+          items:
+            $ref: "#/components/schemas/Ingredient"
+
+    StockWarning:
+      type: object
+      additionalProperties: false
+      required: [ingredient, items]
+      properties:
+        ingredient:
+          $ref: "#/components/schemas/Ingredient"
+        items:
+          type: array
+          description: The items of the branch's menu whose recipe uses it, ordered by name
+          items:
+            $ref: "#/components/schemas/StockWarningItem"
+
+    StockWarningItem:
+      type: object
+      additionalProperties: false
+      required: [item_id, name, name_am]
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+
+    StockWarningList:
+      type: object
+      additionalProperties: false
+      required: [warnings]
+      properties:
+        warnings:
+          type: array
+          items:
+            $ref: "#/components/schemas/StockWarning"
+
+    Thumb:
+      type: string
+      enum: [up, down]
+
+    DishThumb:
+      type: object
+      additionalProperties: false
+      required: [order_item_id, thumb]
+      properties:
+        order_item_id:
+          type: string
+          format: uuid
+        thumb:
+          $ref: "#/components/schemas/Thumb"
+
+    StarsCreate:
+      type: object
+      additionalProperties: false
+      required: [stars]
+      properties:
+        stars:
+          type: integer
+          minimum: 1
+          maximum: 5
+
+    GuestRating:
+      type: object
+      additionalProperties: false
+      required: [can_rate, stars, dishes]
+      properties:
+        can_rate:
+          type: boolean
+          description: The visit is settled, so the phone may rate
+        stars:
+          type: integer
+          nullable: true
+          minimum: 1
+          maximum: 5
+          description: The stars this phone gave. `null` before it gives any
+        dishes:
+          type: array
+          description: The thumbs this phone gave
+          items:
+            $ref: "#/components/schemas/DishThumb"
+
+    BranchRatings:
+      type: object
+      additionalProperties: false
+      required: [waiters, dishes]
+      properties:
+        waiters:
+          type: array
+          items:
+            $ref: "#/components/schemas/WaiterStars"
+        dishes:
+          type: array
+          items:
+            $ref: "#/components/schemas/DishRatings"
+
+    WaiterStars:
+      type: object
+      additionalProperties: false
+      required: [staff_id, name, ratings, stars_average]
+      properties:
+        staff_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        ratings:
+          type: integer
+          minimum: 1
+        stars_average:
+          type: number
+          minimum: 1
+          maximum: 5
+          description: To one decimal
+
+    DishRatings:
+      type: object
+      additionalProperties: false
+      required: [item_id, name, name_am, up, down]
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        up:
+          type: integer
+          minimum: 0
+        down:
+          type: integer
+          minimum: 0
+
     ErrorResponse:
       type: object
       additionalProperties: false
