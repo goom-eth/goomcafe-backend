@@ -292,8 +292,10 @@ info:
       `GET /stock-warnings` answers an empty list.
     - **The Idempotency-Key header** (0.11.0) is one per waiter action; the app sends the
       same key again when it retries the action. A repeated key of the same waiter is
-      answered as the first time was, and nothing is done twice. Confirming keeps the key
-      with the order; by mouth makes the order's `client_id` from it.
+      answered as the first time was, and nothing is done twice. Confirming keeps the key's
+      ID with the order; by mouth makes the order's `client_id` from it. A key takes up to
+      1024 characters: the app's own keys name the table and the order, or carry the
+      receipt.
     - **A line changes** while the waiter helps the guest (decided by Bisrat Beriso, 10
       Dec 2026). A line that waits takes any number from 1 to 99, and 0 takes it off: it
       is refused as `other`, and the app's screens no longer show it. A confirmed line
@@ -5222,7 +5224,7 @@ components:
         waiter's same key is answered as the first time was, and nothing is done twice.
       schema:
         type: string
-        maxLength: 80
+        maxLength: 1024
     OrderItemID:
       name: order_item_id
       in: path

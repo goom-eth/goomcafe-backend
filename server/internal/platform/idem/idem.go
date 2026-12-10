@@ -1,7 +1,8 @@
 // Package idem reads the waiter app's Idempotency-Key. The app sends one
 // key for each waiter action, and the same key again when it retries that
-// action. A feature keeps the key with what the action made, and answers a
-// repeated key as it answered the first time, doing nothing twice.
+// action. A feature keeps the key's ID (ID) with what the action made, and
+// answers a repeated key as it answered the first time, doing nothing
+// twice.
 package idem
 
 import (
@@ -16,8 +17,11 @@ import (
 // Header is the header that carries the key.
 const Header = "Idempotency-Key"
 
-// MaxLen is the longest key, in characters.
-const MaxLen = 80
+// MaxLen is the longest key, in characters. The app's draft says 80, but
+// the app's own keys name the table and the order (81 characters), or
+// carry the receipt checked, which may be a whole link; only the key's ID
+// is kept, so a long key costs nothing.
+const MaxLen = 1024
 
 // Key is the request's key, or "" when it has none. A key that is too long
 // is bad_request, as the waiter app's contract answers any request outside
@@ -25,7 +29,7 @@ const MaxLen = 80
 func Key(r *http.Request) (string, error) {
 	k := r.Header.Get(Header)
 	if utf8.RuneCountInString(k) > MaxLen {
-		return "", apierr.BadRequest("The Idempotency-Key is longer than 80 characters.")
+		return "", apierr.BadRequest("The Idempotency-Key is longer than 1024 characters.")
 	}
 	return k, nil
 }

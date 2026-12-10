@@ -96,7 +96,9 @@ func TestTheAppConfirms(t *testing.T) {
 	// The macchiato is sold out: its line is refused, and so it is on the
 	// menu. The tibs are confirmed, and the visit opens.
 	before := c.lastEvent()
-	c.app(c.dawit, "POST", confirm, "k-1", map[string]any{"sold_out": []uuid.UUID{o.Items[1].ID}}, 204)
+	// The app's own key: 81 characters, past its draft's 80.
+	key := "confirm-" + c.table[1].String() + "-" + o.ID.String()
+	c.app(c.dawit, "POST", confirm, key, map[string]any{"sold_out": []uuid.UUID{o.Items[1].ID}}, 204)
 	got := c.orderOf(1, o.ID)
 	if got.State != "confirmed" || got.Items[0].State != "confirmed" || got.Items[1].State != "refused" || *got.Items[1].RefusedReason != "sold_out" {
 		t.Errorf("the order: %+v", got)
@@ -112,13 +114,13 @@ func TestTheAppConfirms(t *testing.T) {
 	// The app retries with the same key: the same answer, nothing again.
 	// Another action, or another waiter, finds it confirmed.
 	before = c.lastEvent()
-	c.app(c.dawit, "POST", confirm, "k-1", map[string]any{"sold_out": []uuid.UUID{o.Items[1].ID}}, 204)
+	c.app(c.dawit, "POST", confirm, key, map[string]any{"sold_out": []uuid.UUID{o.Items[1].ID}}, 204)
 	if got := c.eventsAfter(before); len(got) != 0 {
 		t.Errorf("the retry did more: %v", kinds(got))
 	}
 	c.app(c.dawit, "POST", confirm, "k-2", nil, 409).refused(service.CodeAlreadyConfirmed)
 	c.app(c.dawit, "POST", confirm, "", nil, 409).refused(service.CodeAlreadyConfirmed)
-	c.app(c.abel, "POST", confirm, "k-1", nil, 409).refused(service.CodeAlreadyConfirmed)
+	c.app(c.abel, "POST", confirm, key, nil, 409).refused(service.CodeAlreadyConfirmed)
 
 	// With no body, nothing is sold out.
 	o2 := c.sendOrder(p, order(line(c.tibs, 1, nil)))

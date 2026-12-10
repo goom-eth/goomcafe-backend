@@ -33,13 +33,14 @@ END;
 $$;
 -- +goose StatementEnd
 
--- The Idempotency-Key the waiter app confirmed or refused the order with.
-ALTER TABLE orders ADD COLUMN handled_key text
-    CONSTRAINT orders_handled_key_check CHECK (handled_key IS NULL OR char_length(handled_key) BETWEEN 1 AND 80);
+-- The waiter app's confirming of the order: the ID of its Idempotency-Key
+-- and its waiter (idem.ID), so that the same key again is answered as the
+-- first time.
+ALTER TABLE orders ADD COLUMN handled_request uuid;
 
 -- +goose Down
 
-ALTER TABLE orders DROP COLUMN handled_key;
+ALTER TABLE orders DROP COLUMN handled_request;
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION order_items_keep_price() RETURNS trigger

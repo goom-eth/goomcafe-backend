@@ -224,9 +224,9 @@ UPDATE order_items SET quantity = @quantity::integer WHERE id = @id;
 UPDATE order_items SET state = 'refused', refused_reason = 'other'
 WHERE id = $1 AND state = 'waiting';
 
--- name: KeepHandledKey :exec
+-- name: KeepHandledRequest :exec
 -- The Idempotency-Key the waiter app confirmed or refused the order with.
-UPDATE orders SET handled_key = @key::text WHERE id = @id;
+UPDATE orders SET handled_request = @request::uuid WHERE id = @id;
 
 -- --- Requests ---------------------------------------------------------------
 

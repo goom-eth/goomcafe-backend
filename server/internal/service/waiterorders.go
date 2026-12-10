@@ -135,7 +135,7 @@ func (s *Service) appConfirm(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if order.State != stateWaiting {
-			if key != "" && deref(order.HandledBy) == a.StaffID && order.HandledKey != nil && *order.HandledKey == key {
+			if key != "" && order.HandledRequest != nil && *order.HandledRequest == idem.ID(a.StaffID, key) {
 				return nil
 			}
 			return apierr.Conflict(CodeAlreadyConfirmed, "Somebody confirmed this order first.")
@@ -148,7 +148,8 @@ func (s *Service) appConfirm(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if key != "" {
-			if err := q.KeepHandledKey(ctx, servicedb.KeepHandledKeyParams{Key: key, ID: order.ID}); err != nil {
+			err := q.KeepHandledRequest(ctx, servicedb.KeepHandledRequestParams{Request: idem.ID(a.StaffID, key), ID: order.ID})
+			if err != nil {
 				return err
 			}
 		}

@@ -14,7 +14,7 @@ import (
 )
 
 func TestKey(t *testing.T) {
-	for key, ok := range map[string]bool{"": true, "a1b2": true, strings.Repeat("k", 80): true, strings.Repeat("ቀ", 80): true, strings.Repeat("k", 81): false} {
+	for key, ok := range map[string]bool{"": true, "a1b2": true, strings.Repeat("k", 81): true, strings.Repeat("ቀ", 1024): true, strings.Repeat("k", 1025): false} {
 		r := httptest.NewRequest("POST", "/", nil)
 		if key != "" {
 			r.Header.Set(idem.Header, key)
