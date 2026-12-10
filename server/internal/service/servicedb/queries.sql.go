@@ -56,6 +56,32 @@ func (q *Queries) AddGuestOrder(ctx context.Context, arg AddGuestOrderParams) (O
 	return i, err
 }
 
+const addHelper = `-- name: AddHelper :execrows
+INSERT INTO shift_helpers (shift_id, branch_id, table_id, staff_id)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING
+`
+
+type AddHelperParams struct {
+	ShiftID  uuid.UUID
+	BranchID uuid.UUID
+	TableID  uuid.UUID
+	StaffID  uuid.UUID
+}
+
+func (q *Queries) AddHelper(ctx context.Context, arg AddHelperParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addHelper,
+		arg.ShiftID,
+		arg.BranchID,
+		arg.TableID,
+		arg.StaffID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const addItem = `-- name: AddItem :exec
 INSERT INTO order_items (order_id, position, item_id, size_id, name, name_am, size_name, size_name_am,
                          options, quantity, unit_price_cents, note, state)
@@ -256,6 +282,35 @@ func (q *Queries) AddWaiterOrder(ctx context.Context, arg AddWaiterOrderParams) 
 	return i, err
 }
 
+const askForBill = `-- name: AskForBill :one
+UPDATE table_visits
+SET state = 'bill', bill_asked_at = coalesce(bill_asked_at, $1::timestamptz)
+WHERE id = $2 AND state IN ('open', 'bill')
+RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at
+`
+
+type AskForBillParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+// The visit moves to the bill stage. Asking again changes nothing.
+func (q *Queries) AskForBill(ctx context.Context, arg AskForBillParams) (TableVisit, error) {
+	row := q.db.QueryRow(ctx, askForBill, arg.Now, arg.ID)
+	var i TableVisit
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.State,
+		&i.OpenedAt,
+		&i.OpenedBy,
+		&i.BillAskedAt,
+		&i.ClosedAt,
+	)
+	return i, err
+}
+
 const attachPhoneToVisit = `-- name: AttachPhoneToVisit :exec
 UPDATE guest_devices
 SET visit_id = $1::uuid
@@ -272,6 +327,185 @@ type AttachPhoneToVisitParams struct {
 func (q *Queries) AttachPhoneToVisit(ctx context.Context, arg AttachPhoneToVisitParams) error {
 	_, err := q.db.Exec(ctx, attachPhoneToVisit, arg.VisitID, arg.ID, arg.TableID)
 	return err
+}
+
+const branchExists = `-- name: BranchExists :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1)
+`
+
+func (q *Queries) BranchExists(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, branchExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const branchHelpers = `-- name: BranchHelpers :many
+SELECT h.table_id, h.staff_id
+FROM shift_helpers h
+JOIN shifts s ON s.id = h.shift_id AND s.state = 'open'
+JOIN staff st ON st.id = h.staff_id AND st.active AND st.branch_id = h.branch_id
+WHERE h.branch_id = $1
+ORDER BY h.table_id, h.staff_id
+`
+
+type BranchHelpersRow struct {
+	TableID uuid.UUID
+	StaffID uuid.UUID
+}
+
+func (q *Queries) BranchHelpers(ctx context.Context, branchID uuid.UUID) ([]BranchHelpersRow, error) {
+	rows, err := q.db.Query(ctx, branchHelpers, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BranchHelpersRow{}
+	for rows.Next() {
+		var i BranchHelpersRow
+		if err := rows.Scan(&i.TableID, &i.StaffID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const branchRequests = `-- name: BranchRequests :many
+SELECT id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by FROM requests WHERE branch_id = $1 AND state <> 'ended' ORDER BY opened_at, id
+`
+
+// Every open request of a branch, oldest first.
+func (q *Queries) BranchRequests(ctx context.Context, branchID uuid.UUID) ([]Request, error) {
+	rows, err := q.db.Query(ctx, branchRequests, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Request{}
+	for rows.Next() {
+		var i Request
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.TableID,
+			&i.VisitID,
+			&i.Kind,
+			&i.OrderID,
+			&i.WaiterID,
+			&i.Taps,
+			&i.State,
+			&i.OpenedAt,
+			&i.LastTapAt,
+			&i.RemindedAt,
+			&i.AlertAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.EndedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const branchTables = `-- name: BranchTables :many
+SELECT t.id, t.number, t.area_id,
+       sa.staff_id AS waiter_id,
+       v.id        AS visit_id,
+       v.state     AS visit_state,
+       (SELECT count(*) FROM orders o WHERE o.table_id = t.id AND o.state = 'waiting')::int AS waiting_orders,
+       (SELECT count(*) FROM requests r WHERE r.table_id = t.id AND r.state <> 'ended')::int AS open_requests,
+       EXISTS (SELECT 1 FROM requests r WHERE r.table_id = t.id AND r.state = 'alert') AS alert
+FROM tables t
+LEFT JOIN shifts s            ON s.branch_id = t.branch_id AND s.state = 'open'
+LEFT JOIN shift_assignments sa ON sa.shift_id = s.id AND sa.table_id = t.id
+LEFT JOIN table_visits v      ON v.table_id = t.id AND v.state IN ('open', 'bill')
+WHERE t.branch_id = $1 AND t.active
+ORDER BY t.number
+`
+
+type BranchTablesRow struct {
+	ID            uuid.UUID
+	Number        int32
+	AreaID        uuid.UUID
+	WaiterID      *uuid.UUID
+	VisitID       *uuid.UUID
+	VisitState    *string
+	WaitingOrders int32
+	OpenRequests  int32
+	Alert         bool
+}
+
+// Every table of a branch that is switched on, with what a list shows of
+// it, ordered by number.
+func (q *Queries) BranchTables(ctx context.Context, branchID uuid.UUID) ([]BranchTablesRow, error) {
+	rows, err := q.db.Query(ctx, branchTables, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BranchTablesRow{}
+	for rows.Next() {
+		var i BranchTablesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.AreaID,
+			&i.WaiterID,
+			&i.VisitID,
+			&i.VisitState,
+			&i.WaitingOrders,
+			&i.OpenRequests,
+			&i.Alert,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const branchWaiters = `-- name: BranchWaiters :many
+SELECT id, name FROM staff
+WHERE branch_id = $1::uuid AND role = 'waiter' AND active
+ORDER BY name, id
+`
+
+type BranchWaitersRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// Every waiter of a branch who is switched on, ordered by name.
+func (q *Queries) BranchWaiters(ctx context.Context, branchID uuid.UUID) ([]BranchWaitersRow, error) {
+	rows, err := q.db.Query(ctx, branchWaiters, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BranchWaitersRow{}
+	for rows.Next() {
+		var i BranchWaitersRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const cancelItem = `-- name: CancelItem :exec
@@ -307,6 +541,38 @@ func (q *Queries) ConfirmItems(ctx context.Context, orderID uuid.UUID) error {
 	return err
 }
 
+const endAlert = `-- name: EndAlert :one
+UPDATE requests SET state = 'called_again'
+WHERE id = $1 AND state = 'alert'
+RETURNING id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by
+`
+
+// An order's request stays open while the order waits: clearing it ends
+// its alert only.
+func (q *Queries) EndAlert(ctx context.Context, id uuid.UUID) (Request, error) {
+	row := q.db.QueryRow(ctx, endAlert, id)
+	var i Request
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.VisitID,
+		&i.Kind,
+		&i.OrderID,
+		&i.WaiterID,
+		&i.Taps,
+		&i.State,
+		&i.OpenedAt,
+		&i.LastTapAt,
+		&i.RemindedAt,
+		&i.AlertAt,
+		&i.EndedAt,
+		&i.EndReason,
+		&i.EndedBy,
+	)
+	return i, err
+}
+
 const endOrderRequest = `-- name: EndOrderRequest :one
 UPDATE requests
 SET state = 'ended', ended_at = $1::timestamptz, end_reason = 'confirmed', ended_by = $2::uuid
@@ -326,6 +592,49 @@ func (q *Queries) EndOrderRequest(ctx context.Context, arg EndOrderRequestParams
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const endRequest = `-- name: EndRequest :one
+UPDATE requests
+SET state = 'ended', ended_at = $1::timestamptz, end_reason = $2::text, ended_by = $3
+WHERE id = $4 AND state <> 'ended'
+RETURNING id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by
+`
+
+type EndRequestParams struct {
+	Now       time.Time
+	EndReason string
+	EndedBy   *uuid.UUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) EndRequest(ctx context.Context, arg EndRequestParams) (Request, error) {
+	row := q.db.QueryRow(ctx, endRequest,
+		arg.Now,
+		arg.EndReason,
+		arg.EndedBy,
+		arg.ID,
+	)
+	var i Request
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.VisitID,
+		&i.Kind,
+		&i.OrderID,
+		&i.WaiterID,
+		&i.Taps,
+		&i.State,
+		&i.OpenedAt,
+		&i.LastTapAt,
+		&i.RemindedAt,
+		&i.AlertAt,
+		&i.EndedAt,
+		&i.EndReason,
+		&i.EndedBy,
+	)
+	return i, err
 }
 
 const getOrder = `-- name: GetOrder :one
@@ -555,8 +864,36 @@ func (q *Queries) LockOrder(ctx context.Context, id uuid.UUID) (Order, error) {
 	return i, err
 }
 
+const lockRequest = `-- name: LockRequest :one
+SELECT id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by FROM requests WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockRequest(ctx context.Context, id uuid.UUID) (Request, error) {
+	row := q.db.QueryRow(ctx, lockRequest, id)
+	var i Request
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.VisitID,
+		&i.Kind,
+		&i.OrderID,
+		&i.WaiterID,
+		&i.Taps,
+		&i.State,
+		&i.OpenedAt,
+		&i.LastTapAt,
+		&i.RemindedAt,
+		&i.AlertAt,
+		&i.EndedAt,
+		&i.EndReason,
+		&i.EndedBy,
+	)
+	return i, err
+}
+
 const lockTable = `-- name: LockTable :one
-SELECT id, branch_id FROM tables WHERE id = $1 FOR UPDATE
+SELECT id, branch_id FROM tables WHERE id = $1 FOR NO KEY UPDATE
 `
 
 type LockTableRow struct {
@@ -565,7 +902,8 @@ type LockTableRow struct {
 }
 
 // Taken before a table's visit is opened or its orders are read for a
-// change, so that two changes of one table follow each other.
+// change, so that two changes of one table follow each other. It does not
+// hold up a row that only refers to the table.
 func (q *Queries) LockTable(ctx context.Context, id uuid.UUID) (LockTableRow, error) {
 	row := q.db.QueryRow(ctx, lockTable, id)
 	var i LockTableRow
@@ -757,6 +1095,57 @@ func (q *Queries) MenuSizes(ctx context.Context, ids []uuid.UUID) ([]MenuSizesRo
 		return nil, err
 	}
 	return items, nil
+}
+
+const openRequest = `-- name: OpenRequest :one
+
+SELECT id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by FROM requests
+WHERE table_id = $1 AND kind = $2 AND state <> 'ended'
+FOR UPDATE
+`
+
+type OpenRequestParams struct {
+	TableID uuid.UUID
+	Kind    string
+}
+
+// --- Calls, the bill and requests (GOO-32) ---------------------------------------
+// The table's open call, or "bill please": the next tap is a tap on it.
+func (q *Queries) OpenRequest(ctx context.Context, arg OpenRequestParams) (Request, error) {
+	row := q.db.QueryRow(ctx, openRequest, arg.TableID, arg.Kind)
+	var i Request
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.VisitID,
+		&i.Kind,
+		&i.OrderID,
+		&i.WaiterID,
+		&i.Taps,
+		&i.State,
+		&i.OpenedAt,
+		&i.LastTapAt,
+		&i.RemindedAt,
+		&i.AlertAt,
+		&i.EndedAt,
+		&i.EndReason,
+		&i.EndedBy,
+	)
+	return i, err
+}
+
+const openShift = `-- name: OpenShift :one
+
+SELECT id FROM shifts WHERE branch_id = $1 AND state = 'open'
+`
+
+// --- Who serves which table (GOO-32) ------------------------------------------
+func (q *Queries) OpenShift(ctx context.Context, branchID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, openShift, branchID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const openVisit = `-- name: OpenVisit :one
@@ -1034,6 +1423,26 @@ func (q *Queries) RefuseItem(ctx context.Context, arg RefuseItemParams) error {
 	return err
 }
 
+const removeHelper = `-- name: RemoveHelper :execrows
+DELETE FROM shift_helpers h
+USING shifts s
+WHERE s.id = h.shift_id AND s.state = 'open'
+  AND h.table_id = $1 AND h.staff_id = $2
+`
+
+type RemoveHelperParams struct {
+	TableID uuid.UUID
+	StaffID uuid.UUID
+}
+
+func (q *Queries) RemoveHelper(ctx context.Context, arg RemoveHelperParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeHelper, arg.TableID, arg.StaffID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const requestsJoinVisit = `-- name: RequestsJoinVisit :exec
 UPDATE requests SET visit_id = $1::uuid
 WHERE table_id = $2 AND visit_id IS NULL AND state <> 'ended'
@@ -1048,6 +1457,41 @@ type RequestsJoinVisitParams struct {
 func (q *Queries) RequestsJoinVisit(ctx context.Context, arg RequestsJoinVisitParams) error {
 	_, err := q.db.Exec(ctx, requestsJoinVisit, arg.VisitID, arg.TableID)
 	return err
+}
+
+const routeRequests = `-- name: RouteRequests :many
+UPDATE requests r
+SET waiter_id = (SELECT sa.staff_id
+                 FROM shift_assignments sa
+                 JOIN shifts s ON s.id = sa.shift_id AND s.state = 'open'
+                 WHERE sa.table_id = r.table_id)
+WHERE r.branch_id = $1 AND r.state <> 'ended'
+  AND r.waiter_id IS DISTINCT FROM (SELECT sa.staff_id
+                                    FROM shift_assignments sa
+                                    JOIN shifts s ON s.id = sa.shift_id AND s.state = 'open'
+                                    WHERE sa.table_id = r.table_id)
+RETURNING r.id
+`
+
+// The open requests of a branch follow their table's waiter now.
+func (q *Queries) RouteRequests(ctx context.Context, branchID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, routeRequests, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const tableBySticker = `-- name: TableBySticker :one
@@ -1073,6 +1517,37 @@ func (q *Queries) TableBySticker(ctx context.Context, stickerCode string) (Table
 	var i TableByStickerRow
 	err := row.Scan(&i.ID, &i.BranchID)
 	return i, err
+}
+
+const tableHelpers = `-- name: TableHelpers :many
+SELECT h.staff_id
+FROM shift_helpers h
+JOIN shifts s ON s.id = h.shift_id AND s.state = 'open'
+JOIN staff st ON st.id = h.staff_id AND st.active AND st.branch_id = h.branch_id
+WHERE h.table_id = $1
+ORDER BY h.staff_id
+`
+
+// The waiters who help at a table in the open shift. A waiter switched off
+// or moved to another branch helps no more.
+func (q *Queries) TableHelpers(ctx context.Context, tableID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, tableHelpers, tableID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var staff_id uuid.UUID
+		if err := rows.Scan(&staff_id); err != nil {
+			return nil, err
+		}
+		items = append(items, staff_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const tableOrders = `-- name: TableOrders :many
@@ -1180,6 +1655,48 @@ func (q *Queries) TableWaiter(ctx context.Context, tableID uuid.UUID) (TableWait
 	row := q.db.QueryRow(ctx, tableWaiter, tableID)
 	var i TableWaiterRow
 	err := row.Scan(&i.ID, &i.Name)
+	return i, err
+}
+
+const tap = `-- name: Tap :one
+UPDATE requests
+SET taps        = taps + 1,
+    last_tap_at = $1,
+    state       = CASE WHEN taps + 1 >= 3 THEN 'alert' ELSE 'called_again' END,
+    reminded_at = coalesce(reminded_at, $1),
+    alert_at    = CASE WHEN taps + 1 >= 3 THEN coalesce(alert_at, $1) ELSE alert_at END
+WHERE id = $2
+RETURNING id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by
+`
+
+type TapParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+// Another tap: the second reminds the waiter, the third reaches every
+// waiter.
+func (q *Queries) Tap(ctx context.Context, arg TapParams) (Request, error) {
+	row := q.db.QueryRow(ctx, tap, arg.Now, arg.ID)
+	var i Request
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.VisitID,
+		&i.Kind,
+		&i.OrderID,
+		&i.WaiterID,
+		&i.Taps,
+		&i.State,
+		&i.OpenedAt,
+		&i.LastTapAt,
+		&i.RemindedAt,
+		&i.AlertAt,
+		&i.EndedAt,
+		&i.EndReason,
+		&i.EndedBy,
+	)
 	return i, err
 }
 

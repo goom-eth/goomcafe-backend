@@ -401,6 +401,11 @@ func TestSettingUpACafe(t *testing.T) {
 		visit.Orders[0].Items[0].State != "cancelled" || visit.Orders[0].Items[1].State != "refused" {
 		t.Errorf("the guest's phone shows %+v", visit)
 	}
+	// The guest calls the waiter; Sara clears the call from Bole's page
+	// (GOO-32).
+	call := api.ok(guest, "POST", "/guest/calls", map[string]any{"kind": "call"}, 200).id()
+	api.ok(sara, "GET", "/branches/"+bole+"/service", nil, 200)
+	api.ok(sara, "POST", "/requests/"+call+"/clear", nil, 200)
 
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
@@ -443,7 +448,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"table.updated", "shift.assignments_set",
 		"shift.closed",
 		"shift.created", "shift.assignments_set", "shift.opened",
-		"menu_item.sold_out", "order_item.cancelled",
+		"menu_item.sold_out", "order_item.cancelled", "request.cleared",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -469,13 +474,13 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (9), its areas and tables (19), its menu (5), its
-	// shifts (9) and its service (2). The shared menu belongs to no branch.
+	// shifts (9) and its service (3). The shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 53 {
-		t.Errorf("Bole's log has %d entries, want 53: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 54 {
+		t.Errorf("Bole's log has %d entries, want 54: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

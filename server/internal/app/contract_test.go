@@ -24,17 +24,8 @@ import (
 // endpoint to the contract, and remove it in the one that builds it. The
 // test below fails if a built endpoint is still listed here.
 var notBuiltYet = []string{
-	// A guest's calls and taps: GOO-32 and GOO-63.
+	// Tapping again on an order that waits: GOO-63.
 	"POST /api/v1/guest/orders/{order_id}/remind",
-	"POST /api/v1/guest/calls",
-	// Requests, tables during service and the safety net: GOO-32 and GOO-63.
-	"GET /api/v1/me/tables",
-	"POST /api/v1/tables/{table_id}/help",
-	"DELETE /api/v1/tables/{table_id}/help",
-	"POST /api/v1/tables/{table_id}/bill",
-	"POST /api/v1/requests/{request_id}/handled",
-	"POST /api/v1/requests/{request_id}/clear",
-	"GET /api/v1/branches/{branch_id}/service",
 	// Buzzes: GOO-36.
 	"GET /api/v1/me/buzz",
 	"PUT /api/v1/me/buzz",

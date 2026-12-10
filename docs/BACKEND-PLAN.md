@@ -678,7 +678,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-8 | **Orders** *(built: `server/internal/service`, migration 00010: guest phones, visits, orders and their requests; `GET /guest/events`. Points 12, 13 and 15 as the contract proposes them)* | D | 6 | Bethe | — | Tests cover confirm, refuse, by mouth and cancel; prices do not change after confirmation. |
 | GOO-12 | **Buzz relay, part 1** | H | 6 | Abreham | — | The relay accepts a buzz from the test server and refuses an unknown server. |
 | GOO-15 | **Partner API tests in Goom Verify** *(in the Goom Verify repositories)* | H | 6 | Abreham | — | The tests run in Goom Verify’s suite and pass. |
-| GOO-32 | **Requests and routing** | D | 7 | Bethe | — | Tests cover assigned and unassigned tables. |
+| GOO-32 | **Requests and routing** *(built: `server/internal/service`, migration 00011: "call the waiter" and "bill please" with the button's rest and three taps, "I handled it", a manager's clear, helping at a table, `GET /me/tables`, `GET /branches/{id}/service`; open requests follow a shift change through `shifts.Service`)* | D | 7 | Bethe | — | Tests cover assigned and unassigned tables. |
 | GOO-36 | Buzz rules and sending to the relay | D | 7 | Bethe | — | Tests cover each setting and the grouping. |
 | GOO-39 | **Buzz relay ready on the test server** | H | 7 | Abreham | GOO-12 | A test buzz reaches a locked Android phone. |
 | GOO-63 | **The safety net** | D | 8 | Bethe | — | Tests cover all three taps and the three endings. |

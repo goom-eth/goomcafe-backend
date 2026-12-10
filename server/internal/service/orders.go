@@ -241,8 +241,8 @@ func (s *Service) sendOrder(w http.ResponseWriter, r *http.Request) error {
 			if err != nil {
 				return err
 			}
-			if v.State != "open" && v.State != "bill" {
-				return apierr.Conflict(CodeVisitNotOpen, "This visit is over. Open the table's sticker again.")
+			if !isOpen(v.State) {
+				return visitNotOpen()
 			}
 			visit = phone.VisitID
 		} else if visit, err = openVisitID(ctx, q, g.TableID); err != nil {
@@ -857,8 +857,9 @@ func (s *Service) tableService(w http.ResponseWriter, r *http.Request) error {
 // --- Who is told ------------------------------------------------------------------
 
 // audience is who receives an event of a table: its waiter in the open
-// shift, or every waiter when it has none; and the phones of its visit, with
-// the phone given (uuid.Nil for none). It returns the waiter too.
+// shift and those who help at it, or every waiter when it has no waiter;
+// and the phones of its visit, with the phone given (uuid.Nil for none). It
+// returns the table's waiter too.
 func (s *Service) audience(ctx context.Context, q *servicedb.Queries, table uuid.UUID, visit *uuid.UUID, phone uuid.UUID) (*uuid.UUID, events.Audience, error) {
 	var to events.Audience
 	var waiter *uuid.UUID
@@ -866,7 +867,11 @@ func (s *Service) audience(ctx context.Context, q *servicedb.Queries, table uuid
 	switch {
 	case err == nil:
 		waiter = &row.ID
-		to.Waiters = []uuid.UUID{row.ID}
+		helpers, err := q.TableHelpers(ctx, table)
+		if err != nil {
+			return nil, to, err
+		}
+		to.Waiters = append([]uuid.UUID{row.ID}, helpers...)
 	case db.IsNoRows(err):
 		to.AllWaiters = true
 	default:

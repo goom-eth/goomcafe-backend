@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +37,7 @@ type cafe struct {
 	db    *db.DB
 	clock *clock.Fake
 	rota  *shifts.Shifts
+	live  *liveService
 
 	bole, piassa                                  uuid.UUID
 	owner, sara, dawit, abel, tigist, meron, hana *actor.Actor
@@ -46,8 +49,9 @@ func newCafe(t *testing.T) *cafe {
 	t.Helper()
 	database := dbtest.New(t)
 	clk := clock.NewFake(time.Date(2026, 12, 10, 17, 0, 0, 0, time.UTC))
+	live := &liveService{}
 	c := &cafe{
-		t: t, db: database, clock: clk, rota: shifts.New(database, audit.New(clk), clk),
+		t: t, db: database, clock: clk, rota: shifts.New(database, audit.New(clk), clk, live), live: live,
 		bole: uuid.New(), piassa: uuid.New(), table: map[int]uuid.UUID{},
 	}
 	c.exec(`INSERT INTO branches (id, name) VALUES ($1, 'Bole'), ($2, 'Piassa')`, c.bole, c.piassa)
@@ -83,6 +87,32 @@ func newCafe(t *testing.T) *cafe {
 	c.off = addTable(c.bole, hall, 7, false)
 	c.piassaTable = addTable(c.piassa, garden, 1, true)
 	return c
+}
+
+// liveService stands in for live service: it remembers the branches it was
+// told of, in order.
+type liveService struct {
+	mu   sync.Mutex
+	told []uuid.UUID
+}
+
+func (l *liveService) TablesChanged(_ context.Context, tx db.Tx, branch uuid.UUID) error {
+	if tx == nil {
+		return errors.New("told outside a transaction")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.told = append(l.told, branch)
+	return nil
+}
+
+// branches returns the branches told of since the last call.
+func (l *liveService) branches() []uuid.UUID {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := l.told
+	l.told = nil
+	return out
 }
 
 func (c *cafe) exec(sql string, args ...any) {
@@ -511,5 +541,48 @@ func TestTakingOff(t *testing.T) {
 	takeOff(func(ctx context.Context, tx db.Tx) error { return c.rota.TakeTableOff(ctx, tx, c.table[6]) })
 	if n := len(c.log()); n != before+4 {
 		t.Errorf("taking off a table no shift has wrote %d entries", n-before-4)
+	}
+}
+
+// Live service is told, in the change's transaction, whenever who serves
+// which tables of an open shift changes: so that the tables' requests follow
+// their waiters. A planned shift changes nobody's tables.
+func TestLiveServiceIsTold(t *testing.T) {
+	c := newCafe(t)
+	today := c.plan(c.sara, c.bole, "Today")
+	tomorrow := c.plan(c.sara, c.bole, "Tomorrow")
+	c.set(c.sara, today.ID, map[int]*actor.Actor{1: c.dawit, 2: c.abel}, 200)
+	c.set(c.sara, tomorrow.ID, map[int]*actor.Actor{1: c.abel}, 200)
+	if got := c.live.branches(); len(got) != 0 {
+		t.Errorf("planning told live service of %v", got)
+	}
+	bole := []uuid.UUID{c.bole}
+
+	c.must(c.sara, "POST", "/shifts/"+today.ID.String()+"/open", nil, 200)
+	if got := c.live.branches(); !reflect.DeepEqual(got, bole) {
+		t.Errorf("opening: %v", got)
+	}
+	c.must(c.sara, "POST", "/shifts/"+today.ID.String()+"/open", nil, 200)
+	c.set(c.sara, today.ID, map[int]*actor.Actor{1: c.abel, 2: c.abel}, 200)
+	if got := c.live.branches(); !reflect.DeepEqual(got, bole) {
+		t.Errorf("opening again, then moving table 1: %v", got)
+	}
+
+	ctx := actor.With(context.Background(), *c.sara)
+	err := c.db.InTx(ctx, func(tx db.Tx) error { return c.rota.TakeStaffOff(ctx, tx, c.abel.StaffID) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.live.branches(); !reflect.DeepEqual(got, bole) {
+		t.Errorf("taking Abel off both shifts: %v", got)
+	}
+
+	c.must(c.sara, "POST", "/shifts/"+tomorrow.ID.String()+"/close", nil, 200)
+	if got := c.live.branches(); len(got) != 0 {
+		t.Errorf("closing a planned shift: %v", got)
+	}
+	c.must(c.sara, "POST", "/shifts/"+today.ID.String()+"/close", nil, 200)
+	if got := c.live.branches(); !reflect.DeepEqual(got, bole) {
+		t.Errorf("closing the open shift: %v", got)
 	}
 }
