@@ -15,8 +15,9 @@
 //	    })
 //	})
 //
-// An event names what changed by ID, never with a name, an amount or a
-// receipt reference: the screen reads what it shows again.
+// An event names what changed by ID, never with a person's name, an amount
+// or a receipt reference: the screen reads what it shows again. (The waiter
+// app's line adds the table's name, as on its sticker.)
 //
 // The rules of the open lines (docs/BACKEND-PLAN.md, section 6):
 //
@@ -31,6 +32,9 @@
 //   - Each screen receives its own part (Viewer.sees). Who a waiter or a
 //     guest is, is decided by the feature that writes the event, in its
 //     Audience; managers and the owner see every event of their branches.
+//   - A waiter's line is in the waiter app's words (its contract,
+//     WaiterEvent): the feature that writes the event says which, in its
+//     WaiterKind.
 //
 // Every feature of service imports this package, like package audit
 // (ARCHITECTURE.md, section 2.1). It must therefore never import a feature,
@@ -64,7 +68,29 @@ type Event struct {
 	RequestID uuid.UUID
 	// To is who receives it, besides the branch's managers and the owner.
 	To Audience
+	// WaiterKind is what the waiter app is told. Empty means Changed.
+	WaiterKind WaiterKind
 }
+
+// WaiterKind is what the waiter app is told of an event: whether the phone
+// buzzes, and how (the waiter app's contract, EventKind).
+type WaiterKind string
+
+const (
+	// Changed: something the screens show changed. They read it again, and
+	// nothing buzzes.
+	Changed WaiterKind = "changed"
+	// NewOrder: a guest ordered at a table with no open visit.
+	NewOrder WaiterKind = "new_order"
+	// ExtraOrder: a guest ordered at a table whose visit is open.
+	ExtraOrder WaiterKind = "extra_order"
+	// Called: a guest called the waiter, or tapped again.
+	Called WaiterKind = "called"
+	// BillPlease: a guest asked for the bill.
+	BillPlease WaiterKind = "bill_please"
+	// ThirdCall: the third tap, which reaches every waiter of the branch.
+	ThirdCall WaiterKind = "all_waiters"
+)
 
 // Audience is who receives an event, besides the managers of its branch and
 // the owner, who receive every event.
@@ -113,6 +139,9 @@ func (l *Log) Record(ctx context.Context, tx db.Tx, e Event) error {
 	if e.BranchID == uuid.Nil {
 		return fmt.Errorf("events: %s: an event needs its branch", e.Kind)
 	}
+	if e.WaiterKind == "" {
+		e.WaiterKind = Changed
+	}
 	q := eventsdb.New(tx)
 	if err := q.TakeTurn(ctx, turn); err != nil {
 		return fmt.Errorf("events: %s: take the turn: %w", e.Kind, err)
@@ -129,6 +158,7 @@ func (l *Log) Record(ctx context.Context, tx db.Tx, e Event) error {
 		AllWaiters: e.To.AllWaiters,
 		Guests:     orEmpty(e.To.Guests),
 		AllGuests:  e.To.AllGuests,
+		WaiterKind: string(e.WaiterKind),
 	})
 	if err != nil {
 		return fmt.Errorf("events: %s: %w", e.Kind, err)

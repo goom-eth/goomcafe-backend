@@ -3,24 +3,3 @@
 //   sqlc v1.31.1
 
 package eventsdb
-
-import (
-	"time"
-
-	"github.com/google/uuid"
-)
-
-type Event struct {
-	ID         int64
-	At         time.Time
-	Kind       string
-	BranchID   uuid.UUID
-	TableID    *uuid.UUID
-	VisitID    *uuid.UUID
-	OrderID    *uuid.UUID
-	RequestID  *uuid.UUID
-	Waiters    []uuid.UUID
-	AllWaiters bool
-	Guests     []uuid.UUID
-	AllGuests  bool
-}

@@ -265,8 +265,14 @@ func (s *Service) sendOrder(w http.ResponseWriter, r *http.Request) error {
 		if err := s.answerGuest(ctx, q, order, g.PhoneID, &out); err != nil {
 			return err
 		}
+		// The waiter confirms a first order at the table, and a later one
+		// from the phone.
+		told := events.NewOrder
+		if visit != nil {
+			told = events.ExtraOrder
+		}
 		return s.record(ctx, tx,
-			events.Event{Kind: eventOrderSent, BranchID: g.BranchID, TableID: g.TableID, VisitID: deref(visit), OrderID: order.ID, RequestID: req.ID, To: to},
+			events.Event{Kind: eventOrderSent, BranchID: g.BranchID, TableID: g.TableID, VisitID: deref(visit), OrderID: order.ID, RequestID: req.ID, To: to, WaiterKind: told},
 			events.Event{Kind: eventRequestOpened, BranchID: g.BranchID, TableID: g.TableID, VisitID: deref(visit), OrderID: order.ID, RequestID: req.ID, To: to},
 		)
 	})

@@ -13,11 +13,13 @@ import (
 )
 
 const between = `-- name: Between :many
-SELECT id, at, kind, branch_id, table_id, visit_id, order_id, request_id,
-       waiters, all_waiters, guests, all_guests
-FROM events
-WHERE id > $1 AND id <= $2
-ORDER BY id
+SELECT e.id, e.at, e.kind, e.branch_id, e.table_id, e.visit_id, e.order_id, e.request_id,
+       e.waiters, e.all_waiters, e.guests, e.all_guests, e.waiter_kind,
+       coalesce(t.name, '')::text AS table_name
+FROM events e
+LEFT JOIN tables t ON t.id = e.table_id
+WHERE e.id > $1 AND e.id <= $2
+ORDER BY e.id
 LIMIT $3
 `
 
@@ -27,16 +29,34 @@ type BetweenParams struct {
 	MaxRows int32
 }
 
-// The events after one number and up to another, oldest first.
-func (q *Queries) Between(ctx context.Context, arg BetweenParams) ([]Event, error) {
+type BetweenRow struct {
+	ID         int64
+	At         time.Time
+	Kind       string
+	BranchID   uuid.UUID
+	TableID    *uuid.UUID
+	VisitID    *uuid.UUID
+	OrderID    *uuid.UUID
+	RequestID  *uuid.UUID
+	Waiters    []uuid.UUID
+	AllWaiters bool
+	Guests     []uuid.UUID
+	AllGuests  bool
+	WaiterKind string
+	TableName  string
+}
+
+// The events after one number and up to another, oldest first, with their
+// table's name for the waiter app.
+func (q *Queries) Between(ctx context.Context, arg BetweenParams) ([]BetweenRow, error) {
 	rows, err := q.db.Query(ctx, between, arg.After, arg.Upto, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Event{}
+	items := []BetweenRow{}
 	for rows.Next() {
-		var i Event
+		var i BetweenRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.At,
@@ -50,6 +70,8 @@ func (q *Queries) Between(ctx context.Context, arg BetweenParams) ([]Event, erro
 			&i.AllWaiters,
 			&i.Guests,
 			&i.AllGuests,
+			&i.WaiterKind,
+			&i.TableName,
 		); err != nil {
 			return nil, err
 		}
@@ -75,11 +97,11 @@ func (q *Queries) DeleteBefore(ctx context.Context, before time.Time) (int64, er
 
 const insert = `-- name: Insert :exec
 INSERT INTO events (at, kind, branch_id, table_id, visit_id, order_id, request_id,
-                    waiters, all_waiters, guests, all_guests)
+                    waiters, all_waiters, guests, all_guests, waiter_kind)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7,
         $8::uuid[], $9, $10::uuid[],
-        $11)
+        $11, $12)
 `
 
 type InsertParams struct {
@@ -94,6 +116,7 @@ type InsertParams struct {
 	AllWaiters bool
 	Guests     []uuid.UUID
 	AllGuests  bool
+	WaiterKind string
 }
 
 func (q *Queries) Insert(ctx context.Context, arg InsertParams) error {
@@ -109,6 +132,7 @@ func (q *Queries) Insert(ctx context.Context, arg InsertParams) error {
 		arg.AllWaiters,
 		arg.Guests,
 		arg.AllGuests,
+		arg.WaiterKind,
 	)
 	return err
 }

@@ -67,8 +67,14 @@ func (v Viewer) sees(e sent) bool {
 	return false
 }
 
-// sent is an event as the database holds it.
-type sent = eventsdb.Event
+// mine reports whether a waiter's event is about one of their tables: one
+// they serve or help at, or one with no waiter, which is everyone's.
+func (v Viewer) mine(e sent) bool {
+	return slices.Contains(e.Waiters, v.StaffID) || (e.AllWaiters && len(e.Waiters) == 0 && e.TableID != nil)
+}
+
+// sent is an event as the database holds it, with its table's name.
+type sent = eventsdb.BetweenRow
 
 // Hub sends the new events to the open lines. One Hub serves the server.
 type Hub struct {
@@ -95,7 +101,8 @@ type Hub struct {
 type Options struct {
 	// Clock tells the time, for deleting old events. Nil: the real clock.
 	Clock clock.Clock
-	// Beat is how often a quiet line gets a comment. Zero: 20 seconds.
+	// Beat is how often a line gets a comment. Zero: 15 seconds, as the
+	// waiter app's contract asks.
 	Beat time.Duration
 }
 
@@ -105,7 +112,7 @@ func NewHub(database *db.DB, log *slog.Logger, opts Options) *Hub {
 		opts.Clock = clock.System()
 	}
 	if opts.Beat <= 0 {
-		opts.Beat = 20 * time.Second
+		opts.Beat = 15 * time.Second
 	}
 	return &Hub{
 		db:    database,

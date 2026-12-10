@@ -320,6 +320,8 @@ type event struct {
 	AllWaiters bool
 	Guests     []uuid.UUID
 	AllGuests  bool
+	// Told is what the waiter app is told.
+	Told string
 }
 
 func (c *cafe) lastEvent() int64 {
@@ -335,7 +337,7 @@ func (c *cafe) lastEvent() int64 {
 func (c *cafe) eventsAfter(after int64) []event {
 	c.t.Helper()
 	rows, err := c.db.Query(context.Background(),
-		`SELECT kind, order_id, request_id, waiters, all_waiters, guests, all_guests FROM events WHERE id > $1 ORDER BY id`, after)
+		`SELECT kind, order_id, request_id, waiters, all_waiters, guests, all_guests, waiter_kind FROM events WHERE id > $1 ORDER BY id`, after)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -343,7 +345,7 @@ func (c *cafe) eventsAfter(after int64) []event {
 	var out []event
 	for rows.Next() {
 		var e event
-		if err := rows.Scan(&e.Kind, &e.Order, &e.Request, &e.Waiters, &e.AllWaiters, &e.Guests, &e.AllGuests); err != nil {
+		if err := rows.Scan(&e.Kind, &e.Order, &e.Request, &e.Waiters, &e.AllWaiters, &e.Guests, &e.AllGuests, &e.Told); err != nil {
 			c.t.Fatal(err)
 		}
 		out = append(out, e)
@@ -355,6 +357,15 @@ func kinds(list []event) []string {
 	out := make([]string, len(list))
 	for i, e := range list {
 		out[i] = e.Kind
+	}
+	return out
+}
+
+// told is what the waiter app is told of each event.
+func told(list []event) []string {
+	out := make([]string, len(list))
+	for i, e := range list {
+		out[i] = e.Told
 	}
 	return out
 }
@@ -443,6 +454,9 @@ func TestAGuestOrdersAndTheWaiterConfirms(t *testing.T) {
 		!reflect.DeepEqual(got[0].Waiters, ids(c.dawit.StaffID)) || got[0].AllWaiters || !reflect.DeepEqual(got[0].Guests, ids(phoneID)) {
 		t.Errorf("events of sending: %+v", got)
 	}
+	if !reflect.DeepEqual(told(got), []string{"new_order", "changed"}) {
+		t.Errorf("the waiter app is told %v", told(got))
+	}
 
 	// Dawit confirms it.
 	c.clock.Advance(time.Minute)
@@ -462,6 +476,9 @@ func TestAGuestOrdersAndTheWaiterConfirms(t *testing.T) {
 	if !reflect.DeepEqual(kinds(got), []string{"visit.opened", "order.confirmed", "request.ended"}) ||
 		!reflect.DeepEqual(got[1].Guests, ids(phoneID)) || *got[2].Request != req.ID {
 		t.Errorf("events of confirming: %+v", got)
+	}
+	if !reflect.DeepEqual(told(got), []string{"changed", "changed", "changed"}) {
+		t.Errorf("the waiter app is told %v", told(got))
 	}
 	// The phone is attached to the visit, and sees it.
 	view := c.visitOf(p)

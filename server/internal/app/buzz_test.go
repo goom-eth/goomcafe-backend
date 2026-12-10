@@ -55,7 +55,7 @@ func TestABuzzThroughTheServer(t *testing.T) {
 	}
 	branch, area, table, dawit, shift, menu, food, tibs := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	exec(`INSERT INTO branches (id, name) VALUES ($1, 'Bole')`, branch)
-	exec(`INSERT INTO staff (id, branch_id, role, name, login, secret_hash) VALUES ($1, $2, 'waiter', 'Dawit Bekele', '1042', 'x')`, dawit, branch)
+	exec(`INSERT INTO staff (id, branch_id, role, name, login, secret_hash, on_shift) VALUES ($1, $2, 'waiter', 'Dawit Bekele', '1042', 'x', true)`, dawit, branch)
 	exec(`INSERT INTO staff_devices (staff_id, phone_id, push_token, last_seen_at) VALUES ($1, 'dawits-phone', 'tok-dawit', now())`, dawit)
 	exec(`INSERT INTO areas (id, branch_id, name) VALUES ($1, $2, 'Hall')`, area, branch)
 	exec(`INSERT INTO tables (id, branch_id, area_id, number, sticker_code) VALUES ($1, $2, $3, 7, 'seven-sticker-code')`, table, branch, area)

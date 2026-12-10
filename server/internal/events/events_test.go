@@ -385,8 +385,9 @@ func TestEachScreenGetsItsPart(t *testing.T) {
 		back.ready()
 	}
 
-	// A person's screen gets the IDs; a guest's, no branch, table or visit.
-	staff := c.open("dawit", "0").next()
+	// A manager's screen gets the IDs; a guest's, no branch, table or visit.
+	// (A waiter's: TestAWaitersLineIsTheApps.)
+	staff := c.open("sara", "0").next()
 	var data map[string]any
 	if err := json.Unmarshal([]byte(staff.data), &data); err != nil {
 		t.Fatal(err)
@@ -419,6 +420,10 @@ func TestAScreenAwayTooLongReloads(t *testing.T) {
 	}
 	if m := c.open("sara", strconv.FormatInt(newest+100, 10)).next(); m.event != "reload" {
 		t.Errorf("a number never given: %+v", m)
+	}
+	// The waiter app is refused instead, before the line opens.
+	if status, code := c.refused("dawit", strconv.FormatInt(old, 10)); status != http.StatusConflict || code != "too_old" {
+		t.Errorf("a waiter after the events were deleted: %d %s", status, code)
 	}
 	// Up to date: nothing to catch up. A number that is not one: from now.
 	for _, last := range []string{strconv.FormatInt(newest, 10), "yesterday"} {
@@ -458,7 +463,7 @@ func TestAQuietLineStaysOpenWhileItsLoginHolds(t *testing.T) {
 	for comments := 0; comments < 2; {
 		select {
 		case m := <-dawit.in:
-			if m.comment == "still here" {
+			if m.comment == "ping" {
 				comments++
 			}
 		case <-timeout:
@@ -467,6 +472,69 @@ func TestAQuietLineStaysOpenWhileItsLoginHolds(t *testing.T) {
 	}
 	c.loggedOut.Store(true)
 	dawit.ended()
+}
+
+// A waiter's line is in the waiter app's words (its contract, WaiterEvent):
+// the kind the feature chose, the table and its name, and whether the
+// table is the waiter's.
+func TestAWaitersLineIsTheApps(t *testing.T) {
+	c := newCafe(t)
+	var table uuid.UUID
+	if err := c.db.QueryRow(context.Background(), `
+		WITH a AS (INSERT INTO areas (branch_id, name) VALUES ($1, 'Inside') RETURNING id)
+		INSERT INTO tables (branch_id, area_id, number, sticker_code) SELECT $1, id, 4, 'sticker-code-4' FROM a RETURNING id`,
+		c.bole).Scan(&table); err != nil {
+		t.Fatal(err)
+	}
+	dawit, abel := c.open("dawit", ""), c.open("abel", "")
+	dawit.ready()
+	abel.ready()
+	his := []uuid.UUID{c.who["dawit"].StaffID}
+	c.record(events.Event{Kind: "order.sent", BranchID: c.bole, TableID: table, To: events.Audience{Waiters: his}, WaiterKind: events.NewOrder})
+	c.record(events.Event{Kind: "request.alert", BranchID: c.bole, TableID: table, To: events.Audience{Waiters: his, AllWaiters: true}, WaiterKind: events.ThirdCall})
+	c.record(events.Event{Kind: "request.opened", BranchID: c.bole, TableID: table, To: events.Audience{AllWaiters: true}, WaiterKind: events.Called})
+	c.record(events.Event{Kind: "menu.changed", BranchID: c.bole, To: events.Audience{AllWaiters: true}})
+
+	t4 := fmt.Sprintf(`"table_id":"%s","table_name":"T4","at":"2026-12-10T17:00:00Z"`, table)
+	whole := `"table_id":"","table_name":"","at":"2026-12-10T17:00:00Z"`
+	want := map[*line][]string{
+		dawit: {
+			`new_order {"kind":"new_order",` + t4 + `,"mine":true}`,
+			`all_waiters {"kind":"all_waiters",` + t4 + `,"mine":true}`,
+			// A table with no waiter is everyone's.
+			`called {"kind":"called",` + t4 + `,"mine":true}`,
+			`changed {"kind":"changed",` + whole + `,"mine":false}`,
+		},
+		abel: {
+			`all_waiters {"kind":"all_waiters",` + t4 + `,"mine":false}`,
+			`called {"kind":"called",` + t4 + `,"mine":true}`,
+			`changed {"kind":"changed",` + whole + `,"mine":false}`,
+		},
+	}
+	for l, msgs := range want {
+		for _, w := range msgs {
+			if m := l.next(); m.event+" "+m.data != w {
+				t.Errorf("got  %s %s\nwant %s", m.event, m.data, w)
+			}
+		}
+		l.quiet()
+	}
+}
+
+// refused opens a line that the server refuses, and returns its status and
+// code.
+func (c *cafe) refused(who, lastID string) (int, string) {
+	c.t.Helper()
+	req, _ := http.NewRequest("GET", c.url+"/?as="+who, nil)
+	req.Header.Set("Last-Event-ID", lastID)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var body struct{ Code string }
+	_ = json.NewDecoder(res.Body).Decode(&body)
+	return res.StatusCode, body.Code
 }
 
 // When the server stops, every line closes at once, and no new one opens.

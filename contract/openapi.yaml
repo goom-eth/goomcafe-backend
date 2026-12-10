@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.8.0
+  version: 0.9.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -254,6 +254,8 @@ info:
     - At most one buzz a minute per waiter: the first at once, the later ones together at
       the end of the minute ("3 new things"). The text is short, with no names and no
       amounts: "Table 7: new order".
+    - **Off shift, nothing buzzes.** A waiter who is not ready for their shift
+      (`PUT /me/shift`) gets no buzz, not even for a third tap. Their screens still change.
     - The app gives its phone's notification token with `PUT /me/push-token`.
     - **Open (point 16):** whether a waiter with the app open is buzzed. This contract
       follows the suggestion: the buzz is always sent, and the app hides it when it is on
@@ -265,16 +267,21 @@ info:
       pages, `GET /guest/events` for a guest's phone. It is Server-Sent Events, which a
       browser opens with `EventSource`.
     - Every change of service writes a numbered event. Its data names what changed, by ID,
-      never with a name or an amount: the screen reads again what it shows.
+      never with a person's name or an amount: the screen reads again what it shows.
+    - **A waiter's line is in the waiter app's words** (0.9.0, GOO-164; `WaiterEvent`): `new_order`,
+      `extra_order`, `called`, `bill_please` and `all_waiters` for what may buzz, and
+      `changed` for everything else. It carries the table's name as the app shows it: `T`
+      and its number, `T7`.
     - Each screen gets its own part: a waiter, their tables, the ones they help at and
       those with no waiter; a manager, everything in their branch; the owner, every branch;
       a guest's phone, its own visit.
     - **Events arrive in the order of their numbers.** After a drop, the screen opens the
       line again with the number of the last event it saw (`Last-Event-ID`; `EventSource`
       sends it by itself) and gets every event it missed. Events are kept 24 hours. A
-      screen away longer gets the event `reload`: it reads everything again and opens a new
-      line.
-    - A comment line is sent every 20 seconds, so that networks keep the line open.
+      screen away longer gets the event `reload` (the waiter app: 409 `too_old`, before the
+      line opens): it reads everything again and opens a new line.
+    - A comment line (`: ping`) is sent every 15 seconds, so that networks keep the line
+      open. The waiter app counts a line silent for 45 seconds as dropped.
     - A screen that cannot keep up is disconnected. It opens the line again and catches up.
 
     ## Paying (phase 3)
@@ -3973,13 +3980,27 @@ paths:
           branch; the owner, every branch.
         - Each event is three lines: `id:` its number, `event:` its kind, `data:` an
           `Event` as JSON. A blank line ends it.
+        - **A waiter's line is the waiter app's:** `event:` is a `WaiterEventKind`, and
+          `data:` a `WaiterEvent`. An event that only repeats another is `changed`: an
+          order's request, which opens with its `new_order`. An event of the whole branch, such as an item
+          sold out, has no table: `table_id` and `table_name` are `""`, and the app reads
+          everything again. `mine` is true for the waiter's tables, those they help at,
+          and a table with no waiter, which is everyone's.
+
+          ```
+          id: 1042
+          event: new_order
+          data: {"kind":"new_order","table_id":"3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7","table_name":"T7","at":"2026-12-08T15:02:11Z","mine":true}
+          ```
         - With `Last-Event-ID`, the line starts with every event the screen missed.
         - Then comes `ready`. Its `id` is the last number the server holds, and its data is
           `{"last_event_id": 1041}`. A screen that opened the line with no `Last-Event-ID`
           reads what it shows after `ready`, so that it misses nothing.
         - `reload` means the events since `Last-Event-ID` are no longer kept: read
-          everything again and open a new line with no `Last-Event-ID`.
-        - A line that starts with `:` is a comment that keeps the line alive. Skip it.
+          everything again and open a new line with no `Last-Event-ID`. The waiter app gets
+          409 `too_old` instead, before the line opens.
+        - A line that starts with `:` is a comment that keeps the line alive, every 15
+          seconds. Skip it.
 
         The staff pages open it with `EventSource`, which sends the login cookie. The app
         sends its token in the `Authorization` header.
@@ -4001,8 +4022,16 @@ paths:
                 event: order.sent
                 data: {"id":1042,"kind":"order.sent","at":"2026-12-08T15:02:11Z","branch_id":"2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e","table_id":"3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7","visit_id":null,"order_id":"8b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e","request_id":null}
 
-                : still here
+                : ping
 
+        "409":
+          description: |
+            `too_old`: the waiter app's `Last-Event-ID` is older than the events kept. Read
+            everything again, and open the line with no `Last-Event-ID`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         default:
           $ref: "#/components/responses/Error"
 
@@ -6709,6 +6738,47 @@ components:
           type: string
           format: uuid
           nullable: true
+
+    WaiterEventKind:
+      type: string
+      enum: [new_order, extra_order, called, bill_please, all_waiters, changed]
+      description: |
+        What the waiter app is told of an event: whether the phone buzzes, by the waiter's
+        setting. The waiter app's own contract names it `EventKind`.
+
+        | Kind | When |
+        |---|---|
+        | `new_order` | A guest ordered at a table with no open visit: confirm it at the table |
+        | `extra_order` | A guest ordered at a table whose visit is open: confirm it from the phone |
+        | `called` | A guest called the waiter, or tapped again (a call, a "bill please" or a waiting order) |
+        | `bill_please` | A guest asked for the bill |
+        | `all_waiters` | The third tap, to every waiter of the branch |
+        | `changed` | Anything else that changes what a screen shows. Nothing buzzes |
+
+    WaiterEvent:
+      type: object
+      additionalProperties: false
+      required: [kind, table_id, table_name, at, mine]
+      description: |
+        The `data` of an event on a waiter's line (`GET /events`), as the waiter app's
+        contract has it. The line's `id:` is its number.
+      properties:
+        kind:
+          $ref: "#/components/schemas/WaiterEventKind"
+        table_id:
+          type: string
+          description: The table's ID, or `""` for an event of the whole branch
+        table_name:
+          type: string
+          description: "`T` and the table's number: `T7`. `\"\"` when `table_id` is"
+        at:
+          type: string
+          format: date-time
+        mine:
+          type: boolean
+          description: |
+            One of the waiter's tables: theirs in the shift, one they help at, or one with
+            no waiter. An `all_waiters` event buzzes every waiter, whatever it says.
 
     GuestEvent:
       type: object
