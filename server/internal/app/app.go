@@ -15,15 +15,18 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/auth"
 	"goomcafe.et/server/internal/config"
+	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/buildinfo"
 	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/platform/jobs"
 	"goomcafe.et/server/internal/platform/photos"
 	"goomcafe.et/server/internal/system"
 )
@@ -55,6 +58,8 @@ type App struct {
 	clock   clock.Clock
 	audit   *audit.Log
 	auth    *auth.Service
+	hub     *events.Hub
+	jobs    *jobs.Runner
 	health  *system.Health
 	api     *access.Router
 	handler http.Handler
@@ -89,6 +94,9 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		Audit:    a.audit,
 		Proxies:  cfg.TrustedProxies,
 	})
+	a.hub = events.NewHub(a.db, a.log, events.Options{Clock: a.clock})
+	a.jobs = jobs.New(a.log)
+	a.jobs.Add(jobs.Job{Name: "events.delete_old", Every: 10 * time.Minute, Run: a.hub.DeleteOld})
 	a.health.Add("db", a.db.Check)
 	a.handler = a.routes()
 	return a
@@ -124,6 +132,19 @@ func (a *App) Serve(ctx context.Context, ln net.Listener) error {
 		ErrorLog: slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),
 	}
 
+	// The open lines and the jobs run beside the server, until it stops.
+	// When it stops, the hub closes every open line first: otherwise
+	// Shutdown would wait for them until its time is up.
+	background, stopBackground := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	running.Go(func() { _ = a.hub.Run(background) })
+	running.Go(func() { a.jobs.Run(background) })
+	srv.RegisterOnShutdown(a.hub.Stop)
+	defer func() {
+		stopBackground()
+		running.Wait()
+	}()
+
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
@@ -144,8 +165,6 @@ func (a *App) Serve(ctx context.Context, ln net.Listener) error {
 	sctx, cancel := context.WithTimeout(context.Background(), a.cfg.ShutdownTimeout)
 	defer cancel()
 
-	// When /events exists, its hub must close its open lines here
-	// (srv.RegisterOnShutdown), or Shutdown waits for them until the timeout.
 	err := srv.Shutdown(sctx)
 	if err != nil {
 		_ = srv.Close()

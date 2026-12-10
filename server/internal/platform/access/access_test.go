@@ -112,6 +112,44 @@ func TestRouterGuardsEveryRouteAndListsIt(t *testing.T) {
 	}
 }
 
+// A Router made with On registers on another group, with that group's
+// middleware, and its routes are listed with the first Router's.
+func TestOnAnotherGroup(t *testing.T) {
+	manager := actor.Actor{StaffID: uuid.New(), Role: actor.RoleManager, BranchID: uuid.New()}
+	root := httpx.NewRouter()
+	api := access.NewRouter(root.Group("/api/v1"), accesstest.As(&manager))
+	api.Get(access.Staff, "/me", ok)
+	marked := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Stream", "yes")
+			next.ServeHTTP(w, r)
+		})
+	}
+	stream := api.On(root.Group("/api/v1", marked))
+	stream.Get(access.Staff, "/events", ok)
+	stream.Get(access.Owner, "/owner-events", ok)
+
+	rr := httptest.NewRecorder()
+	root.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/events", nil))
+	if rr.Code != http.StatusNoContent || rr.Header().Get("X-Stream") != "yes" {
+		t.Errorf("GET /api/v1/events = %d, X-Stream %q", rr.Code, rr.Header().Get("X-Stream"))
+	}
+	if got := call(root, "GET", "/api/v1/owner-events"); got != http.StatusForbidden {
+		t.Errorf("the guard does not hold on the other group: %d", got)
+	}
+	if got := call(root, "GET", "/api/v1/me"); got != http.StatusNoContent {
+		t.Errorf("GET /api/v1/me = %d", got)
+	}
+	want := []access.Route{
+		{Method: "GET", Path: "/api/v1/events", Level: access.Staff},
+		{Method: "GET", Path: "/api/v1/me", Level: access.Staff},
+		{Method: "GET", Path: "/api/v1/owner-events", Level: access.Owner},
+	}
+	if got := api.Routes(); len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Errorf("Routes = %+v", got)
+	}
+}
+
 func splitTarget(s string) (method, path string, ok bool) {
 	for i := range s {
 		if s[i] == ' ' {

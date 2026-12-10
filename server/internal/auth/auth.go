@@ -128,6 +128,7 @@ func New(database *db.DB, opts Options) *Service {
 func (s *Service) Register(api *access.Router) {
 	api.Post(access.Public, "/auth/login/owner", s.loginOwner)
 	api.Post(access.Public, "/auth/login/staff", s.loginStaff)
+	api.Post(access.Public, "/auth/logout", s.logout)
 	api.Get(access.Staff, "/me", s.me)
 
 	api.Put(access.Owner, "/me/password", s.changePassword)
@@ -146,9 +147,10 @@ type Me struct {
 	BranchID *uuid.UUID `json:"branch_id"`
 }
 
-// LoginResponse matches the LoginResponse schema in the contract.
+// LoginResponse matches the LoginResponse schema in the contract. Token is
+// nil when the login is kept in a cookie.
 type LoginResponse struct {
-	Token     string    `json:"token"`
+	Token     *string   `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Me        Me        `json:"me"`
 }
@@ -156,12 +158,14 @@ type LoginResponse struct {
 type ownerLoginRequest struct {
 	Phone    string `json:"phone"`
 	Password string `json:"password"`
+	Cookie   bool   `json:"cookie"`
 }
 
 type staffLoginRequest struct {
 	Code         string `json:"code"`
 	PIN          string `json:"pin"`
 	DeviceSecret string `json:"device_secret"`
+	Cookie       bool   `json:"cookie"`
 }
 
 // attempt is one try at logging in.
@@ -175,6 +179,8 @@ type attempt struct {
 	secret string
 	// phone is a waiter's phone's secret; "" from the staff pages.
 	phone string
+	// cookie keeps the login in a cookie, for the staff pages.
+	cookie bool
 }
 
 // key is what the wrong tries of a login are counted under. Capital and
@@ -196,7 +202,7 @@ func (s *Service) loginOwner(w http.ResponseWriter, r *http.Request) error {
 	}
 	// A number that cannot be a phone number is simply a wrong login.
 	login, _ := phone.Normalize(req.Phone)
-	return s.login(w, r, attempt{owner: true, login: login, secret: req.Password})
+	return s.login(w, r, attempt{owner: true, login: login, secret: req.Password, cookie: req.Cookie})
 }
 
 func (s *Service) loginStaff(w http.ResponseWriter, r *http.Request) error {
@@ -210,7 +216,7 @@ func (s *Service) loginStaff(w http.ResponseWriter, r *http.Request) error {
 	if len(req.DeviceSecret) > maxPhoneSecret {
 		return apierr.Validation(apierr.Field{Field: "device_secret", Code: "too_long", Message: "This is not a phone's secret."})
 	}
-	return s.login(w, r, attempt{login: strings.TrimSpace(req.Code), secret: req.PIN, phone: req.DeviceSecret})
+	return s.login(w, r, attempt{login: strings.TrimSpace(req.Code), secret: req.PIN, phone: req.DeviceSecret, cookie: req.Cookie})
 }
 
 // login is both logins.
@@ -278,7 +284,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request, a attempt) error
 	}
 	logCaller(ctx, d.actor())
 	return httpx.JSON(w, http.StatusOK, LoginResponse{
-		Token:     token,
+		Token:     s.hand(w, token, expiresAt, a.cookie),
 		ExpiresAt: expiresAt,
 		Me:        Me{ID: row.ID, Name: row.Name, Role: role, BranchID: row.BranchID},
 	})
@@ -354,9 +360,12 @@ func (s *Service) Guard(level access.Level) httpx.Middleware {
 
 // authenticate reads the token and asks the database whether it still holds.
 func (s *Service) authenticate(r *http.Request) (actor.Actor, error) {
-	raw, ok := bearer(r.Header.Get("Authorization"))
+	raw, ok, byCookie := loginToken(r)
 	if !ok {
 		return actor.Actor{}, unauthorized("Log in first.")
+	}
+	if byCookie && crossSite(r) {
+		return actor.Actor{}, apierr.Forbidden("Another site may not use this login.")
 	}
 	d, err := s.tokens.parse(raw)
 	if err != nil {

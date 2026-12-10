@@ -674,7 +674,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 
 | Issue | Task | Class | Sprint | Does | Needs | Done when |
 |---|---|---|---|---|---|---|
-| GOO-6 | **Live updates: events and SSE** | D | 6 | Bethe | GOO-154 | A client that reconnects with its last event id receives everything it missed. |
+| GOO-6 | **Live updates: events and SSE** *(built: `server/internal/events` and `server/internal/platform/jobs`, migration 00009. `GET /api/v1/events` is the staff line; the guest's line comes with its login, in GOO-8. The staff pages may keep their login in a cookie (point 3), and `POST /auth/logout` ends it. A line asks again every 20 seconds whether its login holds)* | D | 6 | Bethe | GOO-154 | A client that reconnects with its last event id receives everything it missed. |
 | GOO-8 | **Orders** | D | 6 | Bethe | — | Tests cover confirm, refuse, by mouth and cancel; prices do not change after confirmation. |
 | GOO-12 | **Buzz relay, part 1** | H | 6 | Abreham | — | The relay accepts a buzz from the test server and refuses an unknown server. |
 | GOO-15 | **Partner API tests in Goom Verify** *(in the Goom Verify repositories)* | H | 6 | Abreham | — | The tests run in Goom Verify’s suite and pass. |

@@ -37,9 +37,9 @@ type passwordChange struct {
 	NewPassword     string `json:"new_password"`
 }
 
-// changePassword sets the owner's password. Every login he holds stops
-// working; the answer is a new one, so the screen that asked stays logged
-// in.
+// changePassword sets the owner's password. Every login the owner holds
+// stops working; the answer is a new one, so the screen that asked stays
+// logged in.
 //
 // A wrong current password answers invalid_credentials. The limit on wrong
 // tries comes with the login limits (GOO-88); until then bcrypt's cost is
@@ -101,8 +101,10 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// A page logged in with a cookie gets its new login as a cookie too.
+	_, _, byCookie := loginToken(r)
 	return httpx.JSON(w, http.StatusOK, LoginResponse{
-		Token:     token,
+		Token:     s.hand(w, token, expiresAt, byCookie),
 		ExpiresAt: expiresAt,
 		Me:        Me{ID: owner.ID, Name: owner.Name, Role: actor.RoleOwner},
 	})

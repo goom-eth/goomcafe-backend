@@ -62,12 +62,21 @@ func emptyPhotos(t *testing.T) *photos.Store {
 
 func startServerWithDB(t *testing.T) (base string, logs *syncBuffer, stop func() error, database *db.DB) {
 	t.Helper()
+	return startServerWith(t, nil)
+}
+
+// startServerWith is startServerWithDB, with settings that change changes.
+func startServerWith(t *testing.T, change func(*config.Config)) (base string, logs *syncBuffer, stop func() error, database *db.DB) {
+	t.Helper()
 	database = dbtest.New(t)
 	cfg, err := config.Load(func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.ShutdownTimeout = 5 * time.Second
+	if change != nil {
+		change(&cfg)
+	}
 
 	logs = &syncBuffer{}
 	log := logx.New(logs, logx.Options{Level: slog.LevelDebug, Format: logx.FormatJSON})

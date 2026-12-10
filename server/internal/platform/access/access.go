@@ -149,6 +149,14 @@ func (r *Router) Group(prefix string, mws ...httpx.Middleware) *Router {
 	return &Router{rt: r.rt.Group(prefix, mws...), guard: r.guard, reg: r.reg}
 }
 
+// On returns a Router that registers on rt instead: at rt's prefix, after
+// rt's middleware, with the same guard. Its routes are listed together with
+// r's. The open lines use it, to live outside the time limit of the API's
+// group while still being checked against the contract.
+func (r *Router) On(rt *httpx.Router) *Router {
+	return &Router{rt: rt, guard: r.guard, reg: r.reg}
+}
+
 // Handle registers h for one method and path, for callers who pass level.
 func (r *Router) Handle(level Level, method, path string, h httpx.HandlerFunc) {
 	if !level.Valid() {
