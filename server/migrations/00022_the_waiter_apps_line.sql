@@ -11,7 +11,7 @@ ALTER TABLE events ADD COLUMN waiter_kind text NOT NULL DEFAULT 'changed'
     CHECK (waiter_kind IN ('new_order', 'extra_order', 'called', 'bill_please', 'all_waiters', 'changed'));
 
 -- A table's name on the waiter app's screens: T7 for table 7.
-ALTER TABLE tables ADD COLUMN name text GENERATED ALWAYS AS ('T' || number::text) STORED;
+ALTER TABLE tables ADD COLUMN name text NOT NULL GENERATED ALWAYS AS ('T' || number::text) STORED;
 
 -- +goose Down
 
