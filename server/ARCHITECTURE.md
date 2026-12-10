@@ -38,6 +38,8 @@ server/
 │   ├── setup/             creates the cafe and the first owner ("goomcafe setup")
 │   ├── audit/             the audit log: one entry per change, in its transaction; reading it in pages
 │   ├── staff/             the managers and waiters of each branch; who may manage whom
+│   ├── tables/            the areas and tables of each branch, and the codes on their stickers
+│   ├── guest/             what a guest's phone reads with no login: the table a sticker opens
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited

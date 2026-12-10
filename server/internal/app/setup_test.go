@@ -68,7 +68,7 @@ func TestSettingUpACafe(t *testing.T) {
 	tigist := api.loginStaff(tigistCode, "3333")
 	api.ok(sara, "PATCH", "/staff/"+dawit, map[string]any{"name": "Dawit B. Bekele"}, 200)
 	api.ok(sara, "PUT", "/staff/"+dawit+"/pin", map[string]any{"pin": "4444"}, 204)
-	api.loginStaff("1042", "4444")
+	dawitIn := api.loginStaff("1042", "4444")
 	api.ok(sara, "GET", "/branches/"+bole+"/staff", nil, 200)
 
 	// A manager may not touch a manager, nor another branch.
@@ -104,6 +104,36 @@ func TestSettingUpACafe(t *testing.T) {
 	api.ok(abel, "GET", "/me", nil, 401)
 	api.fails("1043", "2222")
 
+	// --- Bole's manager: its areas and 12 tables (GOO-123) ------------------
+	hall := api.ok(sara, "POST", "/branches/"+bole+"/areas", map[string]any{"name": "Hall"}, 201).id()
+	terrace := api.ok(sara, "POST", "/branches/"+bole+"/areas", map[string]any{"name": "Terrace", "name_am": "በረንዳ"}, 201).id()
+	api.ok(sara, "PATCH", "/areas/"+hall, map[string]any{"name_am": "አዳራሽ"}, 200)
+	table := map[int]string{}
+	for n := 1; n <= 12; n++ {
+		area := hall
+		if n > 6 {
+			area = terrace
+		}
+		table[n] = api.ok(sara, "POST", "/branches/"+bole+"/tables", map[string]any{"area_id": area, "number": n}, 201).id()
+	}
+	// Table 12 is moved inside.
+	api.ok(sara, "PATCH", "/tables/"+table[12], map[string]any{"area_id": hall}, 200)
+	api.ok(dawitIn, "GET", "/branches/"+bole+"/areas", nil, 200)
+	api.ok(dawitIn, "GET", "/branches/"+bole+"/tables", nil, 200)
+
+	// Table 7's sticker is replaced twice: the code it had in between opens
+	// nothing (GOO-123, "done when"), and the last one opens table 7.
+	before := stickerCode(api.ok(sara, "POST", "/tables/"+table[7]+"/sticker", nil, 200))
+	now := stickerCode(api.ok(sara, "POST", "/tables/"+table[7]+"/sticker", nil, 200))
+	api.ok(person{}, "GET", "/guest/tables/"+before, nil, 404)
+	var opened struct {
+		Table struct{ Number int } `json:"table"`
+	}
+	api.ok(person{}, "GET", "/guest/tables/"+now, nil, 200).decode(&opened)
+	if opened.Table.Number != 7 {
+		t.Errorf("table 7's sticker opens table %d", opened.Table.Number)
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -118,6 +148,11 @@ func TestSettingUpACafe(t *testing.T) {
 		"staff.updated", "staff.pin_reset",
 		"staff.moved",
 		"staff.updated",
+		"area.created", "area.created", "area.updated",
+		"table.created", "table.created", "table.created", "table.created", "table.created", "table.created",
+		"table.created", "table.created", "table.created", "table.created", "table.created", "table.created",
+		"table.updated",
+		"table.sticker_replaced", "table.sticker_replaced",
 	}
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -141,13 +176,14 @@ func TestSettingUpACafe(t *testing.T) {
 	if !reflect.DeepEqual(read, newestFirst) || whole.Next != nil {
 		t.Errorf("GET /audit-log says %v (next %v)", read, whole.Next)
 	}
-	// Sara reads Bole's part: the people she and the owner changed there.
+	// Sara reads Bole's part: the people she and the owner changed there
+	// (8), and its areas and tables (18).
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
-	api.ok(sara, "GET", "/branches/"+bole+"/audit-log", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 8 {
-		t.Errorf("Bole's log has %d entries, want 8: %+v", len(boleLog.Entries), boleLog.Entries)
+	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
+	if len(boleLog.Entries) != 26 {
+		t.Errorf("Bole's log has %d entries, want 26: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 
@@ -202,6 +238,16 @@ func (a answer) field(name string) string {
 }
 
 func (a answer) id() string { return a.field("id") }
+
+// stickerCode is the code at the end of a sticker's address.
+func stickerCode(a answer) string {
+	a.t.Helper()
+	_, code, found := strings.Cut(a.field("url"), "/t/")
+	if !found || code == "" {
+		a.t.Fatalf("no sticker code in %s", a.body)
+	}
+	return code
+}
 
 func newClient(t *testing.T, base string, database *db.DB) *client {
 	t.Helper()
