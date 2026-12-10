@@ -9,6 +9,7 @@ guest pages talk to, and the API contract they share.
 |---|---|---|
 | [`server/`](server) | The Go core | [`server/README.md`](server/README.md) to run it, [`server/ARCHITECTURE.md`](server/ARCHITECTURE.md) before adding to it |
 | [`contract/`](contract) | The API contract (OpenAPI 3.0), the clients generated from it, and a mock of it. Every endpoint is written here before it is built | [`contract/README.md`](contract/README.md) |
+| [`fake-goomverify/`](fake-goomverify) | A fake of Goom Verify's partner API, so nobody needs real bank receipts to build or test | [`fake-goomverify/README.md`](fake-goomverify/README.md) |
 | [`docs/`](docs) | The backend plan: six phases, B1 to B6, with each task's "done when" | [`docs/BACKEND-PLAN.md`](docs/BACKEND-PLAN.md) |
 | [`.github/`](.github) | CI, the pull request template, and the rules for `main` | Below |
 
@@ -41,7 +42,8 @@ request and every push to `main` it:
 | Part | Runs when these change | Its checks |
 |---|---|---|
 | server | `server/`, `contract/` | [`server.yml`](.github/workflows/server.yml): format, tidy modules, vet, generated queries, tests against PostgreSQL 16 with the race detector, build, a smoke test of the program, the Docker image |
-| contract | `contract/` | [`contract.yml`](.github/workflows/contract.yml): the contract is valid (Redocly), the Dart client and the TypeScript types generate and compile, the mock answers |
+| contract | `contract/` | [`contract.yml`](.github/workflows/contract.yml): both contracts are valid (Redocly), the Dart client and the TypeScript types generate and compile, the mock answers |
+| fake-goomverify | `fake-goomverify/`, `contract/` | [`fake-goomverify.yml`](.github/workflows/fake-goomverify.yml): format, tidy, vet, tests with the race detector (every answer, and the partner contract), the image builds and answers |
 
 ## Protecting `main`
 

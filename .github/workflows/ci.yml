@@ -34,6 +34,7 @@ jobs:
     outputs:
       server: ${{ steps.parts.outputs.server }}
       contract: ${{ steps.parts.outputs.contract }}
+      fake: ${{ steps.parts.outputs.fake }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -80,6 +81,8 @@ jobs:
           # The server's tests compare its routes with the contract.
           part server server contract
           part contract contract
+          # The fake is tested against contract/partner-v1.yaml.
+          part fake fake-goomverify contract
 
   server:
     name: server
@@ -93,9 +96,15 @@ jobs:
     if: needs.changes.outputs.contract == 'true'
     uses: ./.github/workflows/contract.yml
 
+  fake:
+    name: fake-goomverify
+    needs: changes
+    if: needs.changes.outputs.fake == 'true'
+    uses: ./.github/workflows/fake-goomverify.yml
+
   done:
     name: All checks pass
-    needs: [changes, server, contract]
+    needs: [changes, server, contract, fake]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2

@@ -1,8 +1,8 @@
 # The contract's checks. ci.yml runs this file when a pull request touches
 # contract/, and on every push to main.
 #
-# 1. The contract is valid: Redocly CLI's rules (contract/redocly.yaml). Any
-#    error fails.
+# 1. The contracts are valid, the cafe's API and the Goom Verify partner
+#    API: Redocly CLI's rules (contract/redocly.yaml). Any error fails.
 # 2. The clients generate and compile: the waiter app's Dart package and the
 #    web pages' TypeScript types, both from contract/tools/generate.sh. They
 #    are kept as this run's artifact "goomcafe-api-clients".
@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: 22
       - name: Lint
-        run: npx --yes "$REDOCLY" lint --config contract/redocly.yaml --format github-actions contract/openapi.yaml
+        run: npx --yes "$REDOCLY" lint --config contract/redocly.yaml --format github-actions contract/openapi.yaml contract/partner-v1.yaml
 
   clients:
     name: The clients generate and compile
