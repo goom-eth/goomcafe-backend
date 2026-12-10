@@ -88,17 +88,17 @@ type answer struct {
 func (a answer) code() apierr.Code {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	return e.Error.Code
+	return e.Code
 }
 
 // field is the first field error's field and code.
 func (a answer) field() (string, string) {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	if len(e.Error.Fields) == 0 {
+	if len(e.Fields) == 0 {
 		return "", ""
 	}
-	return e.Error.Fields[0].Field, e.Error.Fields[0].Code
+	return e.Fields[0].Field, e.Fields[0].Code
 }
 
 // decode reads the body into v, which must take exactly its fields.

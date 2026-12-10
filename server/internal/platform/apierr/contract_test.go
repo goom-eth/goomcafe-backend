@@ -23,9 +23,9 @@ func TestGeneralCodesAreInTheContract(t *testing.T) {
 	contract := string(raw)
 
 	codes := []Code{
-		CodeBadRequest, CodeInvalidJSON, CodeValidationFailed, CodeUnauthorized, CodeForbidden,
+		CodeBadRequest, CodeInvalidJSON, CodeValidationFailed, CodeSignedOut, CodeForbidden,
 		CodeNotFound, CodeMethodNotAllowed, CodeConflict, CodeBodyTooLarge, CodeUnsupportedMediaType,
-		CodeRateLimited, CodeInternal, CodeUnavailable, CodeTimeout,
+		CodeTooMany, CodeInternal, CodeUnavailable, CodeTimeout,
 	}
 	for _, code := range codes {
 		if !strings.Contains(contract, "`"+string(code)+"`") {
@@ -33,7 +33,7 @@ func TestGeneralCodesAreInTheContract(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"ErrorResponse:", "ApiError:", "FieldError:", "request_id:", "fields:", "details:"} {
+	for _, name := range []string{"ErrorResponse:", "FieldError:", "request_id:", "fields:", "details:"} {
 		if !strings.Contains(contract, name) {
 			t.Errorf("contract/openapi.yaml does not describe %s", strings.TrimSuffix(name, ":"))
 		}

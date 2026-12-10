@@ -15,10 +15,10 @@ import (
 // testProxies is where the tests' Caddy is.
 var testProxies = ratelimit.Proxies{netip.MustParsePrefix("192.0.2.200/32")}
 
-// refused checks that a is 429 rate_limited, asking to wait wait.
+// refused checks that a is 429 too_many, asking to wait wait.
 func refused(t *testing.T, name string, a answer, wait time.Duration) {
 	t.Helper()
-	if a.status != http.StatusTooManyRequests || a.errorCode() != apierr.CodeRateLimited ||
+	if a.status != http.StatusTooManyRequests || a.errorCode() != apierr.CodeTooMany ||
 		a.header.Get("Retry-After") != strconv.Itoa(int(wait/time.Second)) {
 		t.Errorf("%s: status %d, Retry-After %q, body %s; want 429 and %v", name, a.status, a.header.Get("Retry-After"), a.body, wait)
 	}

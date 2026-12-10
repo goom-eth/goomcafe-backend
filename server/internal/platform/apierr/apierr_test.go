@@ -17,8 +17,8 @@ func TestBodyShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"error":{"code":"validation_failed","message":"Some fields are not valid.","request_id":"req123",` +
-		`"fields":[{"field":"pin","code":"too_short","message":"PIN must be 4 digits."}]}}`
+	want := `{"code":"validation_failed","message":"Some fields are not valid.","request_id":"req123",` +
+		`"fields":[{"field":"pin","code":"too_short","message":"PIN must be 4 digits."}]}`
 	if string(got) != want {
 		t.Errorf("body =\n%s\nwant\n%s", got, want)
 	}
@@ -26,7 +26,7 @@ func TestBodyShape(t *testing.T) {
 
 func TestBodyOmitsWhatIsEmpty(t *testing.T) {
 	got, _ := json.Marshal(NotFound("No such table.").Body(""))
-	want := `{"error":{"code":"not_found","message":"No such table."}}`
+	want := `{"code":"not_found","message":"No such table."}`
 	if string(got) != want {
 		t.Errorf("body = %s, want %s", got, want)
 	}
@@ -55,7 +55,7 @@ func TestStatuses(t *testing.T) {
 	}{
 		{BadRequest("x"), 400, CodeBadRequest},
 		{InvalidJSON("x"), 400, CodeInvalidJSON},
-		{Unauthorized("x"), 401, CodeUnauthorized},
+		{SignedOut("x"), 401, CodeSignedOut},
 		{Forbidden("x"), 403, CodeForbidden},
 		{NotFound("x"), 404, CodeNotFound},
 		{MethodNotAllowed("GET"), 405, CodeMethodNotAllowed},
@@ -63,7 +63,7 @@ func TestStatuses(t *testing.T) {
 		{BodyTooLarge(10), 413, CodeBodyTooLarge},
 		{UnsupportedMediaType(), 415, CodeUnsupportedMediaType},
 		{Validation(), 422, CodeValidationFailed},
-		{RateLimited(0), 429, CodeRateLimited},
+		{RateLimited(0), 429, CodeTooMany},
 		{Internal(nil), 500, CodeInternal},
 		{Unavailable("x"), 503, CodeUnavailable},
 		{Timeout(), 503, CodeTimeout},

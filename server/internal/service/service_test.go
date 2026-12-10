@@ -168,14 +168,14 @@ type answer struct {
 func (a answer) code() apierr.Code {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	return e.Error.Code
+	return e.Code
 }
 
 func (a answer) fields() map[string]string {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
 	out := map[string]string{}
-	for _, f := range e.Error.Fields {
+	for _, f := range e.Fields {
 		out[f.Field] = f.Code
 	}
 	return out
@@ -539,7 +539,7 @@ func TestRefusingItems(t *testing.T) {
 	a := c.send(nil, p, "POST", "/guest/orders", order(line(c.tibs, 1, nil), line(c.shiro, 1, nil)))
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	if a.status != 409 || e.Error.Code != "item_sold_out" || fmt.Sprint(e.Error.Details["item_ids"]) != fmt.Sprint([]string{c.tibs.String(), c.shiro.String()}) {
+	if a.status != 409 || e.Code != "item_sold_out" || fmt.Sprint(e.Details["item_ids"]) != fmt.Sprint([]string{c.tibs.String(), c.shiro.String()}) {
 		t.Errorf("ordering what is sold out: %d %s", a.status, a.body)
 	}
 
@@ -829,7 +829,7 @@ func TestOrdersAreLimited(t *testing.T) {
 		c.sendOrder(p, order(line(c.tibs, 1, nil)))
 	}
 	a := c.send(nil, p, "POST", "/guest/orders", order(line(c.tibs, 1, nil)))
-	if a.status != 429 || a.code() != "rate_limited" || a.header.Get("Retry-After") == "" {
+	if a.status != 429 || a.code() != "too_many" || a.header.Get("Retry-After") == "" {
 		t.Errorf("the seventh order in a minute: %d %s", a.status, a.body)
 	}
 	// Sending the same order again is not a new one, and is not limited.

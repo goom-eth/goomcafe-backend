@@ -33,16 +33,14 @@ func (c *cafe) tap(p *phone, kind string) service.GuestRequest {
 // secondsLeft is the rest a refused tap reports, in its body and its header.
 func secondsLeft(a answer) (int, string) {
 	var body struct {
-		Error struct {
-			Details struct {
-				SecondsLeft int `json:"seconds_left"`
-			} `json:"details"`
-		} `json:"error"`
+		Details struct {
+			SecondsLeft int `json:"seconds_left"`
+		} `json:"details"`
 	}
 	if err := json.Unmarshal(a.body, &body); err != nil {
 		a.t.Fatal(err)
 	}
-	return body.Error.Details.SecondsLeft, a.header.Get("Retry-After")
+	return body.Details.SecondsLeft, a.header.Get("Retry-After")
 }
 
 // phoneID is the row of a phone, by its code.

@@ -75,7 +75,7 @@ func do(h http.Handler, method, target string, body io.Reader, header ...string)
 	return rr
 }
 
-func errorOf(t *testing.T, rr *httptest.ResponseRecorder) apierr.Payload {
+func errorOf(t *testing.T, rr *httptest.ResponseRecorder) apierr.Body {
 	t.Helper()
 	if ct := rr.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
 		t.Errorf("Content-Type = %q", ct)
@@ -86,10 +86,10 @@ func errorOf(t *testing.T, rr *httptest.ResponseRecorder) apierr.Payload {
 	if err := dec.Decode(&body); err != nil {
 		t.Fatalf("the response is not in the error format: %v", err)
 	}
-	if body.Error.RequestID == "" || body.Error.RequestID != rr.Header().Get("X-Request-ID") {
-		t.Errorf("request_id %q does not match X-Request-ID %q", body.Error.RequestID, rr.Header().Get("X-Request-ID"))
+	if body.RequestID == "" || body.RequestID != rr.Header().Get("X-Request-ID") {
+		t.Errorf("request_id %q does not match X-Request-ID %q", body.RequestID, rr.Header().Get("X-Request-ID"))
 	}
-	return body.Error
+	return body
 }
 
 func TestUnknownAddressIs404InTheErrorFormat(t *testing.T) {

@@ -63,7 +63,7 @@ func TestWrongApprovalsCountWithTheLogins(t *testing.T) {
 		w.loginStaff("M01", "0000")
 	}
 	refused(t, "a login after five wrong tries", w.loginStaff("M01", pin), time.Second)
-	if _, err := w.approve(w.bole, "M01", pin); codeOf(err) != apierr.CodeRateLimited {
+	if _, err := w.approve(w.bole, "M01", pin); codeOf(err) != apierr.CodeTooMany {
 		t.Errorf("an approval after five wrong tries: %v", err)
 	}
 }

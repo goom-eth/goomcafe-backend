@@ -253,7 +253,7 @@ func TestAWaitersChecksAreLimited(t *testing.T) {
 			t.Fatalf("check %d: %d %s", i+1, a.status, a.body)
 		}
 	}
-	if a := c.do(c.dawit, "POST", path, receipt("CK11LIMIT1")); a.status != 429 || a.code() != apierr.CodeRateLimited {
+	if a := c.do(c.dawit, "POST", path, receipt("CK11LIMIT1")); a.status != 429 || a.code() != apierr.CodeTooMany {
 		t.Errorf("the seventh: %d %s", a.status, a.body)
 	}
 	// Another waiter has their own.

@@ -240,7 +240,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request, a attempt) error
 	}
 	role := actor.Role(row.Role)
 	if !ok {
-		return apierr.New(http.StatusUnauthorized, CodeInvalidCredentials, "The login or the password is wrong.")
+		return apierr.New(http.StatusBadRequest, CodeInvalidCredentials, "The login or the password is wrong.")
 	}
 
 	d := tokenData{StaffID: row.ID, Role: role, Version: row.TokenVersion}
@@ -362,7 +362,7 @@ func required(fields ...field) error {
 //
 //   - public: everyone passes, and no token is read.
 //   - staff, manager, owner: the request needs a token that still holds.
-//     Without one the answer is 401 unauthorized; with one of too low a role
+//     Without one the answer is 401 signed_out; with one of too low a role
 //     it is 403 forbidden.
 //
 // The guest level is a guest's phone, not a person: package service guards
@@ -417,10 +417,9 @@ func (s *Service) authenticate(r *http.Request) (actor.Actor, error) {
 	if err != nil {
 		return actor.Actor{}, err
 	}
-	// A removed phone is refused whatever else the token says: the app must
-	// join it again, not ask for the PIN.
+	// A removed phone is signed out whatever else the token says.
 	if device != nil && !row.PhoneJoined {
-		return actor.Actor{}, deviceRemoved()
+		return actor.Actor{}, unauthorized("This phone was removed.")
 	}
 	var branch uuid.UUID
 	if row.BranchID != nil {
@@ -449,13 +448,14 @@ func bearer(header string) (string, bool) {
 }
 
 func unauthorized(message string) error {
-	return apierr.Unauthorized(message).WithHeader("WWW-Authenticate", "Bearer")
+	return apierr.SignedOut(message).WithHeader("WWW-Authenticate", "Bearer")
 }
 
-// deviceRemoved answers a phone that was removed, or that never joined.
+// deviceRemoved refuses a login from a phone that was removed, or that never
+// joined. Once logged in, a removed phone is signed out like any other
+// login that ended.
 func deviceRemoved() error {
-	return apierr.New(http.StatusUnauthorized, CodeDeviceRemoved, "This phone is not joined. Join it again with a code from the manager.").
-		WithHeader("WWW-Authenticate", "Bearer")
+	return apierr.New(http.StatusBadRequest, CodeDeviceRemoved, "This phone is not joined. Join it again with a code from the manager.")
 }
 
 // logCaller adds who called to the request's access log line. IDs only.

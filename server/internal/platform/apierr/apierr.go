@@ -1,15 +1,14 @@
 // Package apierr defines the one error format of the Goom Cafe API.
 //
-// Every error response has this body, and nothing else:
+// Every error response has this body, and nothing else, flat as the waiter
+// app's contract has it (GOO-162):
 //
 //	{
-//	  "error": {
-//	    "code": "validation_failed",
-//	    "message": "Some fields are not valid.",
-//	    "request_id": "9f2c1e0a7b3d4c5e8f6a1b2c3d4e5f60",
-//	    "fields": [{"field": "pin", "code": "too_short", "message": "PIN must be 4 digits."}],
-//	    "details": {}
-//	  }
+//	  "code": "validation_failed",
+//	  "message": "Some fields are not valid.",
+//	  "request_id": "9f2c1e0a7b3d4c5e8f6a1b2c3d4e5f60",
+//	  "fields": [{"field": "pin", "code": "too_short", "message": "PIN must be 4 digits."}],
+//	  "details": {}
 //	}
 //
 // The rules clients rely on:
@@ -20,6 +19,8 @@
 //   - request_id is the same ID as the X-Request-ID header and the log line.
 //   - fields is present only for validation errors.
 //   - details is present only for the codes whose contract says so.
+//   - 401 is only ever signed_out: a phone that gets it signs out. A wrong
+//     password or PIN is a 400 with its own code.
 //
 // Handlers return an *Error. Anything else they return becomes
 // internal_error, and its text never reaches the client.
@@ -44,14 +45,14 @@ const (
 	CodeBadRequest           Code = "bad_request"
 	CodeInvalidJSON          Code = "invalid_json"
 	CodeValidationFailed     Code = "validation_failed"
-	CodeUnauthorized         Code = "unauthorized"
+	CodeSignedOut            Code = "signed_out"
 	CodeForbidden            Code = "forbidden"
 	CodeNotFound             Code = "not_found"
 	CodeMethodNotAllowed     Code = "method_not_allowed"
 	CodeConflict             Code = "conflict"
 	CodeBodyTooLarge         Code = "body_too_large"
 	CodeUnsupportedMediaType Code = "unsupported_media_type"
-	CodeRateLimited          Code = "rate_limited"
+	CodeTooMany              Code = "too_many"
 	CodeInternal             Code = "internal_error"
 	CodeUnavailable          Code = "unavailable"
 	CodeTimeout              Code = "timeout"
@@ -155,9 +156,10 @@ func Validation(fields ...Field) *Error {
 	return New(http.StatusUnprocessableEntity, CodeValidationFailed, "Some fields are not valid.").WithFields(fields...)
 }
 
-// Unauthorized: not logged in, or the login is no longer valid.
-func Unauthorized(message string) *Error {
-	return New(http.StatusUnauthorized, CodeUnauthorized, message)
+// SignedOut: not signed in, or the sign-in is no longer valid. The phone
+// signs out. It is the only 401.
+func SignedOut(message string) *Error {
+	return New(http.StatusUnauthorized, CodeSignedOut, message)
 }
 
 // Forbidden: logged in, but this role or branch may not do it.
@@ -202,7 +204,7 @@ func UnsupportedMediaType() *Error {
 
 // RateLimited: too many requests. The client may try again after retryAfter.
 func RateLimited(retryAfter time.Duration) *Error {
-	e := New(http.StatusTooManyRequests, CodeRateLimited, "Too many requests. Try again shortly.")
+	e := New(http.StatusTooManyRequests, CodeTooMany, "Too many requests. Try again shortly.")
 	if retryAfter > 0 {
 		secs := int((retryAfter + time.Second - 1) / time.Second)
 		e = e.WithHeader("Retry-After", strconv.Itoa(secs))
@@ -244,11 +246,6 @@ func From(err error) *Error {
 
 // Body is the JSON document of every error response.
 type Body struct {
-	Error Payload `json:"error"`
-}
-
-// Payload is the content of Body.
-type Payload struct {
 	Code      Code           `json:"code"`
 	Message   string         `json:"message"`
 	RequestID string         `json:"request_id,omitempty"`
@@ -258,11 +255,11 @@ type Payload struct {
 
 // Body returns the JSON document for e.
 func (e *Error) Body(requestID string) Body {
-	return Body{Error: Payload{
+	return Body{
 		Code:      e.Code,
 		Message:   e.Message,
 		RequestID: requestID,
 		Fields:    e.Fields,
 		Details:   e.Details,
-	}}
+	}
 }

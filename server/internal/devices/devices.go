@@ -318,7 +318,7 @@ func (h *handlers) join(w http.ResponseWriter, r *http.Request) error {
 	})
 	if errors.Is(err, errCodeInvalid) {
 		h.wrongCodes.Fail(addr)
-		return apierr.New(http.StatusUnauthorized, CodeJoinCodeInvalid, "This code does not work. Ask the manager for a new one.")
+		return apierr.New(http.StatusBadRequest, CodeJoinCodeInvalid, "This code does not work. Ask the manager for a new one.")
 	}
 	if err != nil {
 		return err
