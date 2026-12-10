@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -103,6 +103,19 @@ info:
     | 409 | `visit_not_open` | The phone's visit is over, or the table has no open visit |
     | 409 | `request_resting` | The button rests after a tap. `details.seconds_left` says how long |
     | 409 | `no_open_shift` | The branch has no open shift |
+
+    The own codes of phase 3, paying:
+
+    | Status | Code | Meaning |
+    |---|---|---|
+    | 403 | `approval_invalid` | A manager's code and PIN that do not approve it: wrong, or not a manager of the branch |
+    | 409 | `visit_already_settled` | The visit is paid, or closed unpaid. It takes no payment and no change |
+    | 409 | `visit_in_pay_group` | The visit is in an open pay group: pay through the group |
+    | 409 | `pay_group_already_paid` | The group has a payment, so it can no longer be undone |
+    | 409 | `receipt_number_already_used` | The branch already has a printed receipt with this number |
+
+    The answers of a check, "already used" included, are results, not errors (point 20).
+    A missing reason is `validation_failed`, like any missing field.
 
     ## Logging in
 
@@ -254,6 +267,122 @@ info:
     - A comment line is sent every 20 seconds, so that networks keep the line open.
     - A screen that cannot keep up is disconnected. It opens the line again and catches up.
 
+    ## Paying (phase 3)
+
+    Written before it is built, so that the screens can build against the mock. Each
+    "Open" point follows the backend plan's suggestion, to be confirmed.
+
+    ### What is due
+
+    - What a table owes is **worked out, never stored**. `GET /visits/{visit_id}/bill`
+      shows how:
+
+      ```
+      billed = the printed receipt's total, plus the items confirmed after it   (with a printed receipt)
+            or the confirmed items that are not cancelled, minus the discounts  (without one)
+      due    = billed, minus the sales part of each payment
+      ```
+
+    - The VAT part (`vat_cents`) is `billed × rate ÷ (1 + rate)`, to the nearest cent. It is
+      shown, and never added to what is due.
+    - **A payment has three parts:** the sales part, which lowers what is due; the
+      rounding, which is the cafe's; and the tip, which is the waiter's. Its amount is always
+      the three together.
+
+      | Paid | Sales part | Rounding | Tip |
+      |---|---|---|---|
+      | What is due, or less | All of it | 0 | 0 |
+      | More, by 10 ETB or less | What is due | The extra | 0 |
+      | More, by more than 10 ETB | What is due | 0 | The whole extra |
+
+      So 870 on 860 is 10 of rounding, and 900 on 860 is a tip of 40.
+    - **Open (point 19):** whether rounding and the tip apply to cash and to "paid, not
+      checked". This contract follows the suggestion: yes, one rule for all three ways. For
+      cash, the waiter enters the amount they received.
+    - **Payments follow one another** on the same visit, by any of the three ways: 860, then
+      560, then 260, then 0. Paying less leaves the visit open, showing what is left. At 0
+      the visit is `settled`: it closes, its bill request ends, and the guest's page shows
+      "Paid".
+    - **A payment and its tip go to the waiter who took it.** The visit goes to whoever takes
+      the payment that brings it to 0.
+    - **A payment is never changed or deleted.** A manager moves one with two new rows that
+      point at it.
+
+    ### Three ways to pay
+
+    - **A bank check** (`POST /visits/{visit_id}/checks`): the waiter picks the bank's tile,
+      then scans, photographs or types the receipt. The server asks Goom Verify about it,
+      for the table's branch. The amount is the bank's: the waiter never types it.
+    - **Cash** (`POST /visits/{visit_id}/payments`, `kind: cash`), with the amount received.
+    - **Paid, not checked** (`kind: not_checked`), naming the bank, for when a check cannot be
+      done. It is kept apart, and never counted or shown as bank-checked.
+    - **Each is sent once.** The phone makes a `client_id`; sending it again answers the
+      first payment.
+
+    ### A check answers; it does not fail
+
+    - **Open (point 20):** how the answers of a check are sent. This contract follows the
+      suggestion: **results, not errors.** A check answers 200 with a `result`, and each
+      result has its own screen:
+
+      | `result` | What the waiter sees |
+      |---|---|
+      | `verified` | Paid: the payment is saved |
+      | `already_used` | The receipt already paid, with when and at which table |
+      | `not_found` | The bank does not know this receipt |
+      | `wrong_account` | The money reached another account. When it is the branch's own account at another bank (`landed_bank`), the app offers "Bank to bank" and sends the same receipt again |
+      | `old_receipt` | The receipt is too old, with when it was paid |
+      | `bank_slow` | "Try again" |
+      | `bank_down` | The bank is down: take cash, or mark "paid, not checked" |
+      | `invalid` | Not a receipt of this bank, with a plain message |
+      | `checks_off` | Payment checks are off for the cafe: take cash, or mark "paid, not checked" |
+      | `over_limit` | The cafe used its checks for this hour: "try again" in a moment |
+      | `unreachable` | Goom Verify did not answer: "try again" |
+
+    - Only `verified` changes anything.
+    - When Goom Verify refuses the cafe's key (replaced, or sent from another address), the
+      answer is `checks_off`, and the server logs why, for the owner.
+    - **A receipt pays once** in the whole cafe. The same bank and reference again answers
+      `already_used`.
+    - **The 2-hour rule counts from the first try.** The server keeps the time of a
+      `client_id`'s first try. Sending it again, after "try again" or as "Bank to bank", counts
+      from that time, for 30 minutes.
+    - A waiter's checks are limited, so that one phone cannot use up the cafe's hour: 429
+      `rate_limited`.
+
+    ### The printed receipt, discounts and corrections
+
+    - **The printed receipt is optional.** When the cafe's own till prints one, the waiter
+      scans it (`PUT /visits/{visit_id}/printed-receipt`). From then on its total is what is
+      billed, and items confirmed afterwards are added on top. The bill keeps the
+      difference from the order's total.
+    - **A discount** is a manager's or the owner's, with a reason, on the visit or on one
+      item. On a waiter's screen, a manager approves it with their own code and PIN. A
+      waiter alone cannot give one.
+    - **Moving a payment** to the right table, and **closing a table that left without
+      paying**, are a manager's, with a reason.
+    - All three are written to the audit log.
+
+    ### Pay together
+
+    - Any waiter may merge open tables of the branch to pay together (`POST /pay-groups`).
+    - The group is paid like a table, by the same three ways. Rounding and the tip are worked
+      out on the combined total. At 0, every table of the group is settled at once.
+    - A table in an open group is paid only through the group: 409 `visit_in_pay_group`.
+    - The merge can be undone until the group's first payment.
+    - Orders, confirmations and stock stay per table.
+
+    ### Banks
+
+    - `GET /branches/{branch_id}/banks` gives the tiles: every bank Goom Verify checks,
+      whether it is down, and whether the branch or the cafe has an account there. A bank
+      that goes down shows as down within a minute.
+    - The owner keeps the cafe's and each branch's accounts (`PUT /bank-accounts`). Each
+      change is sent to Goom Verify, and sent again until it arrives. Until then the list
+      says it is not active yet.
+    - **Payer names** come from the bank and are shown to the staff. They are removed after
+      30 days; the amounts, times and banks stay.
+
 servers:
   - url: /api/v1
     description: The same server that serves the page or the app
@@ -284,6 +413,10 @@ tags:
     description: Shifts, and which waiter has which tables
   - name: service
     description: "Live service: tables, orders and requests"
+  - name: payments
+    description: "Paying a table: the bill, bank checks, cash, the printed receipt, discounts, pay together and corrections"
+  - name: banks
+    description: The banks a payment can go through, and the cafe's accounts
   - name: events
     description: The open line that tells every screen what changed
   - name: audit
@@ -2538,6 +2671,721 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /visits/{visit_id}/bill:
+    parameters:
+      - $ref: "#/components/parameters/VisitID"
+    get:
+      tags: [payments]
+      operationId: getBill
+      summary: A visit's bill
+      x-access-level: staff
+      description: |
+        What the table's guests owe, and how it is worked out: the items, the discounts or
+        the printed receipt, every payment, and what is left. The waiter app shows it on the
+        payment screen, and reads it again after an event of the table.
+
+        A visit in a pay group keeps its own bill, and `pay_group_id` names the group. The
+        group holds the payments (`GET /pay-groups/{pay_group_id}`).
+      responses:
+        "200":
+          description: The bill
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bill"
+              example:
+                visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                table_number: 7
+                state: bill
+                pay_group_id: null
+                items_cents: 86000
+                discounts: []
+                discount_cents: 0
+                printed_receipt: null
+                after_receipt_cents: 0
+                billed_cents: 86000
+                vat_cents: 11217
+                payments:
+                  - id: e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b
+                    visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                    pay_group_id: null
+                    kind: bank_checked
+                    amount_cents: 30000
+                    sales_cents: 30000
+                    rounding_cents: 0
+                    tip_cents: 0
+                    bank: telebirr
+                    reference: CK11ABC123
+                    paid_at: "2026-12-08T16:40:12Z"
+                    payer_name: Abebe Kebede
+                    taken_by: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                    taken_at: "2026-12-08T16:41:02Z"
+                    move: null
+                paid_cents: 30000
+                due_cents: 56000
+        default:
+          $ref: "#/components/responses/Error"
+
+  /visits/{visit_id}/checks:
+    parameters:
+      - $ref: "#/components/parameters/VisitID"
+    post:
+      tags: [payments]
+      operationId: checkReceipt
+      summary: Pay with a bank receipt, checked through Goom Verify
+      x-access-level: staff
+      description: |
+        Asks Goom Verify about the receipt, for the table's branch. When the answer is
+        `verified`, the payment is saved with the bank's amount, credited to the caller and
+        split into its sales part, rounding and tip. At 0 the visit is settled.
+
+        Every `result` answers 200, and only `verified` changes anything (point 20 of the
+        backend plan). See "A check answers; it does not fail" above.
+
+        - `client_id` is made by the phone, once per receipt. Sending it again answers the
+          first payment when the first check was `verified`. Otherwise it checks again,
+          counting the 2-hour rule from the first try: after "try again", or as "Bank to
+          bank" with `from_bank`.
+        - It is limited per waiter: 429 `rate_limited`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_already_settled` | The visit is already paid, or closed unpaid |
+        | 409 | `visit_in_pay_group` | The table pays with its group: `POST /pay-groups/{pay_group_id}/checks` |
+        | 422 | `validation_failed` | A bank that is not one of the branch's tiles (`ours`), or the same `client_id` with another receipt |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReceiptCheck"
+            example:
+              client_id: f2a3b4c5-d6e7-4f8a-9b0c-1d2e3f4a5b6c
+              bank: telebirr
+              channel: qr
+              query_ref: CK11DEF456
+      responses:
+        "200":
+          description: What the bank says, and the payment when it is `verified`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckAnswer"
+              example:
+                result: verified
+                payment:
+                  id: a9b0c1d2-e3f4-4a5b-8c6d-7e8f9a0b1c2d
+                  visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                  pay_group_id: null
+                  kind: bank_checked
+                  amount_cents: 60000
+                  sales_cents: 56000
+                  rounding_cents: 0
+                  tip_cents: 4000
+                  bank: telebirr
+                  reference: CK11DEF456
+                  paid_at: "2026-12-08T16:52:40Z"
+                  payer_name: Hana Girma
+                  taken_by: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                  taken_at: "2026-12-08T16:53:05Z"
+                  move: null
+                due_cents: 0
+                settled: true
+                already_used: null
+                paid_at: null
+                landed_bank: null
+                message: null
+                retry_after_seconds: null
+        default:
+          $ref: "#/components/responses/Error"
+
+  /visits/{visit_id}/payments:
+    parameters:
+      - $ref: "#/components/parameters/VisitID"
+    post:
+      tags: [payments]
+      operationId: payByHand
+      summary: Pay in cash, or as "paid, not checked"
+      x-access-level: staff
+      description: |
+        Cash, with the amount the waiter received, or "paid, not checked", naming the bank
+        the guest says they paid into. Either is credited to the caller and split like a
+        bank-checked payment (point 19 of the backend plan, as suggested). At 0 the visit is
+        settled.
+
+        `client_id` is made by the phone, once per payment. Sending it again answers the
+        first payment (200) and saves nothing new.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_already_settled` | The visit is already paid, or closed unpaid |
+        | 409 | `visit_in_pay_group` | The table pays with its group: `POST /pay-groups/{pay_group_id}/payments` |
+        | 422 | `validation_failed` | `not_checked` with no bank, or with one that is not one of the branch's tiles; `cash` with a bank |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentCreate"
+            example:
+              client_id: b4c5d6e7-f8a9-4b0c-9d1e-2f3a4b5c6d7e
+              kind: cash
+              amount_cents: 57000
+      responses:
+        "201":
+          description: The payment, and what is left
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentAnswer"
+              example:
+                payment:
+                  id: c5d6e7f8-a9b0-4c1d-8e2f-3a4b5c6d7e8f
+                  visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                  pay_group_id: null
+                  kind: cash
+                  amount_cents: 57000
+                  sales_cents: 56000
+                  rounding_cents: 1000
+                  tip_cents: 0
+                  bank: null
+                  reference: null
+                  paid_at: null
+                  payer_name: null
+                  taken_by: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                  taken_at: "2026-12-08T16:53:05Z"
+                  move: null
+                due_cents: 0
+                settled: true
+        "200":
+          description: The same `client_id` again. The first payment, and what is left now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentAnswer"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /visits/{visit_id}/printed-receipt:
+    parameters:
+      - $ref: "#/components/parameters/VisitID"
+    put:
+      tags: [payments]
+      operationId: savePrintedReceipt
+      summary: Save the printed receipt
+      x-access-level: staff
+      description: |
+        The receipt the cafe's own till printed, scanned or typed by the waiter. From now on
+        its total is what is billed, and items confirmed afterwards are added on top. The
+        bill keeps the order's total at this moment and the difference.
+
+        Saving it again replaces it, until the visit is settled. Each save is written to the
+        audit log.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `receipt_number_already_used` | Another visit of the branch has a printed receipt with this number |
+        | 409 | `visit_already_settled` | The visit is already paid, or closed unpaid |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrintedReceiptSave"
+            example:
+              number: "004512"
+              total_cents: 76000
+              read_total_cents: 76000
+      responses:
+        "200":
+          description: The bill, with the printed receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bill"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /visits/{visit_id}/discounts:
+    parameters:
+      - $ref: "#/components/parameters/VisitID"
+    post:
+      tags: [payments]
+      operationId: giveDiscount
+      summary: Give a discount
+      x-access-level: staff
+      description: |
+        A discount on the visit, or on one of its items, with a reason. It is a manager's or
+        the owner's, and is written to the audit log with its reason.
+
+        - **On a waiter's screen**, a manager of the branch approves it there: `approval`
+          holds the manager's code and PIN, and the discount is the manager's. A waiter's
+          discount with no approval gets 403 `forbidden`. Wrong approvals are limited like
+          logins: 429 `rate_limited`.
+        - `amount_cents` or `percent`: one of the two. A discount is never more than what it
+          applies to.
+        - A visit with a printed receipt takes no discount: the receipt's total wins. 409
+          `conflict`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 403 | `approval_invalid` | The code and PIN are wrong, or not a manager's of this branch |
+        | 409 | `visit_already_settled` | The visit is already paid, or closed unpaid |
+        | 422 | `validation_failed` | Both or neither of `amount_cents` and `percent`; more than it applies to; an item that is not the visit's, or not confirmed |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscountCreate"
+            example:
+              order_item_id: 9c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+              percent: 50
+              reason: The macchiato came cold
+              approval:
+                code: "1001"
+                pin: "7342"
+      responses:
+        "201":
+          description: The bill, with the discount
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bill"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /visits/{visit_id}/close-unpaid:
+    parameters:
+      - $ref: "#/components/parameters/VisitID"
+    post:
+      tags: [payments]
+      operationId: closeUnpaid
+      summary: Close a table that left without paying
+      x-access-level: manager
+      description: |
+        The visit is kept as `closed_unpaid`, with what it still owed, and is never counted
+        as paid. Its open requests end. It is written to the audit log with the reason.
+
+        A table in an open pay group closes with its whole group: every table of the group
+        is closed unpaid, and the group's payments stay.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_already_settled` | The visit is already paid, or closed unpaid |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CloseUnpaid"
+            example:
+              reason: The guests left while the waiter was at another table
+      responses:
+        "200":
+          description: The bill, closed unpaid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Bill"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /payments/{payment_id}/move:
+    parameters:
+      - $ref: "#/components/parameters/PaymentID"
+    post:
+      tags: [payments]
+      operationId: movePayment
+      summary: Move a payment to another table
+      x-access-level: manager
+      description: |
+        For a payment taken on the wrong table. The payment itself is not changed. One new
+        row takes it off its visit, and another puts it on `to_visit_id`; both point at it
+        (`move`).
+
+        - On the new visit it is split again against what that visit owes, like a new
+          payment of the same amount, still credited to the waiter who took it.
+        - Both visits are worked out again. The one that lost it opens again, at the bill
+          stage, if it now owes. The one that got it is settled at 0.
+        - It is written to the audit log with the reason.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `conflict` | The payment was already moved, is itself a row of a move, or belongs to a pay group |
+        | 409 | `visit_already_settled` | `to_visit_id` is already paid, or closed unpaid |
+        | 409 | `visit_in_pay_group` | `to_visit_id` pays with its group |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentMove"
+            example:
+              to_visit_id: 8c9d0e1f-2a3b-4c4d-8e5f-6a7b8c9d0e1f
+              reason: Taken on table 7 for table 8
+      responses:
+        "200":
+          description: The two bills, after the move
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentMoved"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /pay-groups:
+    post:
+      tags: [payments]
+      operationId: makePayGroup
+      summary: Merge tables to pay together
+      x-access-level: staff
+      description: |
+        Two or more open visits of one branch are paid as one, by the same three ways
+        (`POST /pay-groups/{pay_group_id}/checks` and `/payments`). Rounding and the tip are
+        worked out on the combined total. At 0, every visit of the group is settled at once,
+        and each guest's page is told. It is written to the audit log with who merged them.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_in_pay_group` | A visit is already in an open group |
+        | 409 | `visit_already_settled` | A visit is already paid, or closed unpaid |
+        | 422 | `validation_failed` | The visits are of two branches |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PayGroupCreate"
+            example:
+              visit_ids:
+                - 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                - 8c9d0e1f-2a3b-4c4d-8e5f-6a7b8c9d0e1f
+      responses:
+        "201":
+          description: The group
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PayGroup"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /pay-groups/{pay_group_id}:
+    parameters:
+      - $ref: "#/components/parameters/PayGroupID"
+    get:
+      tags: [payments]
+      operationId: getPayGroup
+      summary: A pay group's bill
+      x-access-level: staff
+      description: What the tables of the group owe together, the group's payments, and what is left.
+      responses:
+        "200":
+          description: The group
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PayGroup"
+              example:
+                id: 5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d
+                branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                state: open
+                visits:
+                  - visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                    table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                    table_number: 7
+                    due_cents: 86000
+                  - visit_id: 8c9d0e1f-2a3b-4c4d-8e5f-6a7b8c9d0e1f
+                    table_id: 4f5a6b7c-8d9e-4fa0-b1c2-d3e4f5a6b7c8
+                    table_number: 8
+                    due_cents: 54000
+                payments:
+                  - id: d6e7f8a9-b0c1-4d2e-9f3a-4b5c6d7e8f9a
+                    visit_id: null
+                    pay_group_id: 5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d
+                    kind: bank_checked
+                    amount_cents: 100000
+                    sales_cents: 100000
+                    rounding_cents: 0
+                    tip_cents: 0
+                    bank: telebirr
+                    reference: CK11GHI789
+                    paid_at: "2026-12-08T17:10:02Z"
+                    payer_name: Hana Girma
+                    taken_by: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                    taken_at: "2026-12-08T17:10:30Z"
+                    move: null
+                billed_cents: 140000
+                vat_cents: 18261
+                paid_cents: 100000
+                due_cents: 40000
+                made_by: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                made_at: "2026-12-08T17:08:15Z"
+                undone_by: null
+                undone_at: null
+        default:
+          $ref: "#/components/responses/Error"
+
+  /pay-groups/{pay_group_id}/undo:
+    parameters:
+      - $ref: "#/components/parameters/PayGroupID"
+    post:
+      tags: [payments]
+      operationId: undoPayGroup
+      summary: Undo a pay group
+      x-access-level: staff
+      description: |
+        The tables pay on their own again. Only before the group's first payment. It is
+        written to the audit log.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `pay_group_already_paid` | The group has a payment |
+        | 409 | `conflict` | The group was already undone |
+      responses:
+        "200":
+          description: The group, undone
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PayGroup"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /pay-groups/{pay_group_id}/checks:
+    parameters:
+      - $ref: "#/components/parameters/PayGroupID"
+    post:
+      tags: [payments]
+      operationId: checkGroupReceipt
+      summary: Pay a group with a bank receipt
+      x-access-level: staff
+      description: |
+        The same as `POST /visits/{visit_id}/checks`, for the group: the check is for the
+        group's branch, and the payment is the group's.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_already_settled` | The group is already paid, or closed unpaid |
+        | 409 | `conflict` | The group was undone |
+        | 422 | `validation_failed` | As for a visit |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReceiptCheck"
+      responses:
+        "200":
+          description: What the bank says, and the payment when it is `verified`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckAnswer"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /pay-groups/{pay_group_id}/payments:
+    parameters:
+      - $ref: "#/components/parameters/PayGroupID"
+    post:
+      tags: [payments]
+      operationId: payGroupByHand
+      summary: Pay a group in cash, or as "paid, not checked"
+      x-access-level: staff
+      description: |
+        The same as `POST /visits/{visit_id}/payments`, for the group.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_already_settled` | The group is already paid, or closed unpaid |
+        | 409 | `conflict` | The group was undone |
+        | 422 | `validation_failed` | As for a visit |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentCreate"
+      responses:
+        "201":
+          description: The payment, and what is left
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentAnswer"
+        "200":
+          description: The same `client_id` again. The first payment, and what is left now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentAnswer"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/banks:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [banks]
+      operationId: listBankTiles
+      summary: The bank tiles
+      x-access-level: staff
+      description: |
+        Every bank and wallet Goom Verify checks, as the server last heard it: for the
+        payment screen's tiles, and for the payer's bank in "Bank to bank". `ours` marks the
+        banks where the branch or the cafe has an account: only those can be paid into. A
+        bank that is `down` answers every check with `bank_down`.
+
+        The server asks Goom Verify every minute. When it cannot reach it, the list is the
+        last one heard, with its `checked_at`.
+      responses:
+        "200":
+          description: The banks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankList"
+              example:
+                banks:
+                  - code: cbe
+                    name: Commercial Bank of Ethiopia
+                    kind: bank
+                    down: false
+                    ours: true
+                  - code: telebirr
+                    name: telebirr
+                    kind: wallet
+                    down: false
+                    ours: true
+                  - code: awash
+                    name: Awash Bank
+                    kind: bank
+                    down: true
+                    ours: false
+                checked_at: "2026-12-08T16:52:00Z"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /bank-accounts:
+    get:
+      tags: [banks]
+      operationId: getBankAccounts
+      summary: The cafe's bank accounts
+      x-access-level: owner
+      description: |
+        The accounts that payments may reach: the cafe's, and each branch's own. `sent` says
+        whether Goom Verify has the latest list.
+      responses:
+        "200":
+          description: The accounts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankAccounts"
+              example:
+                accounts:
+                  - branch_id: null
+                    bank: cbe
+                    number: "1000123456789"
+                  - branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    bank: telebirr
+                    number: "0911234567"
+                changed_at: "2026-12-08T09:00:00Z"
+                sent: true
+                sent_at: "2026-12-08T09:00:01Z"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [banks]
+      operationId: replaceBankAccounts
+      summary: Replace the cafe's bank accounts
+      x-access-level: owner
+      description: |
+        The whole list, the cafe's and every branch's: it replaces the one before. It is
+        written to the audit log and sent to Goom Verify, then sent again until it arrives.
+        Until then `sent` is `false`, and checks still use the list Goom Verify holds.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 422 | `validation_failed` | A bank that is not one of Goom Verify's, a branch that does not exist, or the same account twice |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BankAccountsUpdate"
+            example:
+              accounts:
+                - branch_id: null
+                  bank: cbe
+                  number: "1000123456789"
+                - branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                  bank: telebirr
+                  number: "0911234567"
+      responses:
+        "200":
+          description: The accounts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BankAccounts"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me/day:
+    get:
+      tags: [payments]
+      operationId: getMyDay
+      summary: My sales and my tips
+      x-access-level: staff
+      description: |
+        The payments the caller took in their branch's open shift, or in its last one when
+        none is open. The cash is what they hand over at the end of the shift.
+
+        The owner, who has no branch, gets 403 `forbidden`.
+      responses:
+        "200":
+          description: The caller's shift
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MyDay"
+              example:
+                shift_id: 6c7d8e9f-0a1b-4c2d-8e3f-4a5b6c7d8e9f
+                payments: 14
+                bank_checked_cents: 1180000
+                cash_cents: 352000
+                not_checked_cents: 0
+                sales_cents: 1520000
+                tips_cents: 12000
+        default:
+          $ref: "#/components/responses/Error"
+
   /events:
     get:
       tags: [events]
@@ -2887,6 +3735,50 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /guest/bill:
+    get:
+      tags: [guest]
+      operationId: getGuestBill
+      summary: The bill, on the guest's phone
+      x-access-level: guest
+      description: |
+        What the phone's visit owes, and the accounts to pay into. When the table pays
+        together with others, the bill is the group's, and `tables` lists them. When `state`
+        is `settled`, the page shows "Paid". The page reads it again after a payment event
+        on its line.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_not_open` | The table has no visit yet: nothing to pay |
+      security:
+        - guestCookie: []
+      responses:
+        "200":
+          description: The bill
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestBill"
+              example:
+                state: bill
+                tables: [7]
+                billed_cents: 86000
+                discount_cents: 0
+                vat_cents: 11217
+                paid_cents: 30000
+                due_cents: 56000
+                accounts:
+                  - bank: cbe
+                    bank_name: Commercial Bank of Ethiopia
+                    number: "1000123456789"
+                  - bank: telebirr
+                    bank_name: telebirr
+                    number: "0911234567"
+        default:
+          $ref: "#/components/responses/Error"
+
   /guest/orders:
     post:
       tags: [guest]
@@ -3214,6 +4106,27 @@ components:
       in: path
       required: true
       description: A request of a table
+      schema:
+        type: string
+        format: uuid
+    VisitID:
+      name: visit_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PaymentID:
+      name: payment_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PayGroupID:
+      name: pay_group_id
+      in: path
+      required: true
       schema:
         type: string
         format: uuid
@@ -4717,8 +5630,9 @@ components:
       type: string
       enum: [open, bill, settled, closed_unpaid]
       description: |
-        `open` from the first confirmation; `bill` once the bill was asked for. `settled`
-        and `closed_unpaid` come with payments, in phase 3.
+        `open` from the first confirmation; `bill` once the bill was asked for. From phase
+        3: `settled` when it owes 0 and closed, and `closed_unpaid` when a manager closed it
+        after its guests left without paying.
 
     Visit:
       type: object
@@ -5026,6 +5940,12 @@ components:
         - request.ended
         - tables.changed
         - menu.changed
+        - payment.made
+        - payment.moved
+        - bill.changed
+        - visit.settled
+        - visit.closed_unpaid
+        - visit.reopened
       description: |
         | Kind | What happened |
         |---|---|
@@ -5042,6 +5962,14 @@ components:
         | `request.ended` | A request ended, or a manager cleared its alert |
         | `tables.changed` | Who serves which table changed: a shift opened or closed, tables moved, a waiter helps |
         | `menu.changed` | An item was marked sold out |
+        | `payment.made` | A payment was saved: a bank check, cash or "paid, not checked" |
+        | `payment.moved` | A manager moved a payment. One event for each of the two visits |
+        | `bill.changed` | What a visit owes changed otherwise: a discount, a printed receipt, a pay group made or undone |
+        | `visit.settled` | A visit owes 0, and closed |
+        | `visit.closed_unpaid` | A manager closed a visit whose guests left without paying |
+        | `visit.reopened` | A moved payment left a settled visit owing again |
+
+        A change to a pay group writes one event for each of its visits.
 
         New kinds can come in a later release: a screen that gets one it does not know reads
         everything again.
@@ -5274,6 +6202,733 @@ components:
           description: Until then, the button rests
 
     # --- The audit log -------------------------------------------------------
+
+    Bill:
+      type: object
+      additionalProperties: false
+      required: [visit_id, table_id, table_number, state, pay_group_id, items_cents, discounts, discount_cents, printed_receipt, after_receipt_cents, billed_cents, vat_cents, payments, paid_cents, due_cents]
+      description: What a visit owes, worked out from its items, discounts, printed receipt and payments. It is never stored.
+      properties:
+        visit_id:
+          type: string
+          format: uuid
+        table_id:
+          type: string
+          format: uuid
+        table_number:
+          type: integer
+        state:
+          $ref: "#/components/schemas/VisitState"
+        pay_group_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The open pay group it is in. Its payments then go through the group
+        items_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The confirmed items that are not cancelled
+        discounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Discount"
+        discount_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The discounts together. With a printed receipt they are not counted
+        printed_receipt:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/PrintedReceipt"
+        after_receipt_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: With a printed receipt, the items confirmed after it. 0 without one
+        billed_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What the guests owe in all, before any payment
+        vat_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The VAT part of `billed_cents`. Shown, never added
+        payments:
+          type: array
+          description: Oldest first, the rows of moves included
+          items:
+            $ref: "#/components/schemas/Payment"
+        paid_cents:
+          type: integer
+          format: int64
+          description: The sales parts of the payments
+        due_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What is left. Never below 0
+
+    PrintedReceipt:
+      type: object
+      additionalProperties: false
+      required: [number, total_cents, read_total_cents, edited, order_cents, difference_cents, saved_by, saved_at]
+      properties:
+        number:
+          type: string
+        total_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The total used, as the waiter confirmed it
+        read_total_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+          description: The total the phone read from the photo. `null` when it was typed
+        edited:
+          type: boolean
+          description: The waiter changed the total the phone read
+        order_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The visit's items when it was saved
+        difference_cents:
+          type: integer
+          format: int64
+          description: "`total_cents` less `order_cents`: −10000 when the till says 760 for an order of 860"
+        saved_by:
+          type: string
+          format: uuid
+        saved_at:
+          type: string
+          format: date-time
+
+    PrintedReceiptSave:
+      type: object
+      additionalProperties: false
+      required: [number, total_cents, read_total_cents]
+      properties:
+        number:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: The receipt's number, as printed. One visit of the branch may have it
+        total_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The total, as the waiter confirmed it
+        read_total_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+          description: The total the phone read from the photo. `null` when the waiter typed it
+
+    Discount:
+      type: object
+      additionalProperties: false
+      required: [id, order_item_id, amount_cents, percent, reason, given_by, given_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        order_item_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The item it is on, or `null` for the whole visit
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What it takes off. Worked out once, when it is given, for a percent
+        percent:
+          type: integer
+          minimum: 1
+          maximum: 100
+          nullable: true
+          description: The percent it was given as, or `null` for an amount
+        reason:
+          type: string
+        given_by:
+          type: string
+          format: uuid
+          description: The manager or the owner who gave it, or approved it on a waiter's screen
+        given_at:
+          type: string
+          format: date-time
+
+    DiscountCreate:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        order_item_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: An item of the visit, or left out for the whole visit
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 1
+        percent:
+          type: integer
+          minimum: 1
+          maximum: 100
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+        approval:
+          $ref: "#/components/schemas/Approval"
+
+    Approval:
+      type: object
+      additionalProperties: false
+      required: [code, pin]
+      description: A manager's code and PIN, typed on the waiter's phone to approve
+      properties:
+        code:
+          type: string
+        pin:
+          type: string
+          format: password
+
+    PaymentKind:
+      type: string
+      enum: [bank_checked, cash, not_checked]
+      description: |
+        `bank_checked`: a receipt Goom Verify verified. `cash`. `not_checked`: the guest says
+        they paid into a bank, and it was not checked. It is never counted or shown as
+        bank-checked.
+
+    Payment:
+      type: object
+      additionalProperties: false
+      required: [id, visit_id, pay_group_id, kind, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, move]
+      description: |
+        Money taken for a visit or a pay group. Its amount is always its sales part, its
+        rounding and its tip together. A payment is never changed: a move adds two rows that
+        point at it.
+      properties:
+        id:
+          type: string
+          format: uuid
+        visit_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The visit it pays, or `null` for a pay group's
+        pay_group_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The pay group it pays, or `null` for a visit's
+        kind:
+          $ref: "#/components/schemas/PaymentKind"
+        amount_cents:
+          type: integer
+          format: int64
+          description: What was paid. Below 0 on the row of a move that takes a payment off its visit, as are its three parts
+        sales_cents:
+          type: integer
+          format: int64
+          description: The part that lowers what is due
+        rounding_cents:
+          type: integer
+          format: int64
+          description: The cafe's part. An extra of 10 ETB or less
+        tip_cents:
+          type: integer
+          format: int64
+          description: The waiter's part. An extra of more than 10 ETB, all of it
+        bank:
+          type: string
+          nullable: true
+          description: The bank's code, for `bank_checked` and `not_checked`. `null` for cash
+        reference:
+          type: string
+          nullable: true
+          description: "`bank_checked`: the bank's reference"
+        paid_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: "`bank_checked`: when the bank says it was paid"
+        payer_name:
+          type: string
+          nullable: true
+          description: "`bank_checked`: the payer's name, as the bank gives it. Removed after 30 days"
+        taken_by:
+          type: string
+          format: uuid
+          description: Who took the money. The payment and its tip are theirs, on a move's rows too
+        taken_at:
+          type: string
+          format: date-time
+        move:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/PaymentMoveInfo"
+
+    PaymentMoveInfo:
+      type: object
+      additionalProperties: false
+      required: [payment_id, by, at, reason]
+      description: On the two rows of a move. `null` on every other payment
+      properties:
+        payment_id:
+          type: string
+          format: uuid
+          description: The payment that was moved
+        by:
+          type: string
+          format: uuid
+          description: The manager or the owner who moved it
+        at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+
+    PaymentCreate:
+      type: object
+      additionalProperties: false
+      required: [client_id, kind, amount_cents]
+      properties:
+        client_id:
+          type: string
+          format: uuid
+          description: Made by the phone, once per payment. The same one again answers the first payment
+        kind:
+          type: string
+          enum: [cash, not_checked]
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 1
+          description: What the waiter received, or what the guest says they paid
+        bank:
+          type: string
+          description: "`not_checked` only: the tile's `code` of the bank the guest paid into"
+
+    ReceiptCheck:
+      type: object
+      additionalProperties: false
+      required: [client_id, bank, channel, query_ref]
+      properties:
+        client_id:
+          type: string
+          format: uuid
+          description: |
+            Made by the phone, once per receipt. The same one again, after "try again" or as
+            "Bank to bank", counts from the first try.
+        bank:
+          type: string
+          description: The tile's `code`, of a bank that is `ours`. For "Bank to bank", the bank the money went into
+        channel:
+          type: string
+          enum: [qr, photo, typed]
+          description: How the waiter gave the receipt
+        query_ref:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: What was scanned or typed, as it was
+        ocr_ref:
+          type: string
+          maxLength: 512
+          description: With `photo`, what the phone read from the photo
+        from_bank:
+          type: string
+          description: '"Bank to bank": the `code` of the bank the payer paid from'
+
+    CheckResult:
+      type: string
+      enum: [verified, already_used, not_found, wrong_account, old_receipt, bank_slow, bank_down, invalid, checks_off, over_limit, unreachable]
+      description: What a check found. See "A check answers; it does not fail" above
+
+    CheckAnswer:
+      type: object
+      additionalProperties: false
+      required: [result, payment, due_cents, settled, already_used, paid_at, landed_bank, message, retry_after_seconds]
+      properties:
+        result:
+          $ref: "#/components/schemas/CheckResult"
+        payment:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Payment"
+          description: "`verified`: the payment saved"
+        due_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What the visit or the group owes now
+        settled:
+          type: boolean
+          description: The payment brought it to 0
+        already_used:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/AlreadyUsed"
+        paid_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: "`old_receipt`: when the bank says it was paid"
+        landed_bank:
+          type: string
+          nullable: true
+          description: |
+            `wrong_account`: when the money went into the branch's or the cafe's account at
+            another bank, that bank's code. The app offers "Bank to bank". `null` when it went
+            to someone else.
+        message:
+          type: string
+          nullable: true
+          description: "`invalid`: what is wrong, in plain English, for the app to show when it has no text of its own"
+        retry_after_seconds:
+          type: integer
+          nullable: true
+          description: "`over_limit`: when the cafe may check again"
+
+    AlreadyUsed:
+      type: object
+      additionalProperties: false
+      required: [at, table_number, branch_name]
+      description: "`already_used`: where the receipt paid"
+      properties:
+        at:
+          type: string
+          format: date-time
+        table_number:
+          type: integer
+        branch_name:
+          type: string
+
+    PaymentAnswer:
+      type: object
+      additionalProperties: false
+      required: [payment, due_cents, settled]
+      properties:
+        payment:
+          $ref: "#/components/schemas/Payment"
+        due_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What the visit or the group owes now
+        settled:
+          type: boolean
+          description: It owes 0 now
+
+    CloseUnpaid:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+
+    PaymentMove:
+      type: object
+      additionalProperties: false
+      required: [to_visit_id, reason]
+      properties:
+        to_visit_id:
+          type: string
+          format: uuid
+          description: An open visit of the same branch
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+
+    PaymentMoved:
+      type: object
+      additionalProperties: false
+      required: [from, to]
+      properties:
+        from:
+          $ref: "#/components/schemas/Bill"
+        to:
+          $ref: "#/components/schemas/Bill"
+
+    PayGroupCreate:
+      type: object
+      additionalProperties: false
+      required: [visit_ids]
+      properties:
+        visit_ids:
+          type: array
+          minItems: 2
+          maxItems: 20
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+
+    PayGroupState:
+      type: string
+      enum: [open, settled, undone]
+      description: "`settled` at 0, when its visits are; `undone` when the tables went back to paying alone"
+
+    PayGroup:
+      type: object
+      additionalProperties: false
+      required: [id, branch_id, state, visits, payments, billed_cents, vat_cents, paid_cents, due_cents, made_by, made_at, undone_by, undone_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        state:
+          $ref: "#/components/schemas/PayGroupState"
+        visits:
+          type: array
+          items:
+            $ref: "#/components/schemas/PayGroupVisit"
+        payments:
+          type: array
+          description: The group's own payments, oldest first
+          items:
+            $ref: "#/components/schemas/Payment"
+        billed_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What the visits owe together
+        vat_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The VAT part of `billed_cents`
+        paid_cents:
+          type: integer
+          format: int64
+          description: The sales parts of the group's payments
+        due_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What is left
+        made_by:
+          type: string
+          format: uuid
+        made_at:
+          type: string
+          format: date-time
+        undone_by:
+          type: string
+          format: uuid
+          nullable: true
+        undone_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    PayGroupVisit:
+      type: object
+      additionalProperties: false
+      required: [visit_id, table_id, table_number, due_cents]
+      properties:
+        visit_id:
+          type: string
+          format: uuid
+        table_id:
+          type: string
+          format: uuid
+        table_number:
+          type: integer
+        due_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: What the visit owes by its own bill
+
+    BankTile:
+      type: object
+      additionalProperties: false
+      required: [code, name, kind, down, ours]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [bank, wallet]
+        down:
+          type: boolean
+          description: The bank is down. A check answers `bank_down`
+        ours:
+          type: boolean
+          description: The branch or the cafe has an account there, so it can be paid into
+
+    BankList:
+      type: object
+      additionalProperties: false
+      required: [banks, checked_at]
+      properties:
+        banks:
+          type: array
+          items:
+            $ref: "#/components/schemas/BankTile"
+        checked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When Goom Verify last answered. `null` when it never has
+
+    BankAccount:
+      type: object
+      additionalProperties: false
+      required: [branch_id, bank, number]
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The branch, or `null` for an account of the whole cafe
+        bank:
+          type: string
+          description: A bank's `code`
+        number:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[0-9]+$"
+          description: The account number, or the wallet's phone number, as digits
+
+    BankAccounts:
+      type: object
+      additionalProperties: false
+      required: [accounts, changed_at, sent, sent_at]
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/BankAccount"
+        changed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the owner last changed the list. `null` before the first time
+        sent:
+          type: boolean
+          description: Goom Verify has this list. Until then, checks use the one it holds
+        sent_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    BankAccountsUpdate:
+      type: object
+      additionalProperties: false
+      required: [accounts]
+      properties:
+        accounts:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/BankAccount"
+
+    MyDay:
+      type: object
+      additionalProperties: false
+      required: [shift_id, payments, bank_checked_cents, cash_cents, not_checked_cents, sales_cents, tips_cents]
+      description: The amounts by each way add up to the sales parts, the rounding and the tips
+      properties:
+        shift_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The shift counted. `null` when the branch never had one
+        payments:
+          type: integer
+          minimum: 0
+        bank_checked_cents:
+          type: integer
+          format: int64
+        cash_cents:
+          type: integer
+          format: int64
+          description: The cash taken, to hand over
+        not_checked_cents:
+          type: integer
+          format: int64
+        sales_cents:
+          type: integer
+          format: int64
+        tips_cents:
+          type: integer
+          format: int64
+
+    GuestBill:
+      type: object
+      additionalProperties: false
+      required: [state, tables, billed_cents, discount_cents, vat_cents, paid_cents, due_cents, accounts]
+      properties:
+        state:
+          $ref: "#/components/schemas/VisitState"
+        tables:
+          type: array
+          description: The numbers of the tables paying together. One when the table pays alone
+          items:
+            type: integer
+        billed_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        discount_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        vat_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        paid_cents:
+          type: integer
+          format: int64
+        due_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        accounts:
+          type: array
+          description: The accounts to pay into, at banks that are not down
+          items:
+            $ref: "#/components/schemas/GuestAccount"
+
+    GuestAccount:
+      type: object
+      additionalProperties: false
+      required: [bank, bank_name, number]
+      properties:
+        bank:
+          type: string
+        bank_name:
+          type: string
+        number:
+          type: string
 
     AuditLog:
       type: object

@@ -684,7 +684,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-63 | **The safety net** *(built: `server/internal/service`: `POST /guest/orders/{id}/remind`, and the quiet end as the job `service.end_quiet`, every 30 seconds. Point 14 as the contract proposes it)* | D | 8 | Bethe | — | Tests cover all three taps and the three endings. |
 | GOO-67 | **Partner API on Goom Verify staging** *(in the Goom Verify repositories)* | H | 8 | Abreham | GOO-108, GOO-128, GOO-155, GOO-15, GOO-56 (the admin console page) | The Goom Cafe test server checks a real receipt against Goom Verify staging. |
 | GOO-70 | Print helper for kitchen and bar (only if printers are chosen) | H | 8 | Abreham | GOO-81 (the kitchen decision) | A confirmed order prints on the right printer. |
-| GOO-96 | **Write the phase 3 API contract** | I | 9 | Bethe | — | Approved by all four; mocks regenerated. |
+| GOO-96 | **Write the phase 3 API contract** *(written: `contract/openapi.yaml` 0.5.0, 17 endpoints for B4, with points 19 and 20 as suggested. Its approval by all four is still to come)* | I | 9 | Bethe | — | Approved by all four; mocks regenerated. |
 | GOO-97 | Fix what the load and real-phone tests find (server) | I | 9 | Bethe | — | No open server bugs from those tests. |
 | GOO-99 | **Load test of open lines** *(built: `server/internal/app/load_test.go`, in every CI run: 300 lines through the real server, 100 events from four writers; every line gets every event in order, 99% within a second. On a developer's machine: 99% within 43 ms)* | I | 9 | Abreham | — | 300 open connections without slowing down. |
 
@@ -876,7 +876,9 @@ never added to what is due.
 ### New error codes
 
 `receipt_number_already_used`, `visit_already_settled`, `visit_in_pay_group`,
-`pay_group_already_paid`, `reason_required`.
+`pay_group_already_paid`, and `approval_invalid` (a manager's code and PIN on a waiter's
+screen that do not approve a discount). The phase 3 contract sends a missing reason as
+`validation_failed`, like any missing field, instead of `reason_required`.
 
 The answers of a check, "already used" included, are **results, not errors**
 (point 20).
@@ -1255,8 +1257,8 @@ server.
 | 16 | **Is a waiter with the app open buzzed?** The design says an open app needs no buzz. The server sees an open line, but a line can look open for a while after the phone locks. | Abreham, with Bisrat Beriso | B2, in the phase 2 contract | Always send the buzz. The app hides it when it is on screen. *(Written into the phase 2 contract, 0.4.0, as a proposal to confirm.)* |
 | 17 | **The kitchen and the bar.** If printers are chosen, the print helper is a new kind of screen on the open line, with its own login. | Product | Sprint 2 | The product decision already planned for Sprint 2. |
 | 18 | **What "without slowing down" means** for 300 open lines and for the rush hour. | Abreham | B3, before the load test | A number. For example: 95 of every 100 API answers arrive inside 300 ms during the test. |
-| 19 | **Do rounding and the tip apply to cash and "not checked" payments?** | Product | B3, in the phase 3 contract | Yes: one rule for all three ways. The waiter enters the amount he received. |
-| 20 | **The answers of a payment check: results or errors?** | Abreham | B3, in the phase 3 contract | Results. The check answers 200 with a `result`: verified, already_used, not_found, wrong_account, old_receipt, bank_slow, bank_down, invalid, checks_off, over_limit, unreachable. They are expected outcomes with their own screens, not failures. |
+| 19 | **Do rounding and the tip apply to cash and "not checked" payments?** | Product | B3, in the phase 3 contract | Yes: one rule for all three ways. The waiter enters the amount they received. *Written so in the phase 3 contract, to be confirmed.* |
+| 20 | **The answers of a payment check: results or errors?** | Abreham | B3, in the phase 3 contract | Results. The check answers 200 with a `result`: verified, already_used, not_found, wrong_account, old_receipt, bank_slow, bank_down, invalid, checks_off, over_limit, unreachable. They are expected outcomes with their own screens, not failures. *Written so in the phase 3 contract, to be confirmed.* |
 | 21 | **Stars: one rating per visit, or one per guest phone?** | Product | B4, in the phase 4 contract | One per guest phone, so that every guest at the table can rate. The waiter's average counts each one. |
 | 22 | **How the recipe of an item, its size and its options combine.** | Abreham | B4, in the phase 4 contract | A size's lines replace the item's. An option's lines are added, and may be negative ("no onion" takes the onion back off). |
 | 23 | **The "refused-back" kind of stock movement.** The technical design lists it, but a refused item never took stock: stock is taken at confirmation. | Abreham | B4, in the phase 4 contract | Drop the kind. Keep sold, cancelled, delivered, counted and waste. |
