@@ -24,10 +24,7 @@ import (
 // endpoint to the contract, and remove it in the one that builds it. The
 // test below fails if a built endpoint is still listed here.
 var notBuiltYet = []string{
-	// Logging out of a staff page's cookie: GOO-6.
-	"POST /api/v1/auth/logout",
-	// The open lines: GOO-6.
-	"GET /api/v1/events",
+	// A guest phone's open line: GOO-8.
 	"GET /api/v1/guest/events",
 	// A guest's phone: GOO-8 and GOO-32.
 	"POST /api/v1/guest/tables/{sticker_code}/join",

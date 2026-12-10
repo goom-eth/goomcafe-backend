@@ -22,7 +22,8 @@ import (
 //
 //	/healthz, /readyz   this server's health                  (here)
 //	/api/v1/…           the API, described in contract/       (here)
-//	/events             the open lines (Server-Sent Events)   (reserved)
+//	/api/v1/events      the open lines (Server-Sent Events): API routes,
+//	                    with no time limit                    (here)
 //	/t/<sticker code>   the guest pages                       (reserved)
 //	/join/<code>        what a phone's join QR holds; the app reads the code
 //	                    from it, and nothing is served there
@@ -61,11 +62,15 @@ func (a *App) routes() http.Handler {
 		guard,
 	)
 	a.api = api
+	// The open lines stay open for hours: the same prefix and checks,
+	// without the time limit.
+	stream := api.On(root.Group("/api/"+system.APIVersion, httpx.NoStore()))
 
 	audit.Register(api, a.db)
 	a.auth.Register(api)
 	cafe.Register(api, a.db, a.audit)
 	devices.Register(api, a.db, a.audit, devices.Options{PublicURL: a.cfg.PublicURL, Proxies: a.cfg.TrustedProxies, Clock: a.clock})
+	a.hub.Register(stream, a.auth.Recheck)
 	guest.Register(api, a.db)
 	menus.Register(api, a.db, a.audit, a.photos)
 	// Switching a table or a person off takes it off the shifts.

@@ -59,8 +59,8 @@ func TestTheOwnerChangesHisPassword(t *testing.T) {
 	}
 
 	// The screen that asked stays logged in with the new login; every other
-	// login he held stops at once.
-	if got := w.get("/me", res.Token); got.status != http.StatusOK {
+	// login the owner held stops at once.
+	if got := w.get("/me", *res.Token); got.status != http.StatusOK {
 		t.Errorf("the new login: %d", got.status)
 	}
 	if got := w.get("/me", old); got.status != http.StatusUnauthorized {

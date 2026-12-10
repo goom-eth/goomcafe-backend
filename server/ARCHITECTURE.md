@@ -34,12 +34,14 @@ server/
 │   │   ├── passhash/      passwords and PINs as bcrypt hashes; the server's own random secrets as SHA-256
 │   │   ├── ratelimit/     limits per address, slowing down wrong tries; the client's address behind Caddy
 │   │   ├── photos/        the menu's photos on disk: checked by their content, stored, served at /photos/
+│   │   ├── jobs/          the background jobs: each runs every so often, from start to stop
 │   │   └── phone/         Ethiopian mobile numbers, in one form
 │   ├── system/            /healthz, /readyz, /api/v1/meta; also the model of a feature package
-│   ├── auth/              the two logins, the token, and the check on every request; a waiter's phone
+│   ├── auth/              the two logins, the token or a page's cookie, the check on every request; a waiter's phone
 │   ├── devices/           the waiters' phones: one-time join codes, joining, removing
 │   ├── setup/             creates the cafe and the first owner ("goomcafe setup")
 │   ├── audit/             the audit log: one entry per change, in its transaction; reading it in pages
+│   ├── events/            the events of service, in order; the hub and the open lines (GET /api/v1/events)
 │   ├── staff/             the managers and waiters of each branch; who may manage whom
 │   ├── tables/            the areas and tables of each branch, and the codes on their stickers
 │   ├── menus/             shared menus, each branch's copy, categories, items, sizes, options, photos; giving a menu
@@ -70,8 +72,6 @@ only, so they can be shared with the relay as they are.
 | Piece | Package | Comes with |
 |---|---|---|
 | Tables, menus, shifts, orders, requests, payments, stock, ratings, reports | one package each under `internal/` | their own tasks |
-| Events and the open lines (`/events`) | `internal/events` | Sprint 6 |
-| Background jobs runner | `internal/platform/jobs` | with the first job |
 | Money in cents, the VAT part | `internal/platform/money` | payments |
 | The Goom Verify client, and its fake for tests | `internal/goomverify` | Sprint 10 |
 | The buzz relay client | `internal/buzz` | Sprint 7 |
@@ -89,7 +89,7 @@ These are the decisions that are expensive to change later. Each has its reason.
 - When a feature needs something from another (orders need to write a stock movement), it
   declares a small interface for what it needs, and `app` passes the other feature in.
 - `platform/*` never imports a feature.
-- **Two records are the exception: `audit`, and later `events`.** Every change writes to
+- **Two records are the exception: `audit` and `events`.** Every change writes to
   them, inside its own transaction, so every feature imports them directly and receives
   the `*audit.Log` from `app`. They import no feature in return, and they hold no rule of
   any feature: only how an entry is written and read.
@@ -142,7 +142,9 @@ Use `logx.From(ctx)` inside a request. It already carries the request ID.
   (`/events`), which stay open for hours.
 - Normal routes get their limit from `httpx.Timeout` on their group. The `/api/v1` group
   has it already.
-- Streaming routes are registered on the root router, outside that group.
+- Streaming routes are registered outside that group: on a second group with the same
+  prefix and no time limit (`access.Router.On`), so that they are still checked against
+  the contract.
 - Handlers pass `r.Context()` to everything slow (the database, Goom Verify). When the
   time is up, the context ends and the client gets `timeout`.
 
@@ -356,13 +358,6 @@ From the design documents; they apply to every table and every JSON field.
 
 Nothing below needs a change to what exists. Each has its place already.
 
-- **Events.** Every change writes its event in the same transaction as the change. The
-  function that appends an event therefore takes the transaction as an argument.
-- **Stopping with open lines.** When `/events` exists, its hub must close its lines when
-  the server stops (`http.Server.RegisterOnShutdown`), or stopping waits for the full
-  shutdown timeout. `app.go` marks the spot.
-- **Background jobs** run inside this program. `app.Serve` will start the runner next to
-  the HTTP server and stop it the same way.
 - **The client's address** (for rate limits) must come from Caddy's forwarded header, and
   only when the request really came from Caddy. It is not logged today.
 - **Addis time.** The night report needs the `Africa/Addis_Ababa` time zone. The Docker

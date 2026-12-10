@@ -48,6 +48,8 @@ type world struct {
 	bole, piassa                       uuid.UUID
 	owner, manager, waiter, piassaHana uuid.UUID
 	dawitsPhone, hanasPhone            uuid.UUID
+	// svc is the login feature the handler was built with.
+	svc *auth.Service
 }
 
 const (
@@ -103,6 +105,7 @@ func newWorld(t *testing.T) *world {
 // app/routes.go builds the real table.
 func (w *world) handler(key []byte) http.Handler {
 	svc := auth.New(w.db, auth.Options{Key: key, TokenTTL: testTTL, Clock: w.clock, Proxies: testProxies})
+	w.svc = svc
 	root := httpx.NewRouter()
 	api := access.NewRouter(root.Group("/api/v1"), svc.Guard)
 	svc.Register(api)
@@ -208,10 +211,10 @@ func (w *world) token(a answer) string {
 		w.t.Fatalf("login: status %d body %s", a.status, a.body)
 	}
 	var res auth.LoginResponse
-	if err := json.Unmarshal(a.body, &res); err != nil || res.Token == "" {
+	if err := json.Unmarshal(a.body, &res); err != nil || res.Token == nil || *res.Token == "" {
 		w.t.Fatalf("login: %v, body %s", err, a.body)
 	}
-	return res.Token
+	return *res.Token
 }
 
 // The task's "done when", first half: each role logs in.
@@ -255,7 +258,7 @@ func TestEachRoleLogsIn(t *testing.T) {
 			}
 
 			// The token then says who calls.
-			probe := w.get("/probe/staff", res.Token)
+			probe := w.get("/probe/staff", *res.Token)
 			var got map[string]string
 			_ = json.Unmarshal(probe.body, &got)
 			wantBranch := uuid.Nil
