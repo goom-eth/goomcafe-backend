@@ -87,7 +87,7 @@ func TestSettingUpACafe(t *testing.T) {
 	dawitsCode := api.joinCode(sara, dawit)
 	dawitsPhone := api.join(dawitsCode, "Tecno Spark 10")
 	// A code works once.
-	api.ok(person{}, "POST", "/devices/join", map[string]string{"code": dawitsCode}, 401)
+	api.ok(person{}, "POST", "/devices/join", map[string]string{"code": dawitsCode}, 400)
 	abelsPhone := api.join(api.joinCode(sara, abelID), "")
 	tigistsPhone := api.join(api.joinCode(sara, tigistAdded.id()), "Samsung Galaxy A14")
 	// A manager gets no code: the staff pages need no phone.
@@ -101,12 +101,12 @@ func TestSettingUpACafe(t *testing.T) {
 	dawitIn := api.loginWaiter(dawitsPhone, "1042", "4444")
 	api.ok(sara, "GET", "/branches/"+bole+"/staff", nil, 200)
 
-	// Dawit's old phone joins too, and is removed: its next request is
-	// refused at once, and his own phone is not touched.
+	// Dawit's old phone joins too, and is removed: it is signed out at
+	// once, and his own phone is not touched.
 	oldPhone := api.join(api.joinCode(sara, dawit), "Old phone")
 	fromOldPhone := api.loginWaiter(oldPhone, "1042", "4444")
 	api.ok(sara, "DELETE", "/devices/"+oldPhone.id, nil, 204)
-	if a := api.ok(fromOldPhone, "GET", "/me", nil, 401); a.field2("error", "code") != "device_removed" {
+	if a := api.ok(fromOldPhone, "GET", "/me", nil, 401); a.field("code") != "signed_out" {
 		t.Errorf("the removed phone's next request: %s", a.body)
 	}
 	api.ok(dawitIn, "GET", "/me", nil, 200)
@@ -727,15 +727,6 @@ func (a answer) field(name string) string {
 
 func (a answer) id() string { return a.field("id") }
 
-// field2 is a field of an object in the answer: field2("error", "code").
-func (a answer) field2(object, name string) string {
-	a.t.Helper()
-	var m map[string]map[string]any
-	a.decode(&m)
-	s, _ := m[object][name].(string)
-	return s
-}
-
 // pngPhoto is a small photo of a dish.
 func pngPhoto(t *testing.T) []byte {
 	t.Helper()
@@ -906,7 +897,7 @@ func (c *client) fails(from phone, code, pin string) {
 	if from.secret != "" {
 		body["device_secret"] = from.secret
 	}
-	c.ok(person{}, "POST", "/auth/login/staff", body, 401)
+	c.ok(person{}, "POST", "/auth/login/staff", body, 400)
 }
 
 // phone is a waiter's phone that joined.

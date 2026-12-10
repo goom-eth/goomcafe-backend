@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.6.1
+  version: 0.7.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -38,18 +38,17 @@ info:
 
     ## Errors
 
-    Every answer that is not a success has the same body, `ErrorResponse`:
+    Every answer that is not a success has the same flat body, `ErrorResponse`, as the
+    waiter app's contract has it (0.7.0, GOO-162):
 
     ```json
     {
-      "error": {
-        "code": "validation_failed",
-        "message": "Some fields are not valid.",
-        "request_id": "9f2c1e0a7b3d4c5e8f6a1b2c3d4e5f60",
-        "fields": [
-          { "field": "pin", "code": "too_short", "message": "PIN must be 4 digits." }
-        ]
-      }
+      "code": "validation_failed",
+      "message": "Some fields are not valid.",
+      "request_id": "9f2c1e0a7b3d4c5e8f6a1b2c3d4e5f60",
+      "fields": [
+        { "field": "pin", "code": "too_short", "message": "PIN must be 4 digits." }
+      ]
     }
     ```
 
@@ -58,6 +57,9 @@ info:
     - **`message` is for developers.** It is plain English. Screens do not show it.
     - **`fields`** is present only with `validation_failed`.
     - **`details`** is present only for the codes whose endpoint describes it.
+    - **401 is only ever `signed_out`**: the login ended, and the app goes back to it. A wrong
+      password, PIN or code is a 400 with its own code, so that it is never taken for the end
+      of a login.
 
     The general codes, which any endpoint can return:
 
@@ -65,7 +67,7 @@ info:
     |---|---|---|
     | 400 | `bad_request` | The request cannot be understood |
     | 400 | `invalid_json` | The body is not the JSON this endpoint expects |
-    | 401 | `unauthorized` | Not logged in, or the login is no longer valid |
+    | 401 | `signed_out` | Not logged in, or the login is no longer valid: the app signs out |
     | 403 | `forbidden` | Logged in, but this role or branch may not do it |
     | 404 | `not_found` | No such thing, or not one this caller may see |
     | 405 | `method_not_allowed` | The path exists, the method does not |
@@ -83,9 +85,9 @@ info:
 
     | Status | Code | Meaning |
     |---|---|---|
-    | 401 | `invalid_credentials` | A login, or the owner's current password, is wrong |
-    | 401 | `join_code_invalid` | A phone's one-time code is wrong, used or too old |
-    | 401 | `device_removed` | This waiter phone was removed, or never joined. It must join again |
+    | 400 | `invalid_credentials` | A login, or the owner's current password, is wrong |
+    | 400 | `join_code_invalid` | A phone's one-time code is wrong, used or too old |
+    | 400 | `device_removed` | A login from a waiter phone that was removed, or never joined. It must join again |
     | 409 | `login_taken` | Somebody already has this login code |
     | 409 | `name_taken` | A branch, an area of the branch, or an ingredient of the branch already has this name |
     | 409 | `number_taken` | A table of the branch already has this number |
@@ -144,8 +146,9 @@ info:
       the token was made for. A token therefore stops working **at once** when the person
       is switched off, moved to another branch, or given a new PIN or password. It also
       stops at `expires_at`.
-    - A request with no token, or with one that no longer works, gets 401 `unauthorized`.
-      The screen then shows the login again.
+    - A request with no token, or with one that no longer works, gets 401 `signed_out`.
+      The screen then shows the login again. A waiter phone that was removed is signed out
+      the same way.
     - Wrong logins are limited. After several wrong tries for one login, or from one
       address, the answer is 429 `rate_limited` with a `Retry-After` header, and the wait
       grows with each further try.
@@ -159,7 +162,8 @@ info:
       with every login (`device_secret` in `POST /auth/login/staff`). The token of that
       login belongs to that phone.
     - A manager can remove a phone (`DELETE /devices/{device_id}`). Its next request gets
-      401 `device_removed`, whatever token it holds, and the app shows the joining screen.
+      401 `signed_out`, whatever token it holds; logging in from it again answers
+      `device_removed`, and the app shows the joining screen.
     - Managers and the owner use the staff pages, which need no joining.
 
     ## Who may call what
@@ -548,7 +552,7 @@ paths:
 
         | Status | Code | Meaning |
         |---|---|---|
-        | 401 | `invalid_credentials` | The phone number or the password is wrong |
+        | 400 | `invalid_credentials` | The phone number or the password is wrong |
 
         The answer is the same whether the phone number is unknown, the password is wrong
         or the account is switched off, so that nobody can find out which numbers exist.
@@ -596,8 +600,8 @@ paths:
 
         | Status | Code | Meaning |
         |---|---|---|
-        | 401 | `invalid_credentials` | The code or the PIN is wrong |
-        | 401 | `device_removed` | The code and the PIN are right, and this phone was removed or its secret is not known. The app shows the joining screen |
+        | 400 | `invalid_credentials` | The code or the PIN is wrong |
+        | 400 | `device_removed` | The code and the PIN are right, and this phone was removed or its secret is not known. The app shows the joining screen |
 
         The answer is the same whether the code is unknown, the PIN is wrong or the person
         is switched off. A waiter who sends no `device_secret` also gets
@@ -747,7 +751,7 @@ paths:
 
         | Status | Code | Meaning |
         |---|---|---|
-        | 401 | `invalid_credentials` | `current_password` is wrong |
+        | 400 | `invalid_credentials` | `current_password` is wrong |
       requestBody:
         required: true
         content:
@@ -1251,7 +1255,7 @@ paths:
 
         | Status | Code | Meaning |
         |---|---|---|
-        | 401 | `join_code_invalid` | The code is wrong, used or too old. One answer for all three |
+        | 400 | `join_code_invalid` | The code is wrong, used or too old. One answer for all three |
       security: []
       requestBody:
         required: true
@@ -1310,7 +1314,7 @@ paths:
       x-access-level: manager
       description: |
         For a lost phone, or a waiter who left. The phone's next request gets 401
-        `device_removed`, whatever login it holds. To use it again it joins again.
+        `signed_out`, whatever login it holds. To use it again it joins again.
 
         Removing a phone that is already removed answers `not_found`.
       responses:
@@ -4810,10 +4814,9 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           example:
-            error:
-              code: not_found
-              message: There is nothing at this address.
-              request_id: 9f2c1e0a7b3d4c5e8f6a1b2c3d4e5f60
+            code: not_found
+            message: There is nothing at this address.
+            request_id: 9f2c1e0a7b3d4c5e8f6a1b2c3d4e5f60
 
   schemas:
     Meta:
@@ -7828,9 +7831,6 @@ components:
           format: int64
           minimum: 0
 
-    # --- Errors --------------------------------------------------------------
-
-    # Named ApiError, not Error: Dart and TypeScript both have their own Error.
     StockUnit:
       type: string
       enum: [g, ml, piece, bottle]
@@ -8292,15 +8292,10 @@ components:
           type: integer
           minimum: 0
 
-    ErrorResponse:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error:
-          $ref: "#/components/schemas/ApiError"
+    # --- Errors --------------------------------------------------------------
 
-    ApiError:
+    # Named ErrorResponse, not Error: Dart and TypeScript both have their own Error.
+    ErrorResponse:
       type: object
       additionalProperties: false
       required: [code, message]

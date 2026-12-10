@@ -427,7 +427,7 @@ type answer struct {
 func (a answer) code() apierr.Code {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	return e.Error.Code
+	return e.Code
 }
 
 func (c *cafe) do(who *actor.Actor, method, path string, body any) answer {

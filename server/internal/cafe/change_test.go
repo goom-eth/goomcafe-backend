@@ -63,14 +63,14 @@ type answer struct {
 func (a answer) code() apierr.Code {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	return e.Error.Code
+	return e.Code
 }
 
 func (a answer) fields() map[string]string {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
 	out := map[string]string{}
-	for _, f := range e.Error.Fields {
+	for _, f := range e.Fields {
 		out[f.Field] = f.Code
 	}
 	return out

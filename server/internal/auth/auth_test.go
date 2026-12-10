@@ -151,7 +151,7 @@ type answer struct {
 func (a answer) errorCode() apierr.Code {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	return e.Error.Code
+	return e.Code
 }
 
 func (w *world) do(method, path, token string, body any) answer {
@@ -305,17 +305,17 @@ func TestAWrongLoginGivesOneAnswer(t *testing.T) {
 	}
 	var first string
 	for name, a := range cases {
-		if a.status != http.StatusUnauthorized || a.errorCode() != auth.CodeInvalidCredentials {
+		if a.status != http.StatusBadRequest || a.errorCode() != auth.CodeInvalidCredentials {
 			t.Errorf("%s: status %d body %s", name, a.status, a.body)
 			continue
 		}
 		var e apierr.Body
 		_ = json.Unmarshal(a.body, &e)
 		if first == "" {
-			first = e.Error.Message
+			first = e.Message
 		}
-		if e.Error.Message != first {
-			t.Errorf("%s: its message %q differs from %q", name, e.Error.Message, first)
+		if e.Message != first {
+			t.Errorf("%s: its message %q differs from %q", name, e.Message, first)
 		}
 		if bytes.Contains(a.body, []byte("token")) {
 			t.Errorf("%s: the answer holds a token: %s", name, a.body)
@@ -329,8 +329,8 @@ func TestLoginRequestsAreChecked(t *testing.T) {
 	a := w.do("POST", "/auth/login/staff", "", map[string]string{"code": "  ", "pin": ""})
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	if a.status != http.StatusUnprocessableEntity || e.Error.Code != apierr.CodeValidationFailed || len(e.Error.Fields) != 2 ||
-		e.Error.Fields[0].Field != "code" || e.Error.Fields[1].Field != "pin" || e.Error.Fields[0].Code != "required" {
+	if a.status != http.StatusUnprocessableEntity || e.Code != apierr.CodeValidationFailed || len(e.Fields) != 2 ||
+		e.Fields[0].Field != "code" || e.Fields[1].Field != "pin" || e.Fields[0].Code != "required" {
 		t.Errorf("both fields empty: status %d body %s", a.status, a.body)
 	}
 	a = w.do("POST", "/auth/login/owner", "", map[string]string{"password": ownerPassword})
@@ -397,7 +397,7 @@ func TestNoTokenNoEntry(t *testing.T) {
 		w.h.ServeHTTP(rr, req)
 		var e apierr.Body
 		_ = json.Unmarshal(rr.Body.Bytes(), &e)
-		if rr.Code != http.StatusUnauthorized || e.Error.Code != apierr.CodeUnauthorized {
+		if rr.Code != http.StatusUnauthorized || e.Code != apierr.CodeSignedOut {
 			t.Errorf("%s: status %d body %s", name, rr.Code, rr.Body)
 		}
 		if rr.Header().Get("WWW-Authenticate") != "Bearer" {
@@ -434,7 +434,7 @@ func TestTheDatabaseDecides(t *testing.T) {
 			}
 			w.exec(change, w.waiter)
 			a := w.get("/probe/staff", token)
-			if a.status != http.StatusUnauthorized || a.errorCode() != apierr.CodeUnauthorized {
+			if a.status != http.StatusUnauthorized || a.errorCode() != apierr.CodeSignedOut {
 				t.Errorf("after the change: status %d body %s", a.status, a.body)
 			}
 			// Nobody else is touched.
@@ -567,7 +567,7 @@ func TestTheLogNamesTheCallerByIDOnly(t *testing.T) {
 	// chance. They are looked for in the fields that are neither.
 	chance := map[string]bool{"time": true, "request_id": true, "staff_id": true, "branch_id": true, "duration_ms": true, "bytes": true}
 
-	wantStatus := []float64{200, 401, 200, 403} // login, failed login, probe, forbidden probe
+	wantStatus := []float64{200, 400, 200, 403} // login, failed login, probe, forbidden probe
 	wantCaller := []bool{true, false, true, true}
 	for i, line := range lines {
 		var fields map[string]any
@@ -689,7 +689,7 @@ func TestMe(t *testing.T) {
 	}
 
 	// Nobody logged in is nobody.
-	if a := w.get("/me", ""); a.status != http.StatusUnauthorized || a.errorCode() != apierr.CodeUnauthorized {
+	if a := w.get("/me", ""); a.status != http.StatusUnauthorized || a.errorCode() != apierr.CodeSignedOut {
 		t.Errorf("without a token: status %d body %s", a.status, a.body)
 	}
 	// It reads; it never changes anything.

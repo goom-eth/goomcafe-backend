@@ -80,7 +80,7 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if !passhash.Matches(owner.SecretHash, req.CurrentPassword) {
-			return apierr.New(http.StatusUnauthorized, CodeInvalidCredentials, "The current password is wrong.")
+			return apierr.New(http.StatusBadRequest, CodeInvalidCredentials, "The current password is wrong.")
 		}
 		version, err = q.SetOwnerPassword(ctx, authdb.SetOwnerPasswordParams{ID: owner.ID, SecretHash: hash})
 		if err != nil {

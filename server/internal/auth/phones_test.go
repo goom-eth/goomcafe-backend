@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"goomcafe.et/server/internal/auth"
+	"goomcafe.et/server/internal/platform/apierr"
 )
 
 // GOO-88's "done when", in part: a waiter logs in only from a phone that
@@ -28,8 +29,8 @@ func TestAWaiterLogsInOnlyFromAJoinedPhone(t *testing.T) {
 		{"his phone that was removed", "OLDPHONEOLDPHONEOLDPHONEOL", "1042", pin, string(auth.CodeDeviceRemoved)},
 	} {
 		a := w.loginFrom(c.phone, c.code, c.pin)
-		if a.status != http.StatusUnauthorized || string(a.errorCode()) != c.want {
-			t.Errorf("%s: status %d body %s, want 401 %s", c.name, a.status, a.body, c.want)
+		if a.status != http.StatusBadRequest || string(a.errorCode()) != c.want {
+			t.Errorf("%s: status %d body %s, want 400 %s", c.name, a.status, a.body, c.want)
 		}
 	}
 
@@ -69,10 +70,10 @@ func TestARemovedPhoneIsRefusedAtOnce(t *testing.T) {
 
 	w.exec(`UPDATE staff_devices SET removed_at = now(), removed_by = $2 WHERE id = $1`, w.dawitsPhone, w.manager)
 
-	// Whatever his token, the phone must join again: not log in again.
+	// Whatever his token, the phone is signed out, and must join again.
 	a := w.get("/probe/staff", dawit)
-	if a.status != http.StatusUnauthorized || a.errorCode() != auth.CodeDeviceRemoved {
-		t.Errorf("the next request: status %d body %s, want 401 device_removed", a.status, a.body)
+	if a.status != http.StatusUnauthorized || a.errorCode() != apierr.CodeSignedOut {
+		t.Errorf("the next request: status %d body %s, want 401 signed_out", a.status, a.body)
 	}
 	if a := w.loginStaff("1042", pin); a.errorCode() != auth.CodeDeviceRemoved {
 		t.Errorf("logging in again: status %d body %s, want device_removed", a.status, a.body)

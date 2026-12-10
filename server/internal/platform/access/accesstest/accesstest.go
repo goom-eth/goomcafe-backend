@@ -25,7 +25,7 @@ func As(who *actor.Actor) access.Guard {
 			}
 			return httpx.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 				if who == nil {
-					return apierr.Unauthorized("Log in first.")
+					return apierr.SignedOut("Log in first.")
 				}
 				if !access.Allows(level, who.Role) {
 					return apierr.Forbidden("Your role may not do this.")

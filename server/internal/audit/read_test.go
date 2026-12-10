@@ -91,7 +91,7 @@ func (r reply) page(t *testing.T) audit.Page {
 func (r reply) code() apierr.Code {
 	var e apierr.Body
 	_ = json.Unmarshal(r.body, &e)
-	return e.Error.Code
+	return e.Code
 }
 
 func actions(p audit.Page) []string {

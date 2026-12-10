@@ -180,11 +180,11 @@ func TestServerStartsAndAnswers(t *testing.T) {
 			if err := dec.Decode(&e); err != nil {
 				t.Fatalf("%s: not the error format: %v\n%s", target, err, body)
 			}
-			if resp.StatusCode != want.status || e.Error.Code != want.code {
-				t.Errorf("%s: status %d code %s", target, resp.StatusCode, e.Error.Code)
+			if resp.StatusCode != want.status || e.Code != want.code {
+				t.Errorf("%s: status %d code %s", target, resp.StatusCode, e.Code)
 			}
-			if e.Error.RequestID == "" || e.Error.RequestID != resp.Header.Get("X-Request-ID") {
-				t.Errorf("%s: request_id %q, header %q", target, e.Error.RequestID, resp.Header.Get("X-Request-ID"))
+			if e.RequestID == "" || e.RequestID != resp.Header.Get("X-Request-ID") {
+				t.Errorf("%s: request_id %q, header %q", target, e.RequestID, resp.Header.Get("X-Request-ID"))
 			}
 			if ct := resp.Header.Get("Content-Type"); ct != "application/json; charset=utf-8" {
 				t.Errorf("%s: Content-Type = %q", target, ct)
@@ -201,8 +201,8 @@ func TestServerStartsAndAnswers(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&e); err != nil {
 			t.Fatal(err)
 		}
-		if resp.StatusCode != http.StatusMethodNotAllowed || e.Error.Code != apierr.CodeMethodNotAllowed {
-			t.Errorf("POST meta: status %d code %s", resp.StatusCode, e.Error.Code)
+		if resp.StatusCode != http.StatusMethodNotAllowed || e.Code != apierr.CodeMethodNotAllowed {
+			t.Errorf("POST meta: status %d code %s", resp.StatusCode, e.Code)
 		}
 	})
 
@@ -347,7 +347,7 @@ func TestSetUpThenLogIn(t *testing.T) {
 
 	// Nobody can log in to an empty installation.
 	resp, body := postJSON(t, base+"/api/v1/auth/login/owner", `{"phone":"0911234567","password":"anything at all"}`)
-	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(body), `"invalid_credentials"`) {
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), `"invalid_credentials"`) {
 		t.Fatalf("before setup: status %d body %s", resp.StatusCode, body)
 	}
 

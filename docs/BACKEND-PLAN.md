@@ -924,6 +924,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-10 | The 30-day payer-name purge *(built: the daily job `payments.forget_names`, which empties `payer_name` on payments taken more than 30 days ago, and reads them through the partial index `payments_named` of migration 00019; the trigger already allows only that change)* | E | 12 | Abreham | — | A test proves names older than 30 days are gone. |
 | GOO-17 | Prepare the partner API’s Goom Verify production release *(in the Goom Verify repositories)* | H | 12 | Abreham | — | A release checklist is written and reviewed. |
 | GOO-161 | Payment checks as Goom Verify really checks them *(built, after reading Goom Verify's backend: partner contract draft 2, the fake, the client, migration 00020. The bank tile is the bank paid from, and "Bank to bank" names the bank it went into, `into_bank`; a receipt is used by its bank and number, and a CBE Birr payment into CBE under its twin too; `invalid` carries a reason the waiter can act on; `bank_off`; Goom Verify's six banks, no Awash; one account per bank per branch. Our contract 0.6.1)* | H | 12 | Bethe | — | The partner contract, the fake, the client and the checks agree, and CI passes. |
+| GOO-162 | Refusals as one flat body, and 401 is always signed_out *(built: the waiter app's contract draft answers `{"code", "message"}` and ends the session on any 401; Bethe decided the server answers the app's draft exactly, and the flat body for every endpoint. A wrong password, PIN or join code, and a login from a removed phone, are 400s with their own codes. Contract 0.7.0)* | I | 12 | Bethe | — | The server and the contract agree, and CI passes. |
 
 ### Exit
 
@@ -1283,11 +1284,11 @@ same issues by class (section 2) and phase.
 | **F · Stock and ratings** | — | — | — | — | GOO-47, GOO-48, GOO-55, GOO-53, GOO-93 | — | 5 |
 | **G · Records and reports** | — | GOO-87 | — | — | GOO-49, GOO-62, GOO-94, GOO-95, GOO-134, GOO-135 | — | 7 |
 | **H · Connections** | GOO-18, GOO-71 | GOO-108, GOO-128, GOO-155 | GOO-12, GOO-15, GOO-39, GOO-67, GOO-70 | GOO-112, GOO-120, GOO-17, GOO-161 | — | GOO-46 | 15 |
-| **I · Contract and quality** | GOO-26, GOO-65 | GOO-154 | GOO-96, GOO-97, GOO-99 | GOO-147, GOO-13 | GOO-57 | GOO-9, GOO-41 | 11 |
+| **I · Contract and quality** | GOO-26, GOO-65 | GOO-154 | GOO-96, GOO-97, GOO-99 | GOO-147, GOO-13, GOO-162 | GOO-57 | GOO-9, GOO-41 | 12 |
 | **J · Delivery and operations** | GOO-24, GOO-68 | — | — | — | — | GOO-16, GOO-20, GOO-43, GOO-45, GOO-74, GOO-72, GOO-105, GOO-107, GOO-118, GOO-121 | 12 |
-| **Tasks** | 10 | 12 | 13 | 14 | 13 | 13 | **75** |
+| **Tasks** | 10 | 12 | 13 | 15 | 13 | 13 | **76** |
 
-**Per phase:** B1 10 · B2 12 · B3 13 · B4 14 · B5 13 · B6 13 · 75 in all.
+**Per phase:** B1 10 · B2 12 · B3 13 · B4 15 · B5 13 · B6 13 · 76 in all.
 
 **Per person:** Bethe does 35, Abreham does 35, Bisrat Beriso does 4. Abreham owns all of them.
 

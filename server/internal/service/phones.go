@@ -158,13 +158,13 @@ func (s *Service) phone(r *http.Request) (actor.Guest, error) {
 	}
 	c, err := r.Cookie(phoneCookie)
 	if err != nil || c.Value == "" {
-		return actor.Guest{}, apierr.Unauthorized("Open the table's sticker first.")
+		return actor.Guest{}, apierr.SignedOut("Open the table's sticker first.")
 	}
 	row, err := servicedb.New(s.db).PhoneByCode(r.Context(), servicedb.PhoneByCodeParams{
 		CodeHash: passhash.SHA256(c.Value), Since: s.now().Add(-codeLasts),
 	})
 	if db.IsNoRows(err) {
-		return actor.Guest{}, apierr.Unauthorized("This phone's code has ended. Open the table's sticker again.")
+		return actor.Guest{}, apierr.SignedOut("This phone's code has ended. Open the table's sticker again.")
 	}
 	if err != nil {
 		return actor.Guest{}, err

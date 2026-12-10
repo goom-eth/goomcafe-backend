@@ -35,7 +35,7 @@ func fieldCodes(a answer) map[string]string {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
 	out := map[string]string{}
-	for _, f := range e.Error.Fields {
+	for _, f := range e.Fields {
 		out[f.Field] = f.Code
 	}
 	return out
@@ -70,7 +70,7 @@ func TestTheOwnerChangesHisPassword(t *testing.T) {
 	if got := w.loginOwner("0911234567", newPassword); got.status != http.StatusOK {
 		t.Errorf("log in with the new password: %d", got.status)
 	}
-	if got := w.loginOwner("0911234567", ownerPassword); got.status != http.StatusUnauthorized {
+	if got := w.loginOwner("0911234567", ownerPassword); got.status != http.StatusBadRequest {
 		t.Errorf("log in with the old password: %d", got.status)
 	}
 
@@ -91,7 +91,7 @@ func TestAPasswordChangeNeedsTheCurrentPassword(t *testing.T) {
 	token := w.token(w.loginOwner("0911234567", ownerPassword))
 
 	a := w.do("PUT", "/me/password", token, map[string]string{"current_password": "not it", "new_password": "a new long password"})
-	if a.status != http.StatusUnauthorized || a.errorCode() != auth.CodeInvalidCredentials {
+	if a.status != http.StatusBadRequest || a.errorCode() != auth.CodeInvalidCredentials {
 		t.Errorf("a wrong current password: %d %s", a.status, a.errorCode())
 	}
 	// Nothing changed: the login still works, and so does the password.

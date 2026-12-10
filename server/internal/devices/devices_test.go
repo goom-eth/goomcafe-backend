@@ -89,13 +89,13 @@ type answer struct {
 func (a answer) code() apierr.Code {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	return e.Error.Code
+	return e.Code
 }
 
 func (a answer) message() string {
 	var e apierr.Body
 	_ = json.Unmarshal(a.body, &e)
-	return e.Error.Message
+	return e.Message
 }
 
 // decode reads the body into v, which must take exactly its fields.
@@ -213,7 +213,7 @@ func TestAJoinCodeWorksOnceAndExpires(t *testing.T) {
 	ended := c.join(first.Code, "")
 	wrong := c.join("AAAA-BBBB-CCCC", "")
 	for name, a := range map[string]answer{"used": used, "too old": tooOld, "ended by a newer one": ended, "wrong": wrong} {
-		if a.status != 401 || a.code() != devices.CodeJoinCodeInvalid || a.message() != used.message() {
+		if a.status != 400 || a.code() != devices.CodeJoinCodeInvalid || a.message() != used.message() {
 			t.Errorf("a code %s: status %d body %s", name, a.status, a.body)
 		}
 	}
@@ -252,7 +252,7 @@ func TestACodeForAWaiterWhoChanged(t *testing.T) {
 	c.exec(`UPDATE staff SET active = false WHERE id = $1`, c.dawit)
 	c.exec(`UPDATE staff SET branch_id = $2 WHERE id = $1`, c.hana, c.bole)
 	for name, code := range map[string]string{"switched off": dawits.Code, "moved": hanas.Code} {
-		if a := c.join(code, ""); a.status != 401 || a.code() != devices.CodeJoinCodeInvalid {
+		if a := c.join(code, ""); a.status != 400 || a.code() != devices.CodeJoinCodeInvalid {
 			t.Errorf("a waiter %s: %d %s", name, a.status, a.body)
 		}
 	}
@@ -321,7 +321,7 @@ func TestWrongCodesAreSlowedDown(t *testing.T) {
 	c := newCafe(t)
 	right := c.codeFor(c.asSara, c.dawit)
 	for i := range 10 {
-		if a := c.join("WRONG-CODE-"+string(rune('A'+i)), ""); a.status != 401 {
+		if a := c.join("WRONG-CODE-"+string(rune('A'+i)), ""); a.status != 400 {
 			t.Fatalf("wrong code %d: %d", i+1, a.status)
 		}
 	}
