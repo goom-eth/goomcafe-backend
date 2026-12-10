@@ -7204,7 +7204,7 @@ components:
             "Bank to bank", counts from the first try.
         bank:
           type: string
-          description: The tile's `code`: the receipt's bank, where the payer paid from
+          description: "The tile's `code`: the receipt's bank, where the payer paid from"
         into_bank:
           type: string
           description: |
