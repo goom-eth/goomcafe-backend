@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/payments/paymentsdb"
 	"goomcafe.et/server/internal/platform/db"
 )
@@ -32,4 +33,23 @@ func (p *Payments) Owed(ctx context.Context, tx db.Tx, visit uuid.UUID) (Bill, *
 		return Bill{}, nil, err
 	}
 	return b, &g, nil
+}
+
+// BillChanged is a change of what an open visit owes made by live service,
+// as when the waiter app takes a confirmed line off: the visit's payee is
+// told (bill.changed), and settled, by by, when it was paid in part and
+// owes nothing now. The caller holds the visit's table's lock; the
+// payee's other tables are locked here. It returns the events, for the
+// caller to record.
+func (p *Payments) BillChanged(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error) {
+	q := paymentsdb.New(tx)
+	v, err := q.GetVisit(ctx, visit)
+	if err != nil {
+		return nil, err
+	}
+	pe, err := lockOwn(ctx, q, v)
+	if err != nil {
+		return nil, err
+	}
+	return p.billChanged(ctx, tx, pe, by)
 }

@@ -297,8 +297,9 @@ info:
     - **A line changes** while the waiter helps the guest (decided by Bisrat Beriso, 10
       Dec 2026). A line that waits takes any number from 1 to 99, and 0 takes it off: it
       is refused as `other`, and the app's screens no longer show it. A confirmed line
-      only goes down and the bill follows; 0 cancels it as "Not available". A line holds
-      up to 99 (it was 50); a guest's order still sends at most 50 of a line.
+      only goes down and the bill follows; 0 cancels it as "Not available". A bill paid
+      in part that a smaller line brings to 0 is settled, as after a discount. A line
+      holds up to 99 (it was 50); a guest's order still sends at most 50 of a line.
 
     ### The open line
 
@@ -1125,8 +1126,10 @@ paths:
       x-access-level: staff
       description: |
         See "A line changes" at the top. The guest's phone and every waiter's screen are
-        told (`order.changed`). An order that waits with no line left is refused
-        (`order.refused`). Setting the number the line has changes nothing.
+        told (`order.changed`); a confirmed line's change of the bill too (`bill.changed`,
+        and `visit.settled` when it settles the visit). An order that waits with no line
+        left is refused (`order.refused`). Setting the number the line has changes
+        nothing.
 
         Own error codes:
 

@@ -52,11 +52,14 @@ func noItem() error {
 	return apierr.New(http.StatusNotFound, CodeNoItem, "There is no such item on your branch's menu.")
 }
 
-// Bills is what live service asks paying: what a visit still owes, or its
-// group's when it pays together. Paying is made after live service, so app
-// gives it with UseBills.
+// Bills is what live service asks paying of an open visit's bill: what it
+// still owes, or its group's when it pays together; and, once live service
+// changed it, the events that follow (bill.changed, and the settling of a
+// bill paid in part that now owes nothing). Paying is made after live
+// service, so app gives it with UseBills.
 type Bills interface {
 	Left(ctx context.Context, tx db.Tx, visit uuid.UUID) (int64, error)
+	Changed(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error)
 }
 
 // UseBills gives live service what paying says a visit owes.
@@ -172,7 +175,8 @@ type appLineBody struct {
 //   - A confirmed line only goes down, and the bill follows: more of it is
 //     already_confirmed, since that is a new order. 0 cancels it as "not
 //     available". A change that would take the bill below what is paid is
-//     already_paid.
+//     already_paid; one that brings a bill paid in part to 0 settles it, as
+//     a discount does.
 //
 // A line refused or cancelled, or of an order the table's screen no longer
 // shows, is no_order.
@@ -214,11 +218,15 @@ func (s *Service) changeLine(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		var details audit.Details
+		var billed []events.Event // what paying says follows
 		switch {
 		case order.State == stateWaiting && line.State == stateWaiting:
 			details, err = changeWaiting(ctx, q, line, qty)
 		case order.State == stateConfirmed && line.State == stateConfirmed:
 			details, err = s.lessOfConfirmed(ctx, tx, q, table, order, line, qty, a.StaffID)
+			if err == nil && details != nil {
+				billed, err = s.bills.Changed(ctx, tx, *order.VisitID, a.StaffID)
+			}
 		default:
 			return noOrder()
 		}
@@ -250,10 +258,11 @@ func (s *Service) changeLine(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		return s.record(ctx, tx, events.Event{
+		changed := events.Event{
 			Kind: eventOrderChanged, BranchID: table.BranchID, TableID: table.ID,
 			VisitID: deref(order.VisitID), OrderID: order.ID, To: to,
-		})
+		}
+		return s.record(ctx, tx, append([]events.Event{changed}, billed...)...)
 	})
 	if err != nil {
 		return appTable(err)

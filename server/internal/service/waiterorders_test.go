@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/platform/actor"
 	"goomcafe.et/server/internal/platform/apierr"
 	"goomcafe.et/server/internal/platform/db"
@@ -25,6 +26,11 @@ func (b bills) Left(_ context.Context, _ db.Tx, visit uuid.UUID) (int64, error) 
 		return left, nil
 	}
 	return 1 << 40, nil
+}
+
+// Changed tells nobody: paying's own events are its tests'.
+func (b bills) Changed(context.Context, db.Tx, uuid.UUID, uuid.UUID) ([]events.Event, error) {
+	return nil, nil
 }
 
 // app calls a waiter app route with its Idempotency-Key ("" for none), and
