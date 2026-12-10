@@ -405,3 +405,46 @@ func TestReplacingASticker(t *testing.T) {
 		t.Error("a refused request changed the code")
 	}
 }
+
+// GOO-125, the server's part: the sheet lists a sticker for each table that
+// is switched on, by number, and each one opens its own table.
+func TestTheStickerSheet(t *testing.T) {
+	c := newCafe(t)
+	hall := c.area(c.asSara, c.bole, map[string]any{"name": "Hall"})
+	for _, n := range []int{3, 1, 2} {
+		c.table(c.asSara, c.bole, hall.ID, n)
+	}
+	off := c.table(c.asSara, c.bole, hall.ID, 4)
+	c.must(c.asSara, "PATCH", "/tables/"+off.ID.String(), map[string]any{"active": false}, 200)
+	piassaHall := c.area(c.asMeron, c.piassa, map[string]any{"name": "Hall"})
+	c.table(c.asMeron, c.piassa, piassaHall.ID, 9)
+
+	path := "/branches/" + c.bole.String() + "/stickers"
+	var sheet tables.StickerList
+	c.must(c.asSara, "GET", path, nil, 200).decode(&sheet)
+	var numbers []int32
+	for _, s := range sheet.Stickers {
+		numbers = append(numbers, s.Number)
+		if s.AreaID != hall.ID {
+			t.Errorf("table %d: area %s, want the Hall", s.Number, s.AreaID)
+		}
+		code, found := strings.CutPrefix(s.URL, publicURL+"/t/")
+		if !found || code != c.stickerCode(s.TableID) {
+			t.Errorf("table %d: the sticker opens %s", s.Number, s.URL)
+			continue
+		}
+		var opened guest.Table
+		c.must(nil, "GET", "/guest/tables/"+code, nil, 200).decode(&opened)
+		if opened.Table.Number != s.Number {
+			t.Errorf("table %d's sticker opens table %d", s.Number, opened.Table.Number)
+		}
+	}
+	if want := []int32{1, 2, 3}; !reflect.DeepEqual(numbers, want) {
+		t.Errorf("the sheet has the tables %v, want %v", numbers, want)
+	}
+
+	// The codes are for managers.
+	c.must(c.asDawit, "GET", path, nil, 403)
+	c.must(c.asMeron, "GET", path, nil, 404)
+	c.must(c.asOwner, "GET", path, nil, 200)
+}

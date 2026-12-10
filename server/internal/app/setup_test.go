@@ -134,6 +134,26 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("table 7's sticker opens table %d", opened.Table.Number)
 	}
 
+	// The sticker sheet: 12 stickers, each opening its own table (GOO-125,
+	// the server's part; the manager's page prints it).
+	var sheet struct {
+		Stickers []struct {
+			Number int    `json:"number"`
+			URL    string `json:"url"`
+		} `json:"stickers"`
+	}
+	api.ok(sara, "GET", "/branches/"+bole+"/stickers", nil, 200).decode(&sheet)
+	if len(sheet.Stickers) != 12 {
+		t.Errorf("the sticker sheet has %d stickers, want 12", len(sheet.Stickers))
+	}
+	for _, s := range sheet.Stickers {
+		_, code, _ := strings.Cut(s.URL, "/t/")
+		api.ok(person{}, "GET", "/guest/tables/"+code, nil, 200).decode(&opened)
+		if opened.Table.Number != s.Number {
+			t.Errorf("table %d's sticker opens table %d", s.Number, opened.Table.Number)
+		}
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)

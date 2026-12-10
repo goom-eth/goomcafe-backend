@@ -90,3 +90,11 @@ RETURNING id, branch_id, area_id, number, active;
 UPDATE tables
 SET sticker_code = $2
 WHERE id = $1;
+
+-- name: ListStickers :many
+-- What to print: the tables of a branch that are switched on, by number,
+-- with their codes.
+SELECT id, branch_id, area_id, number, active, sticker_code
+FROM tables
+WHERE branch_id = $1 AND active
+ORDER BY number;
