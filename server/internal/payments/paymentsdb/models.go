@@ -54,6 +54,7 @@ type Payment struct {
 	MovedAt        *time.Time
 	MoveReason     *string
 	PayGroupID     *uuid.UUID
+	IntoBank       *string
 }
 
 type PrintedReceipt struct {

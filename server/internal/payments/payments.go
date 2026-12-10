@@ -211,6 +211,7 @@ type Payment struct {
 	RoundingCents int64      `json:"rounding_cents"`
 	TipCents      int64      `json:"tip_cents"`
 	Bank          *string    `json:"bank"`
+	IntoBank      *string    `json:"into_bank"`
 	Reference     *string    `json:"reference"`
 	PaidAt        *time.Time `json:"paid_at"`
 	PayerName     *string    `json:"payer_name"`
@@ -231,7 +232,7 @@ func payment(row paymentsdb.Payment) Payment {
 	out := Payment{
 		ID: row.ID, VisitID: row.VisitID, PayGroupID: row.PayGroupID, Kind: row.Kind,
 		AmountCents: row.AmountCents, SalesCents: row.SalesCents, RoundingCents: row.RoundingCents, TipCents: row.TipCents,
-		Bank: row.Bank, Reference: row.Reference, PaidAt: row.PaidAt, PayerName: row.PayerName,
+		Bank: row.Bank, IntoBank: row.IntoBank, Reference: row.Reference, PaidAt: row.PaidAt, PayerName: row.PayerName,
 		TakenBy: row.TakenBy, TakenAt: row.TakenAt,
 	}
 	if row.MovedPaymentID != nil {

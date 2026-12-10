@@ -7,8 +7,12 @@
 //
 // The tiles are Goom Verify's list of the banks it checks, which Refresh
 // asks for every minute, so that a bank that goes down shows as down
-// within a minute. When Goom Verify cannot be reached, the tiles are the
-// list last heard, with when.
+// within a minute. A bank whose receipts Goom Verify no longer checks
+// (off) shows as down too. When Goom Verify cannot be reached, the tiles
+// are the list last heard, with when.
+//
+// As Goom Verify holds them, the owner keeps at most one account per bank
+// for each branch, and one per bank for the whole cafe.
 //
 // The accounts are the owner's. Each change is one more version of the
 // list, written to the audit log and sent to Goom Verify at once; while
@@ -170,7 +174,7 @@ func (b *Banks) Refresh(ctx context.Context) error {
 	seen := map[string]bool{}
 	for _, bank := range list.Banks {
 		if bank.Code == "" || len(bank.Code) > 64 || bank.Name == "" || seen[bank.Code] ||
-			(bank.Kind != "bank" && bank.Kind != "wallet") || (bank.Status != "working" && bank.Status != "down") {
+			(bank.Kind != "bank" && bank.Kind != "wallet") || (bank.Status != "working" && bank.Status != "down" && bank.Status != "off") {
 			return fmt.Errorf("banks: Goom Verify's list has a bank that is not as its contract says; the list last heard stays")
 		}
 		seen[bank.Code] = true
@@ -182,7 +186,7 @@ func (b *Banks) Refresh(ctx context.Context) error {
 		}
 		for i, bank := range list.Banks {
 			if err := q.AddBank(ctx, banksdb.AddBankParams{
-				Code: bank.Code, Name: bank.Name, Kind: bank.Kind, Down: bank.Status == "down", Position: int32(i),
+				Code: bank.Code, Name: bank.Name, Kind: bank.Kind, Down: bank.Status != "working", Position: int32(i),
 			}); err != nil {
 				return err
 			}
@@ -291,7 +295,8 @@ func (b *Banks) replaceAccounts(w http.ResponseWriter, r *http.Request) error {
 
 // check refuses a list that is not as the contract says: too long, a bank
 // that is not one of Goom Verify's, a number that is not digits, a branch
-// that does not exist, or the same account twice.
+// that does not exist, the same account twice, or two accounts at one bank
+// for the same branch (or for the whole cafe).
 func (b *Banks) check(ctx context.Context, list []BankAccount) error {
 	var v valid.Fields
 	if list == nil {
@@ -327,6 +332,7 @@ func (b *Banks) check(ctx context.Context, list []BankAccount) error {
 	}
 
 	seen := map[string]bool{}
+	perBank := map[string]bool{}
 	for i, a := range list {
 		at := "accounts." + strconv.Itoa(i) + "."
 		if !known[a.Bank] {
@@ -338,10 +344,17 @@ func (b *Banks) check(ctx context.Context, list []BankAccount) error {
 		if a.BranchID != nil && !exists[*a.BranchID] {
 			v.Add(at+"branch_id", "unknown_branch", "There is no such branch.")
 		}
+		whose := "cafe " + a.Bank
+		if a.BranchID != nil {
+			whose = a.BranchID.String() + " " + a.Bank
+		}
 		if seen[a.Bank+" "+a.Number] {
 			v.Add(at+"number", "duplicate", "This account is already in the list.")
+		} else if perBank[whose] {
+			v.Add(at+"bank", "duplicate_bank", "Goom Verify keeps one account per bank for each branch, and one for the whole cafe.")
 		}
 		seen[a.Bank+" "+a.Number] = true
+		perBank[whose] = true
 	}
 	return v.Err()
 }

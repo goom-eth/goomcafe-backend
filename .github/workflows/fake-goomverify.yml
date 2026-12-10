@@ -56,7 +56,7 @@ jobs:
             http://127.0.0.1:8090/partner/v1/banks | jq --exit-status '.banks | length > 0'
           curl --fail --silent --show-error --header "Authorization: Bearer fake-partner-key" \
             --header "Content-Type: application/json" \
-            --data '{"branch_id":"3f8e2c1a-6b7d-4e9f-a0b1-c2d3e4f5a6b7","provider":"telebirr","channel":"typed","query_ref":"NF24ABC123"}' \
+            --data '{"branch_id":"3f8e2c1a-6b7d-4e9f-a0b1-c2d3e4f5a6b7","from_bank":"telebirr","channel":"typed","query_ref":"NF24ABC123"}' \
             http://127.0.0.1:8090/partner/v1/check | jq --exit-status '.result == "not_found"'
           docker exec fake /fake-goomverify healthcheck
           docker logs fake

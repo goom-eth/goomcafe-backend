@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.6.0
+  version: 0.6.1
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -343,7 +343,8 @@ info:
       | `old_receipt` | The receipt is too old, with when it was paid |
       | `bank_slow` | "Try again" |
       | `bank_down` | The bank is down: take cash, or mark "paid, not checked" |
-      | `invalid` | Not a receipt of this bank, with a plain message |
+      | `bank_off` | Goom Verify no longer checks this bank's receipts: take cash, or mark "paid, not checked" |
+      | `invalid` | The receipt cannot be checked as it was sent (not one of this bank's numbers, the QR or the payer's phone is needed, …), with Goom Verify's plain message |
       | `checks_off` | Payment checks are off for the cafe: take cash, or mark "paid, not checked" |
       | `over_limit` | The cafe used its checks for this hour: "try again" in a moment |
       | `unreachable` | Goom Verify did not answer: "try again" |
@@ -351,8 +352,12 @@ info:
     - Only `verified` changes anything.
     - When Goom Verify refuses the cafe's key (replaced, or sent from another address), the
       answer is `checks_off`, and the server logs why, for the owner.
+    - **The bank** of a check is the receipt's: where the payer paid from, the waiter's tile,
+      as in Goom Verify (0.6.1, GOO-161). "Bank to bank" names the bank of the cafe's account
+      it went into (`into_bank`). Without it, Goom Verify looks through the cafe's accounts.
     - **A receipt pays once** in the whole cafe. The same bank and reference again answers
-      `already_used`.
+      `already_used`. A payment with two numbers (CBE Birr into CBE also has CBE's) is used
+      under both.
     - **The 2-hour rule counts from the first try.** The server keeps the time of a
       `client_id`'s first try. Sending it again, after "try again" or as "Bank to bank", counts
       from that time, for 30 minutes.
@@ -3267,7 +3272,7 @@ paths:
         - `client_id` is made by the phone, once per receipt. Sending it again answers the
           first payment when the first check was `verified`. Otherwise it checks again,
           counting the 2-hour rule from the first try: after "try again", or as "Bank to
-          bank" with `from_bank`.
+          bank" with `into_bank`.
         - It is limited per waiter: 429 `rate_limited`.
 
         Own error codes:
@@ -3333,7 +3338,7 @@ paths:
       x-access-level: staff
       description: |
         Cash, with the amount the waiter received, or "paid, not checked", naming the bank
-        the guest says they paid into. Either is credited to the caller and split like a
+        the guest says they paid from. Either is credited to the caller and split like a
         bank-checked payment (point 19 of the backend plan, as suggested). At 0 the visit is
         settled.
 
@@ -3776,10 +3781,11 @@ paths:
       summary: The bank tiles
       x-access-level: staff
       description: |
-        Every bank and wallet Goom Verify checks, as the server last heard it: for the
-        payment screen's tiles, and for the payer's bank in "Bank to bank". `ours` marks the
-        banks where the branch or the cafe has an account: only those can be paid into. A
-        bank that is `down` answers every check with `bank_down`.
+        Every bank and wallet Goom Verify checks, as the server last heard it: the payment
+        screen's tiles, the bank a payer paid from. `ours` marks the banks where the branch or
+        the cafe has an account: only those can be named as the bank it went into ("Bank to
+        bank"). A bank that is `down` answers every check with `bank_down`; one Goom Verify no
+        longer checks is `down` too, and answers `bank_off`.
 
         The server asks Goom Verify every minute. When it cannot reach it, the list is the
         last one heard, with its `checked_at`.
@@ -3793,17 +3799,17 @@ paths:
               example:
                 banks:
                   - code: cbe
-                    name: Commercial Bank of Ethiopia
+                    name: CBE
                     kind: bank
                     down: false
                     ours: true
                   - code: telebirr
-                    name: telebirr
+                    name: Telebirr
                     kind: wallet
                     down: false
                     ours: true
-                  - code: awash
-                    name: Awash Bank
+                  - code: dashen
+                    name: Dashen Bank
                     kind: bank
                     down: true
                     ours: false
@@ -3854,7 +3860,7 @@ paths:
 
         | Status | Code | Meaning |
         |---|---|---|
-        | 422 | `validation_failed` | A bank that is not one of Goom Verify's, a branch that does not exist, or the same account twice |
+        | 422 | `validation_failed` | A bank that is not one of Goom Verify's, a branch that does not exist, the same account twice, or a second account at one bank for the same branch or for the whole cafe (`duplicate_bank`): Goom Verify holds one |
       requestBody:
         required: true
         content:
@@ -7063,7 +7069,7 @@ components:
       enum: [bank_checked, cash, not_checked]
       description: |
         `bank_checked`: a receipt Goom Verify verified. `cash`. `not_checked`: the guest says
-        they paid into a bank, and it was not checked. It is never counted or shown as
+        they paid with a bank or wallet, and it was not checked. It is never counted or shown as
         bank-checked.
 
     Payment:
@@ -7109,7 +7115,15 @@ components:
         bank:
           type: string
           nullable: true
-          description: The bank's code, for `bank_checked` and `not_checked`. `null` for cash
+          description: |
+            The code of the bank the money came from (the receipt's), for `bank_checked` and
+            `not_checked`. `null` for cash
+        into_bank:
+          type: string
+          nullable: true
+          description: |
+            `bank_checked`: the code of the bank of the cafe's account the money reached, when it
+            is not `bank` ("Bank to bank"). `null` otherwise
         reference:
           type: string
           nullable: true
@@ -7175,7 +7189,7 @@ components:
           description: What the waiter received, or what the guest says they paid
         bank:
           type: string
-          description: "`not_checked` only: the tile's `code` of the bank the guest paid into"
+          description: "`not_checked` only: the tile's `code` of the bank the guest paid from"
 
     ReceiptCheck:
       type: object
@@ -7190,7 +7204,12 @@ components:
             "Bank to bank", counts from the first try.
         bank:
           type: string
-          description: The tile's `code`, of a bank that is `ours`. For "Bank to bank", the bank the money went into
+          description: "The tile's `code`: the receipt's bank, where the payer paid from"
+        into_bank:
+          type: string
+          description: |
+            "Bank to bank": the `code` of a bank that is `ours`, where the money went, when it is
+            not `bank`. Without it, Goom Verify looks through the cafe's accounts
         channel:
           type: string
           enum: [qr, photo, typed]
@@ -7199,18 +7218,11 @@ components:
           type: string
           minLength: 1
           maxLength: 512
-          description: What was scanned or typed, as it was
-        ocr_ref:
-          type: string
-          maxLength: 512
-          description: With `photo`, what the phone read from the photo
-        from_bank:
-          type: string
-          description: '"Bank to bank": the `code` of the bank the payer paid from'
+          description: What was scanned, read from a photo or typed, as it was. A CBE or CBE Birr QR link is sent whole
 
     CheckResult:
       type: string
-      enum: [verified, already_used, not_found, wrong_account, old_receipt, bank_slow, bank_down, invalid, checks_off, over_limit, unreachable]
+      enum: [verified, already_used, not_found, wrong_account, old_receipt, bank_slow, bank_down, bank_off, invalid, checks_off, over_limit, unreachable]
       description: What a check found. See "A check answers; it does not fail" above
 
     CheckAnswer:
@@ -7434,10 +7446,10 @@ components:
           enum: [bank, wallet]
         down:
           type: boolean
-          description: The bank is down. A check answers `bank_down`
+          description: The bank is down (a check answers `bank_down`), or Goom Verify no longer checks it (`bank_off`)
         ours:
           type: boolean
-          description: The branch or the cafe has an account there, so it can be paid into
+          description: The branch or the cafe has an account there, so it can be named as the bank the money went into
 
     BankList:
       type: object

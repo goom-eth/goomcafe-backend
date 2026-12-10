@@ -25,11 +25,25 @@ type fake struct {
 	url string
 }
 
+// start starts a fake that holds the branch's telebirr account and the
+// cafe's CBE account.
 func start(t *testing.T) *fake {
 	t.Helper()
 	srv := httptest.NewServer(fakegv.New(fakegv.Options{Now: func() time.Time { return now }}))
 	t.Cleanup(srv.Close)
-	return &fake{t: t, url: srv.URL}
+	f := &fake{t: t, url: srv.URL}
+	f.accounts([]map[string]any{
+		{"branch_id": branch, "bank": "telebirr", "number": "0911234567"},
+		{"branch_id": nil, "bank": "cbe", "number": "1000123456789"},
+	})
+	return f
+}
+
+func (f *fake) accounts(list []map[string]any) {
+	f.t.Helper()
+	if got := f.call("PUT", "/partner/v1/accounts", fakegv.DefaultKey, map[string]any{"accounts": list}); got.status != 200 {
+		f.t.Fatalf("PUT accounts: %d %s", got.status, got.body)
+	}
 }
 
 type reply struct {
@@ -87,7 +101,7 @@ func (f *fake) check(req map[string]any) fakegv.CheckResult {
 }
 
 func receipt(ref string) map[string]any {
-	return map[string]any{"branch_id": branch, "provider": "telebirr", "channel": "qr", "query_ref": ref}
+	return map[string]any{"branch_id": branch, "from_bank": "telebirr", "channel": "qr", "query_ref": ref}
 }
 
 func (r reply) code() string {
@@ -105,9 +119,12 @@ func (r reply) code() string {
 func TestEveryAnswerFromTheNumber(t *testing.T) {
 	f := start(t)
 	f.switchOn("PUT", "/_fake/banks/dashen", map[string]any{"down": true})
+	f.switchOn("PUT", "/_fake/banks/mpesa", map[string]any{"off": true})
 
 	dashen := receipt("FT24ABC123")
-	dashen["provider"] = "dashen"
+	dashen["from_bank"] = "dashen"
+	mpesa := receipt("FT24ABC123")
+	mpesa["from_bank"] = "mpesa"
 	tooShort := receipt("FT24")
 	for _, c := range []struct {
 		name string
@@ -123,10 +140,14 @@ func TestEveryAnswerFromTheNumber(t *testing.T) {
 		{"BAD", receipt("BAD24ABC123"), fakegv.Invalid},
 		{"not a number's shape", tooShort, fakegv.Invalid},
 		{"a bank that is down", dashen, fakegv.BankDown},
+		{"a bank that is off", mpesa, fakegv.BankOff},
 	} {
 		if got := f.check(c.req).Result; got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
+	}
+	if got := f.check(receipt("BAD24ABC123")); got.Reason == nil || *got.Reason != fakegv.WrongShape || got.Message == nil {
+		t.Errorf("BAD: reason %v, message %v", got.Reason, got.Message)
 	}
 }
 
@@ -143,19 +164,53 @@ func TestAVerifiedReceipt(t *testing.T) {
 	if got.PaidAt == nil || !got.PaidAt.Before(now) || now.Sub(*got.PaidAt) > 30*time.Minute {
 		t.Errorf("paid at %v, want a little before %v", got.PaidAt, now)
 	}
-	if got.LandedBank != nil || got.Message != nil {
-		t.Errorf("landed_bank %v, message %v: want null", got.LandedBank, got.Message)
+	if got.LandedBank != nil || got.Reason != nil || got.Message != nil || got.Twin != nil {
+		t.Errorf("landed_bank %v, reason %v, message %v, twin %v: want null", got.LandedBank, got.Reason, got.Message, got.Twin)
 	}
 
 	// Without an ending, 100.00.
 	if got := f.check(receipt("CK11ABC124")); *got.AmountCents != 10000 {
 		t.Errorf("no ending pays %d cents, want 10000", *got.AmountCents)
 	}
-	// An Abyssinia QR is marked as such.
+	// An Abyssinia QR alone, for money into another bank of the cafe; into
+	// the cafe's Abyssinia account, the bank is asked.
 	abyssinia := receipt("FT24ABC125")
-	abyssinia["provider"] = "abyssinia"
-	if got := f.check(abyssinia); got.Source != "abyssinia_qr" {
-		t.Errorf("Abyssinia QR: source %q", got.Source)
+	abyssinia["from_bank"] = "abyssinia"
+	if got := f.check(abyssinia); got.Source != "abyssinia_qr" || got.ReceivedInto.Bank != "cbe" {
+		t.Errorf("Abyssinia QR into CBE: source %q, into %+v", got.Source, got.ReceivedInto)
+	}
+	f.accounts([]map[string]any{{"branch_id": nil, "bank": "abyssinia", "number": "12345678"}})
+	if got := f.check(abyssinia); got.Source != "bank" || got.ReceivedInto.Bank != "abyssinia" {
+		t.Errorf("Abyssinia QR into Abyssinia: source %q, into %+v", got.Source, got.ReceivedInto)
+	}
+}
+
+// CBE Birr money into CBE has two numbers: the twin is CBE's.
+func TestATwin(t *testing.T) {
+	f := start(t)
+	birr := receipt("CB11ABC123-860")
+	birr["from_bank"], birr["to_bank"] = "cbe_birr", "cbe"
+	got := f.check(birr)
+	if got.Result != fakegv.Verified || got.Twin == nil || *got.Twin != (fakegv.Twin{Bank: "cbe", Reference: "FTCB11ABC123"}) {
+		t.Errorf("CBE Birr into CBE: %s, twin %+v", got.Result, got.Twin)
+	}
+}
+
+// With no account the receipt can be looked up against, there is nothing to
+// verify.
+func TestNoAccount(t *testing.T) {
+	f := start(t)
+	f.accounts([]map[string]any{})
+	got := f.check(receipt("FT24ABC123"))
+	if got.Result != fakegv.Invalid || got.Reason == nil || *got.Reason != fakegv.NoAccount {
+		t.Errorf("no accounts: %s, reason %v", got.Result, got.Reason)
+	}
+	// Bank to bank, into a bank where the cafe has no account.
+	f.accounts([]map[string]any{{"branch_id": nil, "bank": "cbe", "number": "1000123456789"}})
+	into := receipt("FT24ABC123")
+	into["to_bank"] = "dashen"
+	if got := f.check(into); got.Result != fakegv.Invalid || *got.Reason != fakegv.NoAccount {
+		t.Errorf("into Dashen, with no account there: %s, reason %v", got.Result, got.Reason)
 	}
 }
 
@@ -174,10 +229,6 @@ func TestNeverAlreadyUsed(t *testing.T) {
 // as "Bank to bank", it is verified.
 func TestBankToBank(t *testing.T) {
 	f := start(t)
-	f.call("PUT", "/partner/v1/accounts", fakegv.DefaultKey, map[string]any{"accounts": []map[string]any{
-		{"branch_id": branch, "bank": "telebirr", "number": "0911234567"},
-		{"branch_id": branch, "bank": "cbe", "number": "1000123456789"},
-	}})
 
 	first := f.check(receipt("OB24AAA999"))
 	if first.Result != fakegv.WrongAccount || first.LandedBank == nil || *first.LandedBank != "cbe" {
@@ -185,16 +236,21 @@ func TestBankToBank(t *testing.T) {
 	}
 
 	again := receipt("OB24AAA999")
-	again["from_bank"], again["to_bank"], again["provider"] = "telebirr", "cbe", "cbe"
+	again["to_bank"] = "cbe"
 	second := f.check(again)
 	if second.Result != fakegv.Verified || second.FromBank != "telebirr" ||
 		!reflect.DeepEqual(second.ReceivedInto, &fakegv.ReceivedInto{Bank: "cbe", Number: "1000123456789"}) {
 		t.Errorf("Bank to bank: %+v", second)
 	}
 
-	// "WA" is someone else's account: nowhere to go.
+	// "WA" is someone else's account: nowhere to go. So is "OB" when the
+	// cafe has no account at another bank.
 	if got := f.check(receipt("WA24AAA999")); got.LandedBank != nil {
 		t.Errorf("WA landed at %v, want null", *got.LandedBank)
+	}
+	f.accounts([]map[string]any{{"branch_id": branch, "bank": "telebirr", "number": "0911234567"}})
+	if got := f.check(receipt("OB24AAA999")); got.Result != fakegv.WrongAccount || got.LandedBank != nil {
+		t.Errorf("OB with one bank: %s, landed at %v", got.Result, got.LandedBank)
 	}
 }
 
@@ -292,8 +348,12 @@ func TestBanks(t *testing.T) {
 		t.Errorf("at the start: %v", got)
 	}
 	f.switchOn("PUT", "/_fake/banks/dashen", map[string]any{"down": true})
-	if got := statusOf(); got["dashen"] != "down" || got["cbe"] != "working" {
-		t.Errorf("Dashen down: %v", got)
+	f.switchOn("PUT", "/_fake/banks/mpesa", map[string]any{"off": true})
+	if got := statusOf(); got["dashen"] != "down" || got["mpesa"] != "off" || got["cbe"] != "working" {
+		t.Errorf("Dashen down, M-PESA off: %v", got)
+	}
+	if got := statusOf(); len(got) != 6 || got["awash"] != "" {
+		t.Errorf("Goom Verify's six banks: %v", got)
 	}
 	f.switchOn("POST", "/_fake/reset", nil)
 	if got := statusOf(); got["dashen"] != "working" {
@@ -306,14 +366,10 @@ func TestBanks(t *testing.T) {
 
 func TestAccounts(t *testing.T) {
 	f := start(t)
-	accounts := []map[string]any{
+	f.accounts([]map[string]any{
 		{"branch_id": nil, "bank": "cbe", "number": "1000123456789"},
 		{"branch_id": branch, "bank": "telebirr", "number": "0911234567"},
-	}
-	got := f.call("PUT", "/partner/v1/accounts", fakegv.DefaultKey, map[string]any{"accounts": accounts})
-	if got.status != 200 {
-		t.Fatalf("PUT accounts: %d %s", got.status, got.body)
-	}
+	})
 
 	held := f.call("GET", "/_fake/accounts", "", nil)
 	var body struct {
@@ -329,7 +385,7 @@ func TestAccounts(t *testing.T) {
 		t.Errorf("into the branch's telebirr: %+v", got)
 	}
 	cbe := receipt("FT24ABC123")
-	cbe["provider"] = "cbe"
+	cbe["from_bank"] = "cbe"
 	if got := f.check(cbe).ReceivedInto; *got != (fakegv.ReceivedInto{Bank: "cbe", Number: "1000123456789"}) {
 		t.Errorf("into the cafe's CBE: %+v", got)
 	}
@@ -394,10 +450,13 @@ func TestRequestsAreChecked(t *testing.T) {
 	}{
 		{"no branch", with(map[string]any{"branch_id": nil})},
 		{"a branch that is not an ID", with(map[string]any{"branch_id": "Bole"})},
-		{"an unknown bank", with(map[string]any{"provider": "nobank"})},
+		{"no bank", with(map[string]any{"from_bank": nil})},
+		{"an unknown bank", with(map[string]any{"from_bank": "nobank"})},
+		{"into the same bank", with(map[string]any{"to_bank": "telebirr"})},
+		{"into an unknown bank", with(map[string]any{"to_bank": "nobank"})},
 		{"no channel", with(map[string]any{"channel": nil})},
 		{"no number", with(map[string]any{"query_ref": " "})},
-		{"from without to", with(map[string]any{"from_bank": "cbe"})},
+		{"the old field", with(map[string]any{"provider": "telebirr"})},
 		{"scanned an hour ago", with(map[string]any{"scanned_at": now.Add(-time.Hour)})},
 		{"an unknown field", with(map[string]any{"amount": 860})},
 		{"no body", nil},

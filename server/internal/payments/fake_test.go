@@ -1,6 +1,7 @@
 package payments_test
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -19,7 +20,14 @@ import (
 func againstTheFake(t *testing.T) (*cafe, *faketest.Fake) {
 	f := faketest.Use(t)
 	c := newCafe(t)
-	c.start(goomverify.New(f.URL, f.Key))
+	gv := goomverify.New(f.URL, f.Key)
+	// The fake holds the cafe's accounts, as the banks job sends them.
+	if _, err := gv.ReplaceAccounts(context.Background(), []goomverify.Account{
+		{Bank: "telebirr", Number: "0911234567"}, {BranchID: &c.bole, Bank: "cbe", Number: "1000123456789"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.start(gv)
 	c.clock.Set(time.Now())
 	return c, f
 }
@@ -38,15 +46,16 @@ func TestEveryAnswerAgainstTheFakeGoomVerify(t *testing.T) {
 	if got.Result != "wrong_account" || got.LandedBank == nil || *got.LandedBank != "cbe" || got.Payment != nil {
 		t.Fatalf("the other bank: %+v", got)
 	}
-	body["bank"], body["from_bank"] = "cbe", "telebirr"
-	if got := c.check(c.dawit, eight, body); got.Result != "verified" || *got.Payment.Bank != "cbe" || got.DueCents != 0 || !got.Settled {
+	body["into_bank"] = "cbe"
+	if got := c.check(c.dawit, eight, body); got.Result != "verified" || *got.Payment.Bank != "telebirr" ||
+		got.Payment.IntoBank == nil || *got.Payment.IntoBank != "cbe" || got.DueCents != 0 || !got.Settled {
 		t.Errorf("bank to bank: %+v", got)
 	}
 
 	got = c.check(c.dawit, seven, receipt("FT24ABC123-860"))
 	p := got.Payment
 	if got.Result != "verified" || !got.Settled || got.DueCents != 0 || p.AmountCents != 86000 || p.SalesCents != 86000 ||
-		*p.Bank != "telebirr" || *p.Reference != "FT24ABC123" || p.PayerName == nil || p.PaidAt == nil {
+		*p.Bank != "telebirr" || p.IntoBank != nil || *p.Reference != "FT24ABC123" || p.PayerName == nil || p.PaidAt == nil {
 		t.Fatalf("860 by telebirr: %+v", got)
 	}
 
@@ -87,7 +96,6 @@ func TestEveryAnswerAgainstTheFakeGoomVerify(t *testing.T) {
 	var sent struct {
 		Checks []struct {
 			BranchID  uuid.UUID  `json:"branch_id"`
-			Provider  string     `json:"provider"`
 			FromBank  string     `json:"from_bank"`
 			ToBank    string     `json:"to_bank"`
 			ScannedAt *time.Time `json:"scanned_at"`
@@ -102,7 +110,7 @@ func TestEveryAnswerAgainstTheFakeGoomVerify(t *testing.T) {
 			t.Errorf("a check of branch %s", s.BranchID)
 		}
 	}
-	if b2b := sent.Checks[1]; b2b.Provider != "cbe" || b2b.FromBank != "telebirr" || b2b.ToBank != "cbe" || b2b.ScannedAt == nil {
+	if b2b := sent.Checks[1]; b2b.FromBank != "telebirr" || b2b.ToBank != "cbe" || b2b.ScannedAt == nil {
 		t.Errorf("bank to bank sent %+v", b2b)
 	}
 }

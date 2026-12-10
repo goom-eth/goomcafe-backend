@@ -80,12 +80,13 @@ func TestACheckIsSentAsTheContractSays(t *testing.T) {
 	p := newPartner(t)
 	p.body = `{"result":"verified","amount_cents":86000,"from_bank":"telebirr",
 		"received_into":{"bank":"telebirr","number":"0911234567"},"paid_at":"2026-12-10T09:13:42Z",
-		"payer_name":"` + payer + `","reference":"CK11ABC123","source":"bank","landed_bank":null,"message":null}`
+		"payer_name":"` + payer + `","reference":"CK11ABC123","twin":null,"source":"bank","landed_bank":null,
+		"reason":null,"message":null}`
 	branch := uuid.New()
 	first := time.Date(2026, 12, 10, 9, 15, 0, 0, time.UTC)
 
 	got, err := p.client().Check(context.Background(), CheckRequest{
-		BranchID: branch, Provider: "telebirr", Channel: "qr", QueryRef: receipt, ScannedAt: &first,
+		BranchID: branch, FromBank: "telebirr", Channel: "qr", QueryRef: receipt, ScannedAt: &first,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +96,7 @@ func TestACheckIsSentAsTheContractSays(t *testing.T) {
 		t.Errorf("sent %s %s, %q, %q", p.got.method, p.got.path, p.got.auth, p.got.contentType)
 	}
 	want := map[string]any{
-		"branch_id": branch.String(), "provider": "telebirr", "channel": "qr", "query_ref": receipt,
+		"branch_id": branch.String(), "from_bank": "telebirr", "channel": "qr", "query_ref": receipt,
 		"scanned_at": "2026-12-10T09:15:00Z",
 	}
 	if len(p.got.body) != len(want) {
@@ -113,15 +114,15 @@ func TestACheckIsSentAsTheContractSays(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 
-	// "Bank to bank" sends both banks; the first try's time is left out on
-	// the first try.
+	// "Bank to bank" sends the bank it went into; the first try's time is
+	// left out on the first try.
 	p.body = `{"result":"not_found"}`
 	if _, err := p.client().Check(context.Background(), CheckRequest{
-		BranchID: branch, Provider: "cbe", Channel: "photo", QueryRef: receipt, OCRRef: "FT24ABC123", FromBank: "telebirr", ToBank: "cbe",
+		BranchID: branch, FromBank: "telebirr", ToBank: "cbe", Channel: "photo", QueryRef: receipt,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if p.got.body["from_bank"] != "telebirr" || p.got.body["to_bank"] != "cbe" || p.got.body["ocr_ref"] != "FT24ABC123" {
+	if p.got.body["from_bank"] != "telebirr" || p.got.body["to_bank"] != "cbe" {
 		t.Errorf("sent %v", p.got.body)
 	}
 	if _, ok := p.got.body["scanned_at"]; ok {
@@ -143,12 +144,13 @@ func TestEveryResultIsAnAnswer(t *testing.T) {
 		},
 		`{"result":"bank_slow"}`: func(r CheckResult) bool { return r.Result == BankSlow },
 		`{"result":"bank_down"}`: func(r CheckResult) bool { return r.Result == BankDown },
-		`{"result":"invalid","message":"That is not a telebirr receipt number."}`: func(r CheckResult) bool {
-			return r.Result == Invalid && r.Message != nil && strings.HasPrefix(*r.Message, "That is not")
+		`{"result":"bank_off"}`:  func(r CheckResult) bool { return r.Result == BankOff },
+		`{"result":"invalid","reason":"phone_needed","message":"Scan the QR, or type the payer's phone."}`: func(r CheckResult) bool {
+			return r.Result == Invalid && r.Reason != nil && *r.Reason == PhoneNeeded && r.Message != nil
 		},
 	} {
 		p.body = body
-		got, err := p.client().Check(context.Background(), CheckRequest{Provider: "telebirr", Channel: "typed", QueryRef: receipt})
+		got, err := p.client().Check(context.Background(), CheckRequest{FromBank: "telebirr", Channel: "typed", QueryRef: receipt})
 		if err != nil || !check(got) {
 			t.Errorf("%s: got %+v, %v", body, got, err)
 		}
@@ -275,7 +277,7 @@ func TestAccountsAndBanks(t *testing.T) {
 		t.Errorf("no accounts sent as %v", p.got.body)
 	}
 
-	p.body = `{"banks":[{"code":"cbe","name":"Commercial Bank of Ethiopia","kind":"bank","status":"working"},
+	p.body = `{"banks":[{"code":"cbe","name":"CBE","kind":"bank","status":"working"},
 		{"code":"dashen","name":"Dashen Bank","kind":"bank","status":"down"}],"checked_at":"2026-12-10T09:15:00Z"}`
 	banks, err := p.client().Banks(context.Background())
 	if err != nil || p.got.method != "GET" || p.got.path != "/partner/v1/banks" || len(banks.Banks) != 2 ||

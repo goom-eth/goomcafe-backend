@@ -682,7 +682,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-36 | Buzz rules and sending to the relay *(built: `server/internal/buzz`, migration 00012: `GET`/`PUT /me/buzz`, `PUT /me/push-token`; the job `buzz.send` reads the events into buzzes and sends them through the relay, one a minute per waiter; `GOOMCAFE_BUZZ_URL` and `GOOMCAFE_BUZZ_KEY`)* | D | 7 | Bethe | — | Tests cover each setting and the grouping. |
 | GOO-39 | **Buzz relay ready on the test server** *(on the test server with the stand-in sender; `relay/README.md` says how to switch to Google. The locked phone is still to try)* | H | 7 | Abreham | GOO-12 | A test buzz reaches a locked Android phone. |
 | GOO-63 | **The safety net** *(built: `server/internal/service`: `POST /guest/orders/{id}/remind`, and the quiet end as the job `service.end_quiet`, every 30 seconds. Point 14 as the contract proposes it)* | D | 8 | Bethe | — | Tests cover all three taps and the three endings. |
-| GOO-67 | **Partner API on Goom Verify staging** *(in the Goom Verify repositories)* | H | 8 | Abreham | GOO-108, GOO-128, GOO-155, GOO-15, GOO-56 (the admin console page) | The Goom Cafe test server checks a real receipt against Goom Verify staging. |
+| GOO-67 | **Partner API on Goom Verify staging** *(in the Goom Verify repositories)* | H | 8 | Abreham | GOO-108, GOO-128, GOO-155, GOO-15, GOO-56 (the admin console page) | The Goom Cafe test server checks a real receipt against Goom Verify staging. *(GOO-161 found that Goom Verify staging holds fake data only and runs abroad, where telebirr does not answer: the real receipt is checked on production, with a test cafe. For Goom Verify's owner to confirm.)* |
 | GOO-70 | Print helper for kitchen and bar (only if printers are chosen) | H | 8 | Abreham | GOO-81 (the kitchen decision) | A confirmed order prints on the right printer. |
 | GOO-96 | **Write the phase 3 API contract** *(written: `contract/openapi.yaml` 0.5.0, 17 endpoints for B4, with points 19 and 20 as suggested. Its approval by all four is still to come)* | I | 9 | Bethe | — | Approved by all four; mocks regenerated. |
 | GOO-97 | Fix what the load and real-phone tests find (server) | I | 9 | Bethe | — | No open server bugs from those tests. |
@@ -923,6 +923,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-7 | Bank accounts and bank status *(built: `server/internal/banks`, migration 00014; `GET /branches/{branch_id}/banks`, `GET`/`PUT /bank-accounts`; the jobs `banks.refresh` and `banks.send_accounts`, every minute; the setting `GOOMCAFE_GOOMVERIFY_URL`)* | E | 12 | Abreham | — | A change reaches Goom Verify; a bank that is down shows as down. |
 | GOO-10 | The 30-day payer-name purge *(built: the daily job `payments.forget_names`, which empties `payer_name` on payments taken more than 30 days ago, and reads them through the partial index `payments_named` of migration 00019; the trigger already allows only that change)* | E | 12 | Abreham | — | A test proves names older than 30 days are gone. |
 | GOO-17 | Prepare the partner API’s Goom Verify production release *(in the Goom Verify repositories)* | H | 12 | Abreham | — | A release checklist is written and reviewed. |
+| GOO-161 | Payment checks as Goom Verify really checks them *(built, after reading Goom Verify's backend: partner contract draft 2, the fake, the client, migration 00020. The bank tile is the bank paid from, and "Bank to bank" names the bank it went into, `into_bank`; a receipt is used by its bank and number, and a CBE Birr payment into CBE under its twin too; `invalid` carries a reason the waiter can act on; `bank_off`; Goom Verify's six banks, no Awash; one account per bank per branch. Our contract 0.6.1)* | H | 12 | Bethe | — | The partner contract, the fake, the client and the checks agree, and CI passes. |
 
 ### Exit
 
@@ -1281,12 +1282,12 @@ same issues by class (section 2) and phase.
 | **E · Money** | — | — | — | GOO-114, GOO-144, GOO-145, GOO-146, GOO-5, GOO-7, GOO-10 | — | — | 7 |
 | **F · Stock and ratings** | — | — | — | — | GOO-47, GOO-48, GOO-55, GOO-53, GOO-93 | — | 5 |
 | **G · Records and reports** | — | GOO-87 | — | — | GOO-49, GOO-62, GOO-94, GOO-95, GOO-134, GOO-135 | — | 7 |
-| **H · Connections** | GOO-18, GOO-71 | GOO-108, GOO-128, GOO-155 | GOO-12, GOO-15, GOO-39, GOO-67, GOO-70 | GOO-112, GOO-120, GOO-17 | — | GOO-46 | 14 |
+| **H · Connections** | GOO-18, GOO-71 | GOO-108, GOO-128, GOO-155 | GOO-12, GOO-15, GOO-39, GOO-67, GOO-70 | GOO-112, GOO-120, GOO-17, GOO-161 | — | GOO-46 | 15 |
 | **I · Contract and quality** | GOO-26, GOO-65 | GOO-154 | GOO-96, GOO-97, GOO-99 | GOO-147, GOO-13 | GOO-57 | GOO-9, GOO-41 | 11 |
 | **J · Delivery and operations** | GOO-24, GOO-68 | — | — | — | — | GOO-16, GOO-20, GOO-43, GOO-45, GOO-74, GOO-72, GOO-105, GOO-107, GOO-118, GOO-121 | 12 |
-| **Tasks** | 10 | 12 | 13 | 13 | 13 | 13 | **74** |
+| **Tasks** | 10 | 12 | 13 | 14 | 13 | 13 | **75** |
 
-**Per phase:** B1 10 · B2 12 · B3 13 · B4 13 · B5 13 · B6 13 · 74 in all.
+**Per phase:** B1 10 · B2 12 · B3 13 · B4 14 · B5 13 · B6 13 · 75 in all.
 
 **Per person:** Bethe does 35, Abreham does 35, Bisrat Beriso does 4. Abreham owns all of them.
 

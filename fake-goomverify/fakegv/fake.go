@@ -10,11 +10,17 @@
 //	NF…             not_found
 //	WA…             wrong_account
 //	OB…             wrong_account, landed at the branch's other bank;
-//	                verified when asked again as "Bank to bank"
+//	                verified when asked again as "Bank to bank" (to_bank)
 //	OLD…            old_receipt, paid 3 hours ago
 //	TRY…            bank_slow
-//	BAD…            invalid
-//	any, at a bank that is down: bank_down
+//	BAD…            invalid, wrong_shape
+//	any, from a bank that is down: bank_down; that is off: bank_off
+//
+// As Goom Verify does, from_bank is the receipt's bank, and a verified
+// payment reached one of the accounts last sent: the one at to_bank, else
+// at from_bank, else the first in Goom Verify's order. With no such
+// account the answer is invalid, no_account. CBE Birr money into CBE has a
+// twin: CBE's number, "FT" and the reference.
 //
 // It never answers "already used": Goom Cafe keeps that list itself, as it
 // must with the real partner API.
@@ -24,7 +30,7 @@
 //	POST /_fake/reset          everything back as it started
 //	PUT  /_fake/next           {"results": ["bank_slow", ...]}: the next checks answer these, in order
 //	PUT  /_fake/refuse         {"code": "checks_off"}: every partner call is refused so; "" stops it
-//	PUT  /_fake/banks/{code}   {"down": true}: the bank is down
+//	PUT  /_fake/banks/{code}   {"down": true} or {"off": true}: the bank is down, or off
 //	PUT  /_fake/delay          {"ms": 3000}: every partner answer waits this long
 //	GET  /_fake/checks         every check received, oldest first
 //	GET  /_fake/accounts       the accounts last sent
@@ -58,11 +64,18 @@ const (
 	OldReceipt   = "old_receipt"
 	BankSlow     = "bank_slow"
 	BankDown     = "bank_down"
+	BankOff      = "bank_off"
 	Invalid      = "invalid"
 )
 
 // Results lists every result a check can give.
-var Results = []string{Verified, NotFound, WrongAccount, OldReceipt, BankSlow, BankDown, Invalid}
+var Results = []string{Verified, NotFound, WrongAccount, OldReceipt, BankSlow, BankDown, BankOff, Invalid}
+
+// The reasons of an invalid check the fake gives.
+const (
+	WrongShape = "wrong_shape"
+	NoAccount  = "no_account"
+)
 
 // The refusals: a partner request that cannot be checked at all.
 const (
@@ -84,26 +97,24 @@ type Bank struct {
 	Status string `json:"status"`
 }
 
-// The fake's banks. The real list is Goom Verify's.
+// Goom Verify's banks, its names, and its order: the order in which it
+// looks for the account a payment reached.
 var banks = []Bank{
-	{Code: "cbe", Name: "Commercial Bank of Ethiopia", Kind: "bank"},
-	{Code: "telebirr", Name: "telebirr", Kind: "wallet"},
+	{Code: "cbe", Name: "CBE", Kind: "bank"},
+	{Code: "telebirr", Name: "Telebirr", Kind: "wallet"},
 	{Code: "cbe_birr", Name: "CBE Birr", Kind: "wallet"},
 	{Code: "abyssinia", Name: "Bank of Abyssinia", Kind: "bank"},
 	{Code: "dashen", Name: "Dashen Bank", Kind: "bank"},
-	{Code: "awash", Name: "Awash Bank", Kind: "bank"},
-	{Code: "mpesa", Name: "M-Pesa", Kind: "wallet"},
+	{Code: "mpesa", Name: "M-PESA", Kind: "wallet"},
 }
 
 // CheckRequest is the body of POST /partner/v1/check.
 type CheckRequest struct {
 	BranchID  string     `json:"branch_id"`
-	Provider  string     `json:"provider"`
+	FromBank  string     `json:"from_bank"`
+	ToBank    string     `json:"to_bank,omitempty"`
 	Channel   string     `json:"channel"`
 	QueryRef  string     `json:"query_ref"`
-	OCRRef    string     `json:"ocr_ref,omitempty"`
-	FromBank  string     `json:"from_bank,omitempty"`
-	ToBank    string     `json:"to_bank,omitempty"`
 	ScannedAt *time.Time `json:"scanned_at,omitempty"`
 }
 
@@ -116,9 +127,17 @@ type CheckResult struct {
 	PaidAt       *time.Time    `json:"paid_at,omitempty"`
 	PayerName    string        `json:"payer_name,omitempty"`
 	Reference    string        `json:"reference,omitempty"`
+	Twin         *Twin         `json:"twin"`
 	Source       string        `json:"source,omitempty"`
 	LandedBank   *string       `json:"landed_bank"`
+	Reason       *string       `json:"reason"`
 	Message      *string       `json:"message"`
+}
+
+// Twin is the same payment's number at another bank.
+type Twin struct {
+	Bank      string `json:"bank"`
+	Reference string `json:"reference"`
 }
 
 // ReceivedInto is the account a verified payment reached.
@@ -151,6 +170,7 @@ type Fake struct {
 
 	mu         sync.Mutex
 	down       map[string]bool
+	off        map[string]bool
 	next       []string
 	refuse     string
 	delay      time.Duration
@@ -198,6 +218,7 @@ func (f *Fake) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.down = map[string]bool{}
+	f.off = map[string]bool{}
 	f.next = nil
 	f.refuse = ""
 	f.delay = 0
@@ -273,8 +294,11 @@ func (f *Fake) check(w http.ResponseWriter, r *http.Request) {
 	if !uuidShape.MatchString(req.BranchID) {
 		wrong = append(wrong, Field{"branch_id", "invalid"})
 	}
-	if bankNamed(req.Provider) == nil {
-		wrong = append(wrong, Field{"provider", "unknown_bank"})
+	if bankNamed(req.FromBank) == nil {
+		wrong = append(wrong, Field{"from_bank", "unknown_bank"})
+	}
+	if req.ToBank != "" && (bankNamed(req.ToBank) == nil || req.ToBank == req.FromBank) {
+		wrong = append(wrong, Field{"to_bank", "invalid"})
 	}
 	switch req.Channel {
 	case "qr", "photo", "typed":
@@ -283,14 +307,6 @@ func (f *Fake) check(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.QueryRef) == "" || len(req.QueryRef) > 512 {
 		wrong = append(wrong, Field{"query_ref", "required"})
-	}
-	if len(req.OCRRef) > 512 {
-		wrong = append(wrong, Field{"ocr_ref", "too_long"})
-	}
-	if (req.FromBank == "") != (req.ToBank == "") {
-		wrong = append(wrong, Field{"to_bank", "both_or_neither"})
-	} else if req.FromBank != "" && (bankNamed(req.FromBank) == nil || bankNamed(req.ToBank) == nil) {
-		wrong = append(wrong, Field{"from_bank", "unknown_bank"})
 	}
 	if req.ScannedAt != nil && (now.Sub(*req.ScannedAt) > 30*time.Minute || req.ScannedAt.Sub(now) > time.Minute) {
 		wrong = append(wrong, Field{"scanned_at", "out_of_range"})
@@ -306,34 +322,28 @@ func (f *Fake) check(w http.ResponseWriter, r *http.Request) {
 	if len(f.next) > 0 {
 		forced, f.next = f.next[0], f.next[1:]
 	}
-	into := req.Provider
-	if req.ToBank != "" {
-		into = req.ToBank
-	}
-	downBank := f.down[req.Provider] || f.down[into] || (req.FromBank != "" && f.down[req.FromBank])
+	from := bankState{down: f.down[req.FromBank], off: f.off[req.FromBank]}
 	accounts := append([]Account(nil), f.accounts...)
 	f.mu.Unlock()
 
-	writeJSON(w, http.StatusOK, decide(req, forced, downBank, accounts, now))
+	writeJSON(w, http.StatusOK, decide(req, forced, from, accounts, now))
 }
 
+// bankState is how the receipt's bank stands at Goom Verify.
+type bankState struct{ down, off bool }
+
 // decide is the whole of the fake's logic: what a check answers.
-func decide(req CheckRequest, forced string, downBank bool, accounts []Account, now time.Time) CheckResult {
+func decide(req CheckRequest, forced string, from bankState, accounts []Account, now time.Time) CheckResult {
 	ref := strings.ToUpper(strings.TrimSpace(req.QueryRef))
-	if req.Channel == "photo" && strings.TrimSpace(req.OCRRef) != "" {
-		ref = strings.ToUpper(strings.TrimSpace(req.OCRRef))
-	}
-	into := req.Provider
-	if req.ToBank != "" {
-		into = req.ToBank
-	}
-	bankToBank := req.FromBank != ""
+	bankToBank := req.ToBank != ""
 
 	result := forced
 	m := receiptShape.FindStringSubmatch(ref)
 	if result == "" {
 		switch {
-		case downBank:
+		case from.off:
+			result = BankOff
+		case from.down:
 			result = BankDown
 		case m == nil, strings.HasPrefix(ref, "BAD"):
 			result = Invalid
@@ -352,6 +362,12 @@ func decide(req CheckRequest, forced string, downBank bool, accounts []Account, 
 		}
 	}
 
+	into := reached(accounts, req.BranchID, req.FromBank, req.ToBank)
+	noAccount := result == Verified && into == nil
+	if noAccount {
+		result = Invalid
+	}
+
 	out := CheckResult{Result: result}
 	switch result {
 	case Verified:
@@ -368,69 +384,84 @@ func decide(req CheckRequest, forced string, downBank bool, accounts []Account, 
 		if req.ScannedAt != nil {
 			paid = req.ScannedAt.UTC().Add(-2 * time.Minute)
 		}
-		from := req.Provider
-		if bankToBank {
-			from = req.FromBank
-		}
 		source := "bank"
-		if into == "abyssinia" && req.Channel == "qr" {
+		if req.FromBank == "abyssinia" && req.Channel == "qr" && into.Bank != "abyssinia" {
+			// Goom Verify takes an Abyssinia QR alone for money into the
+			// cafe's other banks; into its Abyssinia account, it asks.
 			source = "abyssinia_qr"
 		}
 		out.AmountCents = &amount
-		out.FromBank = from
-		out.ReceivedInto = receivedInto(accounts, req.BranchID, into)
+		out.FromBank = req.FromBank
+		out.ReceivedInto = into
 		out.PaidAt = &paid
 		out.PayerName = "Abebe Kebede"
 		out.Reference = reference
+		if req.FromBank == "cbe_birr" && into.Bank == "cbe" {
+			out.Twin = &Twin{Bank: "cbe", Reference: "FT" + reference}
+		}
 		out.Source = source
 	case WrongAccount:
 		if strings.HasPrefix(ref, "OB") {
-			landed := otherBank(accounts, req.BranchID, into)
-			out.LandedBank = &landed
+			out.LandedBank = otherBank(accounts, req.BranchID, req.FromBank)
 		}
 	case OldReceipt:
 		paid := now.Add(-3 * time.Hour)
 		out.PaidAt = &paid
 	case Invalid:
-		msg := fmt.Sprintf("That is not a %s receipt number.", bankNamed(req.Provider).Name)
-		out.Message = &msg
+		reason, msg := WrongShape, fmt.Sprintf("That is not a %s receipt number.", bankNamed(req.FromBank).Name)
+		if noAccount {
+			reason, msg = NoAccount, "The cafe has no account this receipt can be looked up against."
+		}
+		out.Reason, out.Message = &reason, &msg
 	}
 	return out
 }
 
-// receivedInto is the branch's account at the bank, else the cafe's, else
-// a made-up one: the fake does not refuse a cafe that sent no accounts.
-func receivedInto(accounts []Account, branch, bank string) *ReceivedInto {
-	var cafe *Account
-	for i, a := range accounts {
-		if a.Bank != bank {
-			continue
+// reached is the account a payment reached, as Goom Verify finds it: the
+// one at to_bank when the waiter named it, else at from_bank, else the
+// first in Goom Verify's order; the branch's before the cafe's. Nil when
+// the branch and the cafe have none.
+func reached(accounts []Account, branch, from, to string) *ReceivedInto {
+	at := func(bank string) *ReceivedInto {
+		var cafe *Account
+		for i, a := range accounts {
+			switch {
+			case a.Bank != bank:
+			case a.BranchID != nil && strings.EqualFold(*a.BranchID, branch):
+				return &ReceivedInto{Bank: a.Bank, Number: a.Number}
+			case a.BranchID == nil && cafe == nil:
+				cafe = &accounts[i]
+			}
 		}
-		if a.BranchID != nil && strings.EqualFold(*a.BranchID, branch) {
-			return &ReceivedInto{Bank: a.Bank, Number: a.Number}
+		if cafe == nil {
+			return nil
 		}
-		if a.BranchID == nil && cafe == nil {
-			cafe = &accounts[i]
-		}
-	}
-	if cafe != nil {
 		return &ReceivedInto{Bank: cafe.Bank, Number: cafe.Number}
 	}
-	return &ReceivedInto{Bank: bank, Number: "1000000000000"}
-}
-
-// otherBank is a bank, not this one, where the branch or the cafe has an
-// account: where an "OB" payment landed.
-func otherBank(accounts []Account, branch, bank string) string {
-	for _, a := range accounts {
-		if a.Bank != bank && (a.BranchID == nil || strings.EqualFold(*a.BranchID, branch)) {
-			return a.Bank
+	if to != "" {
+		return at(to)
+	}
+	if into := at(from); into != nil {
+		return into
+	}
+	for _, b := range banks {
+		if into := at(b.Code); into != nil {
+			return into
 		}
 	}
-	if bank == "cbe" {
-		return "telebirr"
+	return nil
+}
+
+// otherBank is a bank, not the receipt's, where the branch or the cafe has
+// an account: where an "OB" payment landed. Nil when there is none: the
+// money went to someone else.
+func otherBank(accounts []Account, branch, from string) *string {
+	for _, a := range accounts {
+		if a.Bank != from && (a.BranchID == nil || strings.EqualFold(*a.BranchID, branch)) {
+			return &a.Bank
+		}
 	}
-	return "cbe"
+	return nil
 }
 
 func (f *Fake) replaceAccounts(w http.ResponseWriter, r *http.Request) {
@@ -476,9 +507,13 @@ func (f *Fake) listBanks(w http.ResponseWriter, _ *http.Request) {
 	f.mu.Lock()
 	list := make([]Bank, len(banks))
 	for i, b := range banks {
-		b.Status = "working"
-		if f.down[b.Code] {
+		switch {
+		case f.off[b.Code]:
+			b.Status = "off"
+		case f.down[b.Code]:
 			b.Status = "down"
+		default:
+			b.Status = "working"
 		}
 		list[i] = b
 	}
@@ -546,12 +581,13 @@ func (f *Fake) setBank(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Down bool `json:"down"`
+		Off  bool `json:"off"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
 	f.mu.Lock()
-	f.down[code] = req.Down
+	f.down[code], f.off[code] = req.Down, req.Off
 	f.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }

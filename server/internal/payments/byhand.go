@@ -13,7 +13,7 @@ import (
 )
 
 // Paying by hand: cash, with the amount the waiter received, or "paid, not
-// checked", naming the bank the guest says they paid into. Either is split
+// checked", naming the bank the guest says they paid from. Either is split
 // like a bank-checked payment (point 19, as suggested), and is kept as what
 // it is: never counted or shown as bank-checked.
 

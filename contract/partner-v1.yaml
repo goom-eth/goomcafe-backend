@@ -2,19 +2,34 @@ openapi: 3.0.3
 
 info:
   title: Goom Verify partner API
-  version: 1.0.0-draft.1
+  version: 1.0.0-draft.2
   description: |
     How a cafe's Goom Cafe server asks Goom Verify to check a payment receipt (technical design
     §6.2). Goom Verify asks the bank, matches the receiver against the branch's accounts, and
-    applies the 2-hour rule, exactly as in its own verify. It saves no sale, no payment and no
-    receipt details: only a count of checks per branch per day.
+    applies the 2-hour rule, as in its own verify (`POST /v1/checks/{check_id}/verify`). Goom
+    Cafe sends no table, no bill and no guest.
 
     **Version 1 never changes once it is released.** A better version is `/partner/v2`, beside it.
 
     **Status: a draft**, written by Goom Cafe on 10 Dec 2026 from the technical design (§6), the
-    backend plan (point 11) and the test scenarios (GOO-130). The fake Goom Verify
-    (`fake-goomverify/`) answers it today. Goom Verify builds the real one (GOO-108, GOO-128,
-    GOO-155) and confirms the request's field names against its own verify before the release.
+    backend plan (point 11) and the test scenarios (GOO-130). Draft 2 (GOO-161) follows how
+    Goom Verify's own verify really works: the bank tile is the bank paid from, the reasons of
+    `invalid`, `bank_off`, and one account per bank. The fake Goom Verify (`fake-goomverify/`)
+    answers it today. Goom Verify builds the real one (GOO-108, GOO-128, GOO-155).
+
+    ## Open for Goom Verify's owner
+
+    - Goom Verify's own rules list a public API as rejected. This partner API needs that rule
+      changed for partners with a key, and a line in its data protection notes.
+    - What Goom Verify keeps of a partner's check (its own verify keeps the bank lookup and the
+      payment, and learns account names) is Goom Verify's to decide.
+    - Goom Verify staging holds fake data only and runs abroad, where telebirr does not answer.
+      A real receipt is checked on production, with a test cafe.
+
+    ## Times
+
+    `paid_at` and `scanned_at` are UTC. Receipt times printed without a zone are Ethiopia time
+    (UTC+3). The count of checks per branch per day uses the Ethiopia day.
 
     ## Who may call it
 
@@ -38,7 +53,7 @@ info:
     | 401 | `key_invalid` | No key, or a key Goom Verify does not know (or replaced) | Tells the owner: checks need a new key |
     | 403 | `checks_off` | The partner is switched off in Goom Verify | Shows "checks are off": cash or "paid, not checked" |
     | 403 | `address_not_allowed` | The key came from another address than its server's | Refuses the check and raises an alert: the key may have leaked |
-    | 429 | `over_limit` | Over the partner's hourly limit. `Retry-After` says when to try again | Shows "try again" |
+    | 429 | `over_limit` | Over the partner's limit (Goom Verify's own: 20 checks a minute per waiter, 300 per cafe). `Retry-After` says when to try again | Shows "try again" |
     | 422 | `validation_failed` | The request is not as below | A bug in Goom Cafe: logged |
 
 servers:
@@ -63,11 +78,14 @@ paths:
       tags: [checks]
       summary: Check one receipt for one branch
       description: |
-        Asks the bank about the receipt and answers what it found. A receipt counts only when the
-        money went into one of this branch's accounts, or one of the cafe's.
+        Asks the receipt's bank (`from_bank`) about it and answers what it found. A receipt
+        counts only when the money went into one of this branch's accounts, or one of the cafe's.
+
+        The order is Goom Verify's own: a receipt that went to someone else is `wrong_account`
+        before it is `old_receipt`.
 
         There is no "already used" answer: Goom Cafe keeps its own list of the receipts that paid
-        a bill (technical design §8.6).
+        a bill (technical design §8.6), by the receipt's bank and its reference, and the `twin`'s.
       requestBody:
         required: true
         content:
@@ -76,7 +94,7 @@ paths:
               $ref: "#/components/schemas/CheckRequest"
             example:
               branch_id: 3f8e2c1a-6b7d-4e9f-a0b1-c2d3e4f5a6b7
-              provider: telebirr
+              from_bank: telebirr
               channel: qr
               query_ref: CK11ABC123
               scanned_at: "2026-12-10T09:15:00Z"
@@ -97,8 +115,10 @@ paths:
                 paid_at: "2026-12-10T09:13:42Z"
                 payer_name: Abebe Kebede
                 reference: CK11ABC123
+                twin: null
                 source: bank
                 landed_bank: null
+                reason: null
                 message: null
         "401":
           $ref: "#/components/responses/Error"
@@ -117,6 +137,9 @@ paths:
       description: |
         Goom Cafe sends the whole list whenever the owner changes it; the list replaces the one
         before. Goom Verify logs every change on its side.
+
+        As Goom Verify holds them: at most one account per bank for each branch, and one per bank
+        for the whole cafe. A branch's check counts the branch's accounts and the cafe's.
       requestBody:
         required: true
         content:
@@ -162,8 +185,9 @@ paths:
       tags: [banks]
       summary: Which banks are working and which are down
       description: |
-        The waiter app greys out the tile of a bank that is down. Goom Cafe asks every minute or
-        so; a check at a bank that is down answers `bank_down`.
+        The waiter app greys out the tile of a bank that is down or off. Goom Cafe asks every
+        minute or so; a check of a bank that is down answers `bank_down`, of one that is off
+        `bank_off`. Money from another bank into one that is off is still checked.
       responses:
         "200":
           description: Every bank and wallet Goom Verify checks
@@ -174,7 +198,7 @@ paths:
               example:
                 banks:
                   - code: cbe
-                    name: Commercial Bank of Ethiopia
+                    name: CBE
                     kind: bank
                     status: working
                   - code: dashen
@@ -228,37 +252,35 @@ components:
     CheckRequest:
       type: object
       additionalProperties: false
-      required: [branch_id, provider, channel, query_ref]
+      required: [branch_id, from_bank, channel, query_ref]
       properties:
         branch_id:
           type: string
           format: uuid
           description: The Goom Cafe branch taking the payment. Its accounts and the cafe's count.
-        provider:
+        from_bank:
           type: string
           description: |
-            The bank or wallet the money was paid into: the waiter's tile, a `code` from
-            `GET /banks`. For "Bank to bank", the bank it went into (`to_bank`).
+            The bank or wallet whose receipt it is, where the payer paid from: the waiter's tile, a
+            `code` from `GET /banks`. Goom Verify asks this bank (its own verify's `from_bank`).
           example: telebirr
+        to_bank:
+          type: string
+          description: |
+            "Bank to bank": the bank of the cafe's account the money went into, as the waiter
+            says, when it is not `from_bank`. Without it, Goom Verify looks through the branch's
+            and the cafe's accounts, `from_bank`'s first.
         channel:
           type: string
           enum: [qr, photo, typed]
-          description: How the waiter gave the receipt
+          description: |
+            How the waiter gave the receipt. (Goom Verify's own verify calls the bank's route
+            `channel`; this is not that.)
         query_ref:
           type: string
           minLength: 1
           maxLength: 512
-          description: What was scanned or typed, as it was
-        ocr_ref:
-          type: string
-          maxLength: 512
-          description: When `channel` is `photo`, what the phone read from the photo
-        from_bank:
-          type: string
-          description: '"Bank to bank": the bank the payer paid from. Sent with `to_bank`.'
-        to_bank:
-          type: string
-          description: '"Bank to bank": the bank the money went into. Sent with `from_bank`.'
+          description: What was scanned, read from a photo or typed, as it was. A CBE or CBE Birr QR link is sent whole.
         scanned_at:
           type: string
           format: date-time
@@ -293,24 +315,68 @@ components:
         reference:
           type: string
           description: "`verified`: the bank's reference for the payment"
+        twin:
+          $ref: "#/components/schemas/Twin"
         source:
           type: string
           enum: [bank, abyssinia_qr]
-          description: "`verified`: from the bank's answer, or from an Abyssinia QR"
+          description: |
+            `verified`: from the bank's answer, or from an Abyssinia QR alone (Abyssinia money into
+            another bank of the cafe; into the cafe's Abyssinia account the bank is asked).
         landed_bank:
           type: string
           nullable: true
           description: |
-            `wrong_account`: when the money went into this branch's account at another bank, that
-            bank. The app then offers "Bank to bank". `null` when it went to someone else.
+            `wrong_account`, when `to_bank` was sent: the bank of this branch's (or the cafe's)
+            account the money went into instead. The app then offers "Bank to bank". `null` when
+            it went to someone else.
+        reason:
+          $ref: "#/components/schemas/InvalidReason"
         message:
           type: string
           nullable: true
-          description: "`invalid`: what is wrong, in plain words"
+          description: "`invalid`: what is wrong, in plain words, as Goom Verify says it"
+
+    Twin:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [bank, reference]
+      description: |
+        `verified`: the same payment's number at another bank, when it has two. A CBE Birr payment
+        into CBE also has CBE's FT number (its "Order ID"). Goom Cafe keeps both as used, so the
+        payment cannot pay twice. `null` for a payment with one number.
+      properties:
+        bank:
+          type: string
+        reference:
+          type: string
+
+    InvalidReason:
+      type: string
+      nullable: true
+      enum: [wrong_shape, unreadable, other_banks_receipt, phone_needed, qr_needed, pair_not_supported, time_unknown, no_account]
+      description: |
+        `invalid`: why, so that the waiter can be told what to do. Goom Verify's own codes are in
+        brackets.
+        - `wrong_shape`: not a receipt number of `from_bank` (`invalid_reference`).
+        - `unreadable`: the bank's page could not be read, or has no amount (`lookup_unavailable`
+          that trying again does not fix).
+        - `other_banks_receipt`: the receipt is another bank's (`from_bank_mismatch`).
+        - `phone_needed`: a CBE Birr number without the payer's phone: scan the QR
+          (`phone_needed`).
+        - `qr_needed`: the bank cannot find a typed number: scan the QR (`qr_needed`,
+          `cbe_ft_not_found`).
+        - `pair_not_supported`: Goom Verify does not check money from `from_bank` into `to_bank`
+          (`pair_not_supported`; today CBE Birr into telebirr).
+        - `time_unknown`: the receipt has no time the bank gives, or one after the scan
+          (`payment_time_unknown`).
+        - `no_account`: the cafe has no account Goom Verify can look this receipt up against
+          (`no_receiving_account`).
 
     Result:
       type: string
-      enum: [verified, not_found, wrong_account, old_receipt, bank_slow, bank_down, invalid]
+      enum: [verified, not_found, wrong_account, old_receipt, bank_slow, bank_down, bank_off, invalid]
       description: |
         - `verified`: the money is in one of the branch's (or the cafe's) accounts.
         - `not_found`: the bank has no such payment.
@@ -318,7 +384,9 @@ components:
         - `old_receipt`: paid more than 2 hours before `scanned_at` (or now).
         - `bank_slow`: the bank did not answer this time. Try again.
         - `bank_down`: the bank is known to be down.
-        - `invalid`: not a receipt of that bank: wrong shape, a QR that is not a receipt.
+        - `bank_off`: Goom Verify no longer checks receipts of `from_bank`: switched off by its
+          admin, or retired (Siinqee) (`bank_inactive`).
+        - `invalid`: the receipt cannot be checked as it was sent; `reason` says why.
 
     ReceivedInto:
       type: object
@@ -401,7 +469,10 @@ components:
           enum: [bank, wallet]
         status:
           type: string
-          enum: [working, down]
+          enum: [working, down, off]
+          description: |
+            `down`: the bank does not answer Goom Verify now. `off`: Goom Verify no longer checks
+            its receipts (switched off, or retired); money into it from another bank still counts.
 
     Error:
       type: object
