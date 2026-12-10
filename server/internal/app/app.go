@@ -102,6 +102,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	a.service = service.New(a.db, a.audit, a.events, a.hub, a.clock)
 	a.jobs = jobs.New(a.log)
 	a.jobs.Add(jobs.Job{Name: "events.delete_old", Every: 10 * time.Minute, Run: a.hub.DeleteOld})
+	a.jobs.Add(jobs.Job{Name: "service.end_quiet", Every: service.QuietEvery, Run: a.service.EndQuiet})
 	a.health.Add("db", a.db.Check)
 	a.handler = a.routes()
 	return a

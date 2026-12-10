@@ -466,3 +466,224 @@ func TestRequestsFollowTheirTable(t *testing.T) {
 		t.Errorf("an ended request moved to %v", w)
 	}
 }
+
+// --- The safety net (GOO-63) --------------------------------------------------------------------
+
+func (c *cafe) remind(p *phone, order uuid.UUID, status int) answer {
+	c.t.Helper()
+	return c.guest(p, "POST", "/guest/orders/"+order.String()+"/remind", nil, status)
+}
+
+func (c *cafe) endQuiet() {
+	c.t.Helper()
+	if err := c.svc.EndQuiet(context.Background()); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// ending is how a request ended, as the database holds it.
+func (c *cafe) ending(id uuid.UUID) string {
+	c.t.Helper()
+	var state string
+	var reason *string
+	var by *uuid.UUID
+	if err := c.db.QueryRow(context.Background(), `SELECT state, end_reason, ended_by FROM requests WHERE id = $1`, id).Scan(&state, &reason, &by); err != nil {
+		c.t.Fatal(err)
+	}
+	out := state
+	if reason != nil {
+		out += " " + *reason
+	}
+	if by != nil {
+		out += " by " + by.String()
+	}
+	return out
+}
+
+// An order that waits: sending it was the first tap; the guest taps again
+// on it after the rest. Confirming it ends its request.
+func TestRemindingAnOrder(t *testing.T) {
+	c := newCafe(t)
+	p, _ := c.join(nil, c.sticker[1])
+	o := c.sendOrder(p, order(line(c.tibs, 1, nil)))
+	if a := c.remind(p, o.ID, 409); a.code() != service.CodeRequestResting {
+		t.Fatalf("a reminder at once: %s", a.body)
+	}
+
+	start := c.lastEvent()
+	var taps []service.GuestRequest
+	for range 3 {
+		c.clock.Advance(2 * time.Minute)
+		var r service.GuestRequest
+		c.remind(p, o.ID, 200).decode(&r)
+		taps = append(taps, r)
+	}
+	if taps[0].Taps != 2 || taps[0].State != "called_again" || *taps[0].OrderID != o.ID || taps[0].Kind != "order" ||
+		taps[1].Taps != 3 || taps[1].State != "alert" || taps[2].Taps != 4 || taps[2].State != "alert" {
+		t.Errorf("the taps: %+v", taps)
+	}
+	got := c.eventsAfter(start)
+	if !reflect.DeepEqual(kinds(got), []string{"request.tapped", "request.alert", "request.alert"}) {
+		t.Fatalf("the events: %v", kinds(got))
+	}
+	for i, e := range got {
+		if !reflect.DeepEqual(e.Guests, ids(c.phoneID(p))) || e.AllWaiters != (i > 0) || *e.Order != o.ID {
+			t.Errorf("event %d: %+v", i, e)
+		}
+	}
+
+	// Another phone at the table, in no visit, does not see the order; a
+	// phone at another table does not either.
+	q, _ := c.join(nil, c.sticker[1])
+	c.remind(q, o.ID, 404)
+	other, _ := c.join(nil, c.sticker[2])
+	c.remind(other, o.ID, 404)
+	c.remind(p, uuid.New(), 404)
+
+	// Confirmed, it ends; a reminder after that is too late.
+	c.as(c.dawit, "POST", "/orders/"+o.ID.String()+"/confirm", map[string]any{}, 200)
+	c.clock.Advance(2 * time.Minute)
+	if a := c.remind(p, o.ID, 409); a.code() != service.CodeOrderAlreadyHandled {
+		t.Errorf("a reminder after confirming: %s", a.body)
+	}
+
+	// A phone of the visit reminds any order of it.
+	second := c.sendOrder(p, order(line(c.macchiato, 1, &c.small)))
+	q, _ = c.join(q, c.sticker[1])
+	c.clock.Advance(2 * time.Minute)
+	c.remind(q, second.ID, 200)
+}
+
+// What nobody tapped again ends five minutes after the last tap: a call or
+// "bill please" counts as handled; an order's request loses its alert only.
+func TestTheQuietEnd(t *testing.T) {
+	c := newCafe(t)
+	p, _ := c.join(nil, c.sticker[1])
+	call := c.tap(p, "call")
+	c.as(c.abel, "POST", "/tables/"+c.table[3].String()+"/orders", order(line(c.tibs, 1, nil)), 201)
+	r, _ := c.join(nil, c.sticker[3])
+	bill := c.tap(r, "bill")
+	s, _ := c.join(nil, c.sticker[4])
+	o := c.sendOrder(s, order(line(c.tibs, 1, nil)))
+	var orderRequest uuid.UUID
+	for _, req := range c.visitOf(s).Requests {
+		orderRequest = req.ID
+	}
+
+	c.clock.Advance(2 * time.Minute)
+	c.tap(p, "call")
+	c.remind(s, o.ID, 200)
+	c.clock.Advance(2 * time.Minute)
+	c.remind(s, o.ID, 200)
+
+	// Four minutes after the bill's tap: nothing yet.
+	start := c.lastEvent()
+	c.endQuiet()
+	if got := c.eventsAfter(start); len(got) != 0 {
+		t.Fatalf("four minutes on: %v", kinds(got))
+	}
+
+	// Five minutes after its tap, the bill ends; the visit stays at the bill.
+	c.clock.Advance(time.Minute)
+	c.endQuiet()
+	if got := c.ending(bill.ID); got != "ended quiet" {
+		t.Errorf("the bill: %s", got)
+	}
+	if got := c.ending(call.ID); got != "called_again" {
+		t.Errorf("the call, tapped again later: %s", got)
+	}
+	if v := c.visitOf(r); v.Visit.State != "bill" || len(v.Requests) != 0 {
+		t.Errorf("table 3's phone: %+v", v)
+	}
+
+	// The call, five minutes after its second tap.
+	c.clock.Advance(2 * time.Minute)
+	c.endQuiet()
+	if got := c.ending(call.ID); got != "ended quiet" {
+		t.Errorf("the call: %s", got)
+	}
+
+	// The order's alert ends; its request stays until the order is handled.
+	c.clock.Advance(2 * time.Minute)
+	c.endQuiet()
+	if got := c.ending(orderRequest); got != "called_again" {
+		t.Errorf("the order's request: %s", got)
+	}
+	if v := c.visitOf(s); len(v.Requests) != 1 || v.Requests[0].State != "called_again" {
+		t.Errorf("table 4's phone: %+v", v.Requests)
+	}
+
+	// Each ending told those who see it, once.
+	got := c.eventsAfter(start)
+	if !reflect.DeepEqual(kinds(got), []string{"request.ended", "request.ended", "request.ended"}) {
+		t.Fatalf("the events: %v", kinds(got))
+	}
+	if *got[0].Request != bill.ID || !reflect.DeepEqual(got[0].Guests, ids(c.phoneID(r))) || !reflect.DeepEqual(got[0].Waiters, ids(c.abel.StaffID)) {
+		t.Errorf("the bill's ending: %+v", got[0])
+	}
+	if *got[1].Request != call.ID || !reflect.DeepEqual(got[1].Guests, ids(c.phoneID(p))) {
+		t.Errorf("the call's ending: %+v", got[1])
+	}
+	if *got[2].Request != orderRequest || !reflect.DeepEqual(got[2].Guests, ids(c.phoneID(s))) || !got[2].AllWaiters {
+		t.Errorf("the alert's ending: %+v", got[2])
+	}
+	before := c.lastEvent()
+	c.clock.Advance(time.Hour)
+	c.endQuiet()
+	if got := c.eventsAfter(before); len(got) != 0 {
+		t.Errorf("running again: %v", kinds(got))
+	}
+
+	// A later tap starts a new request.
+	if next := c.tap(p, "call"); next.ID == call.ID || next.Taps != 1 {
+		t.Errorf("the next call: %+v", next)
+	}
+}
+
+// Before a table has a visit, its phones share its calls, and each keeps
+// its own orders. A phone in no visit that acts while the table has one
+// joins it.
+func TestPhonesShareATablesCalls(t *testing.T) {
+	c := newCafe(t)
+	p, _ := c.join(nil, c.sticker[1])
+	q, _ := c.join(nil, c.sticker[1])
+	both := []uuid.UUID{c.phoneID(p), c.phoneID(q)}
+	if both[1].String() < both[0].String() {
+		both[0], both[1] = both[1], both[0]
+	}
+
+	start := c.lastEvent()
+	call := c.tap(p, "call")
+	if got := c.eventsAfter(start); len(got) != 1 || !reflect.DeepEqual(got[0].Guests, both) {
+		t.Errorf("the call reached %+v", got)
+	}
+	c.clock.Advance(2 * time.Minute)
+	if again := c.tap(q, "call"); again.ID != call.ID || again.Taps != 2 {
+		t.Errorf("the other phone's tap: %+v", again)
+	}
+
+	o := c.sendOrder(p, order(line(c.tibs, 1, nil)))
+	if v := c.visitOf(q); len(v.Requests) != 1 || v.Requests[0].ID != call.ID {
+		t.Errorf("the other phone shows %+v", v.Requests)
+	}
+	if v := c.visitOf(p); len(v.Requests) != 2 || *v.Requests[1].OrderID != o.ID {
+		t.Errorf("the sender shows %+v", v.Requests)
+	}
+
+	before := c.lastEvent()
+	c.requestOf(c.dawit, call.ID, "handled", 200)
+	if got := c.eventsAfter(before); len(got) != 1 || !reflect.DeepEqual(got[0].Guests, both) {
+		t.Errorf("the ending reached %+v", got)
+	}
+
+	// Dawit confirms: the visit opens with the phone that ordered. The
+	// other joins it by asking for the bill.
+	c.as(c.dawit, "POST", "/orders/"+o.ID.String()+"/confirm", map[string]any{}, 200)
+	if v := c.visitOf(q); v.Visit != nil {
+		t.Errorf("a phone that did nothing is in the visit: %+v", v.Visit)
+	}
+	c.tap(q, "bill")
+	if v := c.visitOf(q); v.Visit == nil || v.Visit.State != "bill" || len(v.Orders) != 1 {
+		t.Errorf("the other phone, after asking for the bill: %+v", v)
+	}
+}

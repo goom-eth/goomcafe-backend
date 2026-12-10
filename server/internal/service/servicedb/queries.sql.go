@@ -594,6 +594,102 @@ func (q *Queries) EndOrderRequest(ctx context.Context, arg EndOrderRequestParams
 	return id, err
 }
 
+const endQuietAlerts = `-- name: EndQuietAlerts :many
+UPDATE requests SET state = 'called_again'
+WHERE kind = 'order' AND state = 'alert' AND last_tap_at <= $1::timestamptz
+RETURNING id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by
+`
+
+// An order's request stays while its order waits: its alert ends only.
+func (q *Queries) EndQuietAlerts(ctx context.Context, before time.Time) ([]Request, error) {
+	rows, err := q.db.Query(ctx, endQuietAlerts, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Request{}
+	for rows.Next() {
+		var i Request
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.TableID,
+			&i.VisitID,
+			&i.Kind,
+			&i.OrderID,
+			&i.WaiterID,
+			&i.Taps,
+			&i.State,
+			&i.OpenedAt,
+			&i.LastTapAt,
+			&i.RemindedAt,
+			&i.AlertAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.EndedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const endQuietRequests = `-- name: EndQuietRequests :many
+
+UPDATE requests
+SET state = 'ended', ended_at = $1::timestamptz, end_reason = 'quiet'
+WHERE state <> 'ended' AND kind <> 'order' AND last_tap_at <= $2::timestamptz
+RETURNING id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by
+`
+
+type EndQuietRequestsParams struct {
+	Now    time.Time
+	Before time.Time
+}
+
+// --- The quiet end (GOO-63, point 14) -----------------------------------------
+// A call or "bill please" nobody tapped again counts as handled.
+func (q *Queries) EndQuietRequests(ctx context.Context, arg EndQuietRequestsParams) ([]Request, error) {
+	rows, err := q.db.Query(ctx, endQuietRequests, arg.Now, arg.Before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Request{}
+	for rows.Next() {
+		var i Request
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.TableID,
+			&i.VisitID,
+			&i.Kind,
+			&i.OrderID,
+			&i.WaiterID,
+			&i.Taps,
+			&i.State,
+			&i.OpenedAt,
+			&i.LastTapAt,
+			&i.RemindedAt,
+			&i.AlertAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.EndedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const endRequest = `-- name: EndRequest :one
 UPDATE requests
 SET state = 'ended', ended_at = $1::timestamptz, end_reason = $2::text, ended_by = $3
@@ -860,6 +956,34 @@ func (q *Queries) LockOrder(ctx context.Context, id uuid.UUID) (Order, error) {
 		&i.SentAt,
 		&i.HandledBy,
 		&i.HandledAt,
+	)
+	return i, err
+}
+
+const lockOrderRequest = `-- name: LockOrderRequest :one
+SELECT id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by FROM requests WHERE order_id = $1::uuid FOR UPDATE
+`
+
+func (q *Queries) LockOrderRequest(ctx context.Context, orderID uuid.UUID) (Request, error) {
+	row := q.db.QueryRow(ctx, lockOrderRequest, orderID)
+	var i Request
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.VisitID,
+		&i.Kind,
+		&i.OrderID,
+		&i.WaiterID,
+		&i.Taps,
+		&i.State,
+		&i.OpenedAt,
+		&i.LastTapAt,
+		&i.RemindedAt,
+		&i.AlertAt,
+		&i.EndedAt,
+		&i.EndReason,
+		&i.EndedBy,
 	)
 	return i, err
 }
@@ -1303,21 +1427,25 @@ func (q *Queries) PhoneOrders(ctx context.Context, arg PhoneOrdersParams) ([]Ord
 }
 
 const phoneRequests = `-- name: PhoneRequests :many
-SELECT id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by FROM requests
-WHERE table_id = $1 AND state <> 'ended'
-  AND visit_id IS NOT DISTINCT FROM $2
-ORDER BY opened_at, id
+SELECT r.id, r.branch_id, r.table_id, r.visit_id, r.kind, r.order_id, r.waiter_id, r.taps, r.state, r.opened_at, r.last_tap_at, r.reminded_at, r.alert_at, r.ended_at, r.end_reason, r.ended_by FROM requests r
+WHERE r.table_id = $1 AND r.state <> 'ended'
+  AND r.visit_id IS NOT DISTINCT FROM $2
+  AND (r.visit_id IS NOT NULL OR r.order_id IS NULL
+       OR EXISTS (SELECT 1 FROM orders o WHERE o.id = r.order_id AND o.guest_device_id = $3::uuid))
+ORDER BY r.opened_at, r.id
 `
 
 type PhoneRequestsParams struct {
-	TableID uuid.UUID
-	VisitID *uuid.UUID
+	TableID       uuid.UUID
+	VisitID       *uuid.UUID
+	GuestDeviceID uuid.UUID
 }
 
-// A phone's part of them: those of its visit, or with no visit before the
-// table has one (point 15).
+// A phone's part of them: those of its visit; before the table has one,
+// its calls and "bill please", and the requests of the phone's own orders
+// (point 15).
 func (q *Queries) PhoneRequests(ctx context.Context, arg PhoneRequestsParams) ([]Request, error) {
-	rows, err := q.db.Query(ctx, phoneRequests, arg.TableID, arg.VisitID)
+	rows, err := q.db.Query(ctx, phoneRequests, arg.TableID, arg.VisitID, arg.GuestDeviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -1751,4 +1879,38 @@ func (q *Queries) WaiterOrderByClient(ctx context.Context, arg WaiterOrderByClie
 		&i.HandledAt,
 	)
 	return i, err
+}
+
+const waitingPhones = `-- name: WaitingPhones :many
+SELECT d.id FROM guest_devices d
+JOIN tables t ON t.id = d.table_id AND t.sticker_code = d.sticker_code
+WHERE d.table_id = $1 AND d.visit_id IS NULL AND d.seen_at > $2
+ORDER BY d.id
+`
+
+type WaitingPhonesParams struct {
+	TableID uuid.UUID
+	Since   time.Time
+}
+
+// The phones at a table in no visit that may still send. Before the table
+// has a visit, they share its calls and "bill please".
+func (q *Queries) WaitingPhones(ctx context.Context, arg WaitingPhonesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, waitingPhones, arg.TableID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

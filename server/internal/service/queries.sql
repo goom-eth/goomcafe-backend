@@ -221,12 +221,23 @@ RETURNING id;
 SELECT * FROM requests WHERE table_id = $1 AND state <> 'ended' ORDER BY opened_at, id;
 
 -- name: PhoneRequests :many
--- A phone's part of them: those of its visit, or with no visit before the
--- table has one (point 15).
-SELECT * FROM requests
-WHERE table_id = @table_id AND state <> 'ended'
-  AND visit_id IS NOT DISTINCT FROM sqlc.narg(visit_id)
-ORDER BY opened_at, id;
+-- A phone's part of them: those of its visit; before the table has one,
+-- its calls and "bill please", and the requests of the phone's own orders
+-- (point 15).
+SELECT r.* FROM requests r
+WHERE r.table_id = @table_id AND r.state <> 'ended'
+  AND r.visit_id IS NOT DISTINCT FROM sqlc.narg(visit_id)
+  AND (r.visit_id IS NOT NULL OR r.order_id IS NULL
+       OR EXISTS (SELECT 1 FROM orders o WHERE o.id = r.order_id AND o.guest_device_id = @guest_device_id::uuid))
+ORDER BY r.opened_at, r.id;
+
+-- name: WaitingPhones :many
+-- The phones at a table in no visit that may still send. Before the table
+-- has a visit, they share its calls and "bill please".
+SELECT d.id FROM guest_devices d
+JOIN tables t ON t.id = d.table_id AND t.sticker_code = d.sticker_code
+WHERE d.table_id = @table_id AND d.visit_id IS NULL AND d.seen_at > @since
+ORDER BY d.id;
 
 -- name: RequestsJoinVisit :exec
 -- A visit takes in the table's requests that were made before it opened.
@@ -343,6 +354,24 @@ RETURNING *;
 
 -- name: LockRequest :one
 SELECT * FROM requests WHERE id = $1 FOR UPDATE;
+
+-- name: LockOrderRequest :one
+SELECT * FROM requests WHERE order_id = @order_id::uuid FOR UPDATE;
+
+-- --- The quiet end (GOO-63, point 14) -----------------------------------------
+
+-- name: EndQuietRequests :many
+-- A call or "bill please" nobody tapped again counts as handled.
+UPDATE requests
+SET state = 'ended', ended_at = @now::timestamptz, end_reason = 'quiet'
+WHERE state <> 'ended' AND kind <> 'order' AND last_tap_at <= @before::timestamptz
+RETURNING *;
+
+-- name: EndQuietAlerts :many
+-- An order's request stays while its order waits: its alert ends only.
+UPDATE requests SET state = 'called_again'
+WHERE kind = 'order' AND state = 'alert' AND last_tap_at <= @before::timestamptz
+RETURNING *;
 
 -- name: EndRequest :one
 UPDATE requests
