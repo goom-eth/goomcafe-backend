@@ -92,6 +92,35 @@ func (s *Service) join(w http.ResponseWriter, r *http.Request) error {
 }
 
 // openVisitID is the table's open visit, or nil when it has none.
+// phoneVisit is the visit a phone acts in: its own, which must be open, or
+// the table's open one, which the phone joins; nil when the table has none.
+// A phone whose visit is over opens the sticker again.
+func phoneVisit(ctx context.Context, q *servicedb.Queries, g actor.Guest) (*servicedb.TableVisit, error) {
+	phone, err := q.GetPhone(ctx, g.PhoneID)
+	if err != nil {
+		return nil, err
+	}
+	if phone.VisitID != nil {
+		v, err := q.GetVisit(ctx, *phone.VisitID)
+		if err != nil {
+			return nil, err
+		}
+		if !isOpen(v.State) {
+			return nil, visitNotOpen()
+		}
+		return &v, nil
+	}
+	v, err := q.OpenVisit(ctx, g.TableID)
+	if db.IsNoRows(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = q.AttachPhoneToVisit(ctx, servicedb.AttachPhoneToVisitParams{VisitID: v.ID, ID: g.PhoneID, TableID: g.TableID})
+	return &v, err
+}
+
 func openVisitID(ctx context.Context, q *servicedb.Queries, table uuid.UUID) (*uuid.UUID, error) {
 	v, err := q.OpenVisit(ctx, table)
 	if db.IsNoRows(err) {

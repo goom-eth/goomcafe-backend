@@ -102,9 +102,6 @@ type TableService struct {
 	Requests  []Request   `json:"requests"`
 }
 
-// rest is how long a guest's button rests after a tap.
-const rest = 2 * time.Minute
-
 func request(r servicedb.Request) Request {
 	return Request{
 		ID: r.ID, Kind: r.Kind, TableID: r.TableID, VisitID: r.VisitID, OrderID: r.OrderID,
@@ -371,7 +368,7 @@ func readPhone(ctx context.Context, q *servicedb.Queries, phoneID uuid.UUID) (Gu
 		}
 	}
 
-	requests, err := q.PhoneRequests(ctx, servicedb.PhoneRequestsParams{TableID: phone.TableID, VisitID: phone.VisitID})
+	requests, err := q.PhoneRequests(ctx, servicedb.PhoneRequestsParams{TableID: phone.TableID, VisitID: phone.VisitID, GuestDeviceID: phoneID})
 	if err != nil {
 		return GuestVisit{}, err
 	}

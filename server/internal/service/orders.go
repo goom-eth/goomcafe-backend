@@ -229,24 +229,11 @@ func (s *Service) sendOrder(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 
-		phone, err := q.GetPhone(ctx, g.PhoneID)
-		if err != nil {
-			return err
-		}
-		// The phone's visit, or the table's open one. A phone whose visit
-		// is over opens the sticker again.
 		var visit *uuid.UUID
-		if phone.VisitID != nil {
-			v, err := q.GetVisit(ctx, *phone.VisitID)
-			if err != nil {
-				return err
-			}
-			if !isOpen(v.State) {
-				return visitNotOpen()
-			}
-			visit = phone.VisitID
-		} else if visit, err = openVisitID(ctx, q, g.TableID); err != nil {
+		if v, err := phoneVisit(ctx, q, g); err != nil {
 			return err
+		} else if v != nil {
+			visit = &v.ID
 		}
 
 		items, err := price(ctx, q, g.BranchID, lines)
@@ -263,11 +250,6 @@ func (s *Service) sendOrder(w http.ResponseWriter, r *http.Request) error {
 		}
 		if err := addItems(ctx, q, order.ID, stateWaiting, items); err != nil {
 			return err
-		}
-		if visit != nil && phone.VisitID == nil {
-			if err := q.AttachPhoneToVisit(ctx, servicedb.AttachPhoneToVisitParams{VisitID: *visit, ID: g.PhoneID, TableID: g.TableID}); err != nil {
-				return err
-			}
 		}
 		waiter, to, err := s.audience(ctx, q, g.TableID, visit, g.PhoneID)
 		if err != nil {

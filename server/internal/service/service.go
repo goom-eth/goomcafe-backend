@@ -4,6 +4,7 @@
 //	POST   /api/v1/guest/tables/{sticker_code}/join     public   a phone opens a table's sticker
 //	GET    /api/v1/guest/visit                          guest    what the phone shows
 //	POST   /api/v1/guest/orders                         guest    send an order
+//	POST   /api/v1/guest/orders/{order_id}/remind       guest    tap again on an order that waits
 //	POST   /api/v1/guest/calls                          guest    call the waiter, or ask for the bill
 //	GET    /api/v1/guest/events                         guest    the phone's open line
 //	GET    /api/v1/me/tables                            staff    the waiter's tables in the open shift
@@ -26,6 +27,10 @@
 // when the table has none. A waiter who helps at a table sees it and its
 // events; its requests still go to its own waiter. When who serves which
 // table changes, the open requests follow (TablesChanged).
+//
+// After a tap, a button rests two minutes. The second tap reminds the
+// waiter; the third reaches every waiter. What nobody tapped again for five
+// minutes ends quietly (EndQuiet, point 14).
 //
 // What holds whatever the order of the requests:
 //
@@ -132,6 +137,18 @@ const (
 	tableBurst     = 20
 )
 
+// A guest's button rests after a tap. What nobody tapped again for quiet
+// after the last tap ends by itself: the rest, and three minutes more
+// (point 14).
+const (
+	rest  = 2 * time.Minute
+	quiet = rest + 3*time.Minute
+)
+
+// QuietEvery is how often the quiet end runs: an ending may be up to this
+// late.
+const QuietEvery = 30 * time.Second
+
 // Service holds live service.
 type Service struct {
 	db     *db.DB
@@ -162,6 +179,7 @@ func (s *Service) Register(api, stream *access.Router) {
 	api.Post(access.Public, "/guest/tables/{sticker_code}/join", s.join)
 	api.Get(access.Guest, "/guest/visit", s.guestVisit)
 	api.Post(access.Guest, "/guest/orders", s.sendOrder)
+	api.Post(access.Guest, "/guest/orders/{order_id}/remind", s.remind)
 	api.Post(access.Guest, "/guest/calls", s.call)
 	stream.Get(access.Guest, "/guest/events", s.guestLine)
 

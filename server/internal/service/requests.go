@@ -49,21 +49,10 @@ func (s *Service) call(w http.ResponseWriter, r *http.Request) error {
 		if _, err := q.LockTable(ctx, g.TableID); err != nil {
 			return err
 		}
-		phone, err := q.GetPhone(ctx, g.PhoneID)
+		// A call needs no visit; "bill please" needs an open one.
+		visit, err := phoneVisit(ctx, q, g)
 		if err != nil {
 			return err
-		}
-		// A call needs no visit; "bill please" needs the phone's, open.
-		var visit *servicedb.TableVisit
-		if phone.VisitID != nil {
-			v, err := q.GetVisit(ctx, *phone.VisitID)
-			if err != nil {
-				return err
-			}
-			if !isOpen(v.State) {
-				return visitNotOpen()
-			}
-			visit = &v
 		}
 		if body.Kind == kindBill && visit == nil {
 			return apierr.Conflict(CodeVisitNotOpen, "The table has no open visit: nothing is on the bill yet.")
@@ -83,7 +72,7 @@ func (s *Service) call(w http.ResponseWriter, r *http.Request) error {
 			if req, err = q.Tap(ctx, servicedb.TapParams{Now: now, ID: req.ID}); err != nil {
 				return err
 			}
-			e, err := s.tapEvent(ctx, q, req, g.PhoneID)
+			e, err := s.tapEvent(ctx, q, req)
 			if err != nil {
 				return err
 			}
@@ -96,7 +85,7 @@ func (s *Service) call(w http.ResponseWriter, r *http.Request) error {
 			if visit != nil {
 				visitID = &visit.ID
 			}
-			waiter, to, err := s.audience(ctx, q, g.TableID, visitID, g.PhoneID)
+			waiter, _, err := s.audience(ctx, q, g.TableID, visitID, uuid.Nil)
 			if err != nil {
 				return err
 			}
@@ -106,7 +95,11 @@ func (s *Service) call(w http.ResponseWriter, r *http.Request) error {
 			if err != nil {
 				return err
 			}
-			list = append(list, events.Event{Kind: eventRequestOpened, BranchID: g.BranchID, TableID: g.TableID, VisitID: deref(visitID), RequestID: req.ID, To: to})
+			e, err := s.requestEvent(ctx, q, eventRequestOpened, req)
+			if err != nil {
+				return err
+			}
+			list = append(list, e)
 		default:
 			return err
 		}
@@ -149,16 +142,106 @@ func resting(req servicedb.Request, now time.Time) error {
 
 // tapEvent is the event of a tap: the second reminds the table's waiter;
 // the third, and every one after it, reaches every waiter of the branch.
-func (s *Service) tapEvent(ctx context.Context, q *servicedb.Queries, req servicedb.Request, phone uuid.UUID) (events.Event, error) {
-	_, to, err := s.audience(ctx, q, req.TableID, req.VisitID, phone)
+func (s *Service) tapEvent(ctx context.Context, q *servicedb.Queries, req servicedb.Request) (events.Event, error) {
+	if req.State != stateAlert {
+		return s.requestEvent(ctx, q, eventRequestTapped, req)
+	}
+	e, err := s.requestEvent(ctx, q, eventRequestAlert, req)
+	e.To.AllWaiters = true
+	return e, err
+}
+
+// requestEvent is an event of a request, for those who see it: the
+// table's waiter and helpers, or every waiter; and the phones of its visit.
+// Before the table has a visit, a call or "bill please" is shared by every
+// phone at the table in none, and an order's request is its sender's.
+func (s *Service) requestEvent(ctx context.Context, q *servicedb.Queries, kind string, req servicedb.Request) (events.Event, error) {
+	_, to, err := s.audience(ctx, q, req.TableID, req.VisitID, uuid.Nil)
 	if err != nil {
 		return events.Event{}, err
 	}
-	e := events.Event{Kind: eventRequestTapped, BranchID: req.BranchID, TableID: req.TableID, VisitID: deref(req.VisitID), OrderID: deref(req.OrderID), RequestID: req.ID, To: to}
-	if req.State == stateAlert {
-		e.Kind, e.To.AllWaiters = eventRequestAlert, true
+	switch {
+	case req.VisitID != nil:
+	case req.OrderID != nil:
+		o, err := q.GetOrder(ctx, *req.OrderID)
+		if err != nil {
+			return events.Event{}, err
+		}
+		if o.GuestDeviceID != nil {
+			to.Guests = []uuid.UUID{*o.GuestDeviceID}
+		}
+	default:
+		to.Guests, err = q.WaitingPhones(ctx, servicedb.WaitingPhonesParams{TableID: req.TableID, Since: s.now().Add(-codeLasts)})
+		if err != nil {
+			return events.Event{}, err
+		}
 	}
-	return e, nil
+	return events.Event{
+		Kind: kind, BranchID: req.BranchID, TableID: req.TableID, VisitID: deref(req.VisitID),
+		OrderID: deref(req.OrderID), RequestID: req.ID, To: to,
+	}, nil
+}
+
+// remind is a tap again on an order that waits: the second reminds the
+// table's waiter, the third reaches every waiter. A phone reminds an order
+// it sees (point 15).
+func (s *Service) remind(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	g := actor.MustGuest(ctx)
+	orderID, err := access.PathID(r, "order_id")
+	if err != nil {
+		return err
+	}
+	var out GuestRequest
+	err = s.db.InTx(ctx, func(tx db.Tx) error {
+		q := servicedb.New(tx)
+		if _, err := q.LockTable(ctx, g.TableID); err != nil {
+			return err
+		}
+		phone, err := q.GetPhone(ctx, g.PhoneID)
+		if err != nil {
+			return err
+		}
+		order, err := q.GetOrder(ctx, orderID)
+		if db.IsNoRows(err) {
+			return noSuchOrder()
+		}
+		if err != nil {
+			return err
+		}
+		sees := order.TableID == g.TableID && (order.VisitID != nil && phone.VisitID != nil && *order.VisitID == *phone.VisitID ||
+			order.VisitID == nil && order.GuestDeviceID != nil && *order.GuestDeviceID == g.PhoneID)
+		if !sees {
+			return noSuchOrder()
+		}
+		req, err := q.LockOrderRequest(ctx, order.ID)
+		if err != nil {
+			return err
+		}
+		if order.State != stateWaiting || req.State == stateEnded {
+			return apierr.Conflict(CodeOrderAlreadyHandled, "The order was confirmed or refused meanwhile.")
+		}
+		now := s.now()
+		if err := resting(req, now); err != nil {
+			return err
+		}
+		if err := s.limit(g.PhoneID, g.TableID); err != nil {
+			return err
+		}
+		if req, err = q.Tap(ctx, servicedb.TapParams{Now: now, ID: req.ID}); err != nil {
+			return err
+		}
+		e, err := s.tapEvent(ctx, q, req)
+		if err != nil {
+			return err
+		}
+		out = guestRequest(req)
+		return s.record(ctx, tx, e)
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
 }
 
 // askForBill moves the visit to the bill stage. It returns the event, or
@@ -267,7 +350,11 @@ func (s *Service) handled(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		out = request(req)
-		return s.recordEnded(ctx, q, tx, req)
+		e, err := s.requestEvent(ctx, q, eventRequestEnded, req)
+		if err != nil {
+			return err
+		}
+		return s.record(ctx, tx, e)
 	})
 	if err != nil {
 		return err
@@ -310,7 +397,11 @@ func (s *Service) clear(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		return s.recordEnded(ctx, q, tx, req)
+		e, err := s.requestEvent(ctx, q, eventRequestEnded, req)
+		if err != nil {
+			return err
+		}
+		return s.record(ctx, tx, e)
 	})
 	if err != nil {
 		return err
@@ -318,15 +409,32 @@ func (s *Service) clear(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, http.StatusOK, out)
 }
 
-// recordEnded records request.ended: a request ended, or its alert did.
-func (s *Service) recordEnded(ctx context.Context, q *servicedb.Queries, tx db.Tx, req servicedb.Request) error {
-	_, to, err := s.audience(ctx, q, req.TableID, req.VisitID, uuid.Nil)
-	if err != nil {
-		return err
-	}
-	return s.record(ctx, tx, events.Event{
-		Kind: eventRequestEnded, BranchID: req.BranchID, TableID: req.TableID, VisitID: deref(req.VisitID),
-		OrderID: deref(req.OrderID), RequestID: req.ID, To: to,
+// EndQuiet ends what nobody tapped again for five minutes, the button's
+// rest and three minutes more (point 14): a call or "bill please" counts as
+// handled; an order's request stays while its order waits, and only its
+// alert ends. A job runs it; each ending is a request.ended event.
+func (s *Service) EndQuiet(ctx context.Context) error {
+	return s.db.InTx(ctx, func(tx db.Tx) error {
+		q := servicedb.New(tx)
+		now := s.now()
+		before := now.Add(-quiet)
+		ended, err := q.EndQuietRequests(ctx, servicedb.EndQuietRequestsParams{Now: now, Before: before})
+		if err != nil {
+			return err
+		}
+		calmed, err := q.EndQuietAlerts(ctx, before)
+		if err != nil {
+			return err
+		}
+		list := make([]events.Event, 0, len(ended)+len(calmed))
+		for _, req := range append(ended, calmed...) {
+			e, err := s.requestEvent(ctx, q, eventRequestEnded, req)
+			if err != nil {
+				return err
+			}
+			list = append(list, e)
+		}
+		return s.record(ctx, tx, list...)
 	})
 }
 
