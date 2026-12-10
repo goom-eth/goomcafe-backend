@@ -66,7 +66,9 @@ func startServerWithDB(t *testing.T) (base string, logs *syncBuffer, stop func()
 }
 
 // startServerWith is startServerWithDB, with settings that change changes.
-func startServerWith(t *testing.T, change func(*config.Config)) (base string, logs *syncBuffer, stop func() error, database *db.DB) {
+// change also gets the database, for what must be there before the server
+// starts.
+func startServerWith(t *testing.T, change func(*config.Config, *db.DB)) (base string, logs *syncBuffer, stop func() error, database *db.DB) {
 	t.Helper()
 	database = dbtest.New(t)
 	cfg, err := config.Load(func(string) (string, bool) { return "", false })
@@ -75,7 +77,7 @@ func startServerWith(t *testing.T, change func(*config.Config)) (base string, lo
 	}
 	cfg.ShutdownTimeout = 5 * time.Second
 	if change != nil {
-		change(&cfg)
+		change(&cfg, database)
 	}
 
 	logs = &syncBuffer{}

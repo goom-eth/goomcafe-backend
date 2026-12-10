@@ -72,6 +72,7 @@ func (a *App) routes() http.Handler {
 
 	audit.Register(api, a.db)
 	a.auth.Register(api)
+	a.banks.Register(api)
 	a.buzz.Register(api)
 	cafe.Register(api, a.db, a.audit)
 	devices.Register(api, a.db, a.audit, devices.Options{PublicURL: a.cfg.PublicURL, Proxies: a.cfg.TrustedProxies, Clock: a.clock})

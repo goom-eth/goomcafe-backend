@@ -21,7 +21,7 @@ import (
 // token, a staff page with its cookie; it outlives the API's time limit;
 // and stopping the server does not wait for it.
 func TestTheOpenLineThroughTheServer(t *testing.T) {
-	base, _, stop, database := startServerWith(t, func(c *config.Config) { c.RequestTimeout = time.Second })
+	base, _, stop, database := startServerWith(t, func(c *config.Config, _ *db.DB) { c.RequestTimeout = time.Second })
 	ctx := context.Background()
 	res, err := setup.Run(ctx, database, setup.Input{
 		CafeName: "Entoto Cafe", Calendar: "ethiopian", VATRateBP: 1500,

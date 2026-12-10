@@ -14,7 +14,7 @@
 #   migrate           brings the database to the program's version, then stops
 #   server            the Go core
 #   caddy             HTTPS in front of the server
-#   fake-goomverify   the fake partner API, for payment checks (from B4)
+#   fake-goomverify   the fake partner API, for payment checks
 #   relay             the buzz relay, with the stand-in sender: buzzes are logged, not sent
 
 name: goomcafe-test
@@ -42,6 +42,9 @@ x-server: &server
     # this project's private network. The cafe's key there is stored once
     # (README.md); relay/README.md says how to send to a real phone.
     GOOMCAFE_BUZZ_URL: http://relay:8091
+    # The fake below, for the bank tiles and payment checks. The cafe's
+    # partner key there is stored once too (README.md).
+    GOOMCAFE_GOOMVERIFY_URL: http://fake-goomverify:8090
 
 services:
   db:

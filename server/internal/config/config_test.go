@@ -130,6 +130,7 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		"GOOMCAFE_AUTH_TOKEN_TTL":   "1s",
 		"GOOMCAFE_SECRET_KEY":       "short",
 		"GOOMCAFE_BUZZ_URL":         "buzz.goomcafe.et",
+		"GOOMCAFE_GOOMVERIFY_URL":   "api.goomverify.et",
 	}))
 	if err == nil {
 		t.Fatal("want an error")
@@ -160,6 +161,21 @@ func TestBuzzSettings(t *testing.T) {
 	_, err = Load(env(map[string]string{"GOOMCAFE_BUZZ_URL": "https://buzz.goomcafe.et", "GOOMCAFE_BUZZ_KEY": key}))
 	if err == nil || !strings.Contains(err.Error(), "goomcafe keys set buzz") || strings.Contains(err.Error(), "S3CRETKEY") {
 		t.Errorf("the old setting: err = %v, want it refused with what to do, without the key", err)
+	}
+}
+
+// Payment checks need Goom Verify's address; without it, they are off.
+func TestGoomVerifySettings(t *testing.T) {
+	cfg, err := Load(env(map[string]string{}))
+	if err != nil || cfg.GoomVerifyURL != "" {
+		t.Errorf("with no address: %q, %v", cfg.GoomVerifyURL, err)
+	}
+	cfg, err = Load(env(map[string]string{"GOOMCAFE_GOOMVERIFY_URL": "https://api.goomverify.et/"}))
+	if err != nil || cfg.GoomVerifyURL != "https://api.goomverify.et" {
+		t.Errorf("with the address: %q, %v", cfg.GoomVerifyURL, err)
+	}
+	if _, err := Load(env(map[string]string{"GOOMCAFE_GOOMVERIFY_URL": "api.goomverify.et"})); err == nil {
+		t.Error("an address with no scheme loads")
 	}
 }
 

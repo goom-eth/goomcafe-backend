@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.5.0
+  version: 0.5.1
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -3450,8 +3450,8 @@ paths:
         **It is read in pages.** An answer holds at most `limit` entries. When `next` is
         not `null`, send it back as `before` to get the entries before these.
 
-        The actions of phases 1 and 2. New ones come with later phases, so a screen shows
-        an action it does not know as a general change.
+        The actions so far. New ones come with later phases, so a screen shows an action it
+        does not know as a general change.
 
         | `action` | `thing_type` | When |
         |---|---|---|
@@ -3475,6 +3475,7 @@ paths:
         | `menu_item.sold_out` | `menu_item` | A waiter refused an item as sold out, which marked it sold out (point 13) |
         | `order_item.cancelled` | `order_item` | A manager cancelled a confirmed item |
         | `request.cleared` | `request` | A manager cleared a request |
+        | `bank_accounts.replaced` | `cafe` | The owner replaced the cafe's bank accounts. `details.accounts` holds the list before and after |
       parameters:
         - $ref: "#/components/parameters/AuditLimit"
         - $ref: "#/components/parameters/AuditBefore"

@@ -14,12 +14,16 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"goomcafe.et/server/internal/config"
+	"goomcafe.et/server/internal/goomverify/partnertest"
+	"goomcafe.et/server/internal/keys"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/platform/secretbox"
 	"goomcafe.et/server/internal/setup"
 )
 
@@ -36,7 +40,16 @@ import (
 // that succeeded left an audit entry, by its caller. A new route of that
 // kind fails this test until the scenario calls it.
 func TestSettingUpACafe(t *testing.T) {
-	base, _, _, database := startServerWithDB(t)
+	// Goom Verify is a stand-in, and the cafe's partner key there is stored
+	// before the server starts, as an installation stores it.
+	partner := partnertest.New(t)
+	base, _, _, database := startServerWith(t, func(c *config.Config, database *db.DB) {
+		c.GoomVerifyURL = partner.URL
+		err := keys.New(database, secretbox.New(c.SecretKey.Reveal())).Set(context.Background(), keys.GoomVerify, partnertest.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 	api := newClient(t, base, database)
 
 	res, err := setup.Run(context.Background(), database, setup.Input{
@@ -407,6 +420,40 @@ func TestSettingUpACafe(t *testing.T) {
 	api.ok(sara, "GET", "/branches/"+bole+"/service", nil, 200)
 	api.ok(sara, "POST", "/requests/"+call+"/clear", nil, 200)
 
+	// --- The owner's bank accounts (GOO-7) -----------------------------------
+	// The server asks Goom Verify for its banks when it starts.
+	type tiles struct {
+		Banks []struct {
+			Code string `json:"code"`
+			Ours bool   `json:"ours"`
+		} `json:"banks"`
+		CheckedAt *time.Time `json:"checked_at"`
+	}
+	var piassaTiles tiles
+	for heard := time.Now().Add(10 * time.Second); piassaTiles.CheckedAt == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(heard) {
+			t.Fatal("the server never heard Goom Verify's banks")
+		}
+		api.ok(tigist, "GET", "/branches/"+piassa+"/banks", nil, 200).decode(&piassaTiles)
+	}
+	// One account for the whole cafe, and Bole's own telebirr.
+	api.ok(owner, "PUT", "/bank-accounts", map[string]any{"accounts": []map[string]any{
+		{"branch_id": nil, "bank": "cbe", "number": "1000123456789"},
+		{"branch_id": bole, "bank": "telebirr", "number": "0911234567"},
+	}}, 200)
+	if sent := partner.Accounts(); len(sent) != 1 || len(sent[0]) != 2 {
+		t.Errorf("Goom Verify got %+v", sent)
+	}
+	// Piassa takes the cafe's account, not Bole's.
+	api.ok(tigist, "GET", "/branches/"+piassa+"/banks", nil, 200).decode(&piassaTiles)
+	ours := map[string]bool{}
+	for _, b := range piassaTiles.Banks {
+		ours[b.Code] = b.Ours
+	}
+	if !ours["cbe"] || ours["telebirr"] || len(ours) != len(partnertest.Banks) {
+		t.Errorf("Piassa's tiles: %+v", piassaTiles.Banks)
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -449,6 +496,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"shift.closed",
 		"shift.created", "shift.assignments_set", "shift.opened",
 		"menu_item.sold_out", "order_item.cancelled", "request.cleared",
+		"bank_accounts.replaced",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
