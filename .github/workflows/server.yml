@@ -2,9 +2,10 @@
 # against a real PostgreSQL, the build, a smoke test of the program, and the
 # Docker image.
 #
-# ci.yml runs this file when a pull request touches the server or the
-# contract (one of the server's tests compares its routes with the contract),
-# and on every push to main. The same commands are in server/README.md
+# ci.yml runs this file when a pull request touches the server, the contract
+# (one of the server's tests compares its routes with the contract) or the
+# fake Goom Verify (the client's tests run against it), and on every push to
+# main. The same commands are in server/README.md
 # ("What CI runs"), so that anyone can run them before pushing.
 name: server
 
@@ -43,6 +44,9 @@ jobs:
       # GitHub sets CI=true, so a test that cannot reach the database fails
       # instead of being skipped.
       GOOMCAFE_TEST_DATABASE_URL: postgres://goomcafe:goomcafe@127.0.0.1:5432/goomcafe?sslmode=disable
+      # The fake Goom Verify, started below from this commit's source. The
+      # Goom Verify client's tests run against it, and fail in CI without it.
+      GOOMCAFE_TEST_GOOMVERIFY_URL: http://127.0.0.1:8090
 
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +57,18 @@ jobs:
           cache-dependency-path: |
             server/go.sum
             server/tools/go.sum
+
+      - name: The fake Goom Verify, for the tests
+        working-directory: fake-goomverify
+        run: |
+          go build -o "$RUNNER_TEMP/fake-goomverify" ./cmd/fake-goomverify
+          FAKEGV_ADDR=127.0.0.1:8090 nohup "$RUNNER_TEMP/fake-goomverify" > "$RUNNER_TEMP/fake-goomverify.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:8090/healthz > /dev/null; then exit 0; fi
+            sleep 0.5
+          done
+          cat "$RUNNER_TEMP/fake-goomverify.log"
+          exit 1
 
       - name: Code is formatted
         run: |

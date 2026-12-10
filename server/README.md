@@ -73,6 +73,15 @@ go test -race ./...
 - To use another PostgreSQL, set `GOOMCAFE_TEST_DATABASE_URL`. Its user must be allowed to
   create databases.
 
+**The Goom Verify client's tests also run against the fake Goom Verify**
+([`fake-goomverify/`](../fake-goomverify/README.md)), when `GOOMCAFE_TEST_GOOMVERIFY_URL`
+names it. Like the database, they are skipped on your machine without it and fail in CI:
+
+```
+cd ../fake-goomverify && go run ./cmd/fake-goomverify          in another terminal
+GOOMCAFE_TEST_GOOMVERIFY_URL=http://127.0.0.1:8090 go test ./internal/goomverify/
+```
+
 On Windows, `go test -race` needs a C compiler (for example MSYS2's gcc). If it fails to
 build from Git Bash, run it from PowerShell.
 
@@ -130,8 +139,9 @@ go generate ./...
 ## What CI runs
 
 [`.github/workflows/server.yml`](../.github/workflows/server.yml) runs, through
-[`ci.yml`](../.github/workflows/ci.yml), on every pull request that touches `server/` or
-`contract/` and on every push to `main`, with a PostgreSQL 16 beside it. Run the same
+[`ci.yml`](../.github/workflows/ci.yml), on every pull request that touches `server/`,
+`contract/` or `fake-goomverify/` and on every push to `main`, with a PostgreSQL 16 and the
+fake Goom Verify beside it. Run the same
 before you push, from the `server/` folder:
 
 ```
@@ -185,8 +195,8 @@ has a default, so the server runs with none set.
 - **The database's password is never printed.** When the database cannot be reached, the
   log names the host and the database, so that you can see which one failed.
 
-Two more variables are read by the tools, not by the server: `GOOMCAFE_TEST_DATABASE_URL`
-(the tests) and `GOOMCAFE_DEV_DB_PORT` (`compose.yaml`).
+Three more variables are read by the tools, not by the server: `GOOMCAFE_TEST_DATABASE_URL`
+and `GOOMCAFE_TEST_GOOMVERIFY_URL` (the tests), and `GOOMCAFE_DEV_DB_PORT` (`compose.yaml`).
 
 ## Commands
 
