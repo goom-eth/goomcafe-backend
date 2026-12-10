@@ -23,7 +23,26 @@ import (
 // Add an entry, "GET /api/v1/tables", in the pull request that adds the
 // endpoint to the contract, and remove it in the one that builds it. The
 // test below fails if a built endpoint is still listed here.
-var notBuiltYet = []string{}
+var notBuiltYet = []string{
+	// The phase 3 contract: paying (B4).
+	"GET /api/v1/visits/{visit_id}/bill",
+	"POST /api/v1/visits/{visit_id}/checks",
+	"POST /api/v1/visits/{visit_id}/payments",
+	"PUT /api/v1/visits/{visit_id}/printed-receipt",
+	"POST /api/v1/visits/{visit_id}/discounts",
+	"POST /api/v1/visits/{visit_id}/close-unpaid",
+	"POST /api/v1/payments/{payment_id}/move",
+	"POST /api/v1/pay-groups",
+	"GET /api/v1/pay-groups/{pay_group_id}",
+	"POST /api/v1/pay-groups/{pay_group_id}/undo",
+	"POST /api/v1/pay-groups/{pay_group_id}/checks",
+	"POST /api/v1/pay-groups/{pay_group_id}/payments",
+	"GET /api/v1/branches/{branch_id}/banks",
+	"GET /api/v1/bank-accounts",
+	"PUT /api/v1/bank-accounts",
+	"GET /api/v1/me/day",
+	"GET /api/v1/guest/bill",
+}
 
 var (
 	contractServer = regexp.MustCompile(`^  - url: (/\S*)\s*$`)
