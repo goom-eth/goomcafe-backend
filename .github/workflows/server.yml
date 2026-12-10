@@ -1,31 +1,18 @@
-# The server's checks. They run on every pull request that touches the server
-# or the API contract, and again on main after the merge. The contract counts
-# because one of the server's tests compares the route table with it.
+# The server's checks: format, tidy modules, vet, generated queries, the tests
+# against a real PostgreSQL, the build, a smoke test of the program, and the
+# Docker image.
 #
-# The same commands are in server/README.md ("What CI runs"), so that anyone
-# can run them before pushing.
+# ci.yml runs this file when a pull request touches the server or the
+# contract (one of the server's tests compares its routes with the contract),
+# and on every push to main. The same commands are in server/README.md
+# ("What CI runs"), so that anyone can run them before pushing.
 name: server
 
 on:
-  pull_request:
-    paths:
-      - "server/**"
-      - "contract/**"
-      - ".github/workflows/server.yml"
-  push:
-    branches: [main]
-    paths:
-      - "server/**"
-      - "contract/**"
-      - ".github/workflows/server.yml"
+  workflow_call:
 
 permissions:
   contents: read
-
-# A new push to the same branch stops the run of the push before it.
-concurrency:
-  group: server-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   test:

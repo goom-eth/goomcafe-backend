@@ -129,9 +129,10 @@ go generate ./...
 
 ## What CI runs
 
-[`.github/workflows/server.yml`](../.github/workflows/server.yml) runs on every pull
-request that touches `server/` or `contract/`, with a PostgreSQL 16 beside it. Run the
-same before you push, from the `server/` folder:
+[`.github/workflows/server.yml`](../.github/workflows/server.yml) runs, through
+[`ci.yml`](../.github/workflows/ci.yml), on every pull request that touches `server/` or
+`contract/` and on every push to `main`, with a PostgreSQL 16 beside it. Run the same
+before you push, from the `server/` folder:
 
 ```
 gofmt -l .                                                 prints nothing when all is formatted
