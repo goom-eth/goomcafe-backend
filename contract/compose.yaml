@@ -2,7 +2,10 @@
 # pages to build against before (or without) the real server:
 #
 #   docker compose -f contract/compose.yaml up -d
-#   curl http://127.0.0.1:4010/api/v1/meta
+#   curl http://127.0.0.1:4010/meta
+#
+# Its base address, http://127.0.0.1:4010, stands for the real server's
+# https://<server>/api/v1: Prism serves the paths at its root.
 #
 # Prism answers every endpoint of contract/openapi.yaml with the contract's
 # examples, and refuses a request the contract does not allow, with the

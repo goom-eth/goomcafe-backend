@@ -43,8 +43,12 @@ real endpoint exists:
 
 ```
 docker compose -f contract/compose.yaml up -d
-curl http://127.0.0.1:4010/api/v1/meta
+curl http://127.0.0.1:4010/meta
 ```
+
+**Its base address is `http://127.0.0.1:4010`, where the real server's is
+`https://<server>/api/v1`**: the mock serves the paths at its root. Give the app or the page that
+address as its server.
 
 It is [Prism](https://github.com/stoplightio/prism). It refuses a request the contract does not
 allow, and says why, which also checks the app's requests. It keeps no data. After a change to the

@@ -77,7 +77,9 @@ jobs:
         run: docker compose -f contract/compose.yaml up -d
       - name: It answers as the contract says
         run: |
-          base=http://127.0.0.1:4010/api/v1
+          # The mock serves the paths at its root: its base address stands
+          # for the real server's https://<server>/api/v1.
+          base=http://127.0.0.1:4010
           for _ in $(seq 1 30); do
             if curl --silent --output /dev/null "$base/meta"; then break; fi
             sleep 1
