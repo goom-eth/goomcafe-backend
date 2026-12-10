@@ -1,0 +1,79 @@
+# The test server
+
+The whole Goom Cafe core with fake data, behind HTTPS, for the waiter app, the pages and the team
+to try. **For now it runs on a developer's machine** (GOO-68); the same files run on a small server
+later (below).
+
+| Part | Where |
+|---|---|
+| The Go core, behind Caddy | `https://localhost:8443` (the API at `/api/v1`, and `/healthz`, `/readyz`) |
+| The fake Goom Verify's switches | `http://127.0.0.1:8090/_fake/…` ([its README](../../fake-goomverify/README.md)) |
+| PostgreSQL 16 | Inside the project only |
+
+The staff pages and the guest page are not built yet. When they are, the core serves them (B2's
+`web`), so they need no change here.
+
+**Fake data only.** Never a cafe's real data, keys or passwords.
+
+## Start it
+
+Docker must be running. From this folder:
+
+```
+cp .env.example .env               then fill in the two secrets it names
+docker compose up -d --build --wait
+```
+
+`migrate` brings the database to the program's version and stops; the rest keeps running. Port
+8443, not 443, because Goom Verify's own Caddy may hold 443 on the same machine.
+
+**The first owner**, once:
+
+```
+docker compose run --rm --no-deps server setup -cafe "Test Cafe" -calendar ethiopian -vat 15 -owner "Test Owner" -phone 0911234567
+```
+
+It prints the owner's password once. Keep it (in `.env`, as a comment, is fine: git ignores the
+file).
+
+**Check it:** `./smoke.sh 0911234567 <password>` logs in over HTTPS and asks who it is. CI runs the
+same on every change to `deploy/`, `server/` or `fake-goomverify/`.
+
+## Trust its certificate
+
+Caddy is its own certificate authority here (`local_certs` in the [Caddyfile](Caddyfile)), so a
+browser warns until you trust its root, once per machine:
+
+```
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt goomcafe-test-root.crt
+```
+
+- **Windows:** `certutil -addstore -user Root goomcafe-test-root.crt`
+- **macOS:** open the file, add it to the login keychain, and set it to "Always Trust".
+- **curl:** `--cacert goomcafe-test-root.crt` (on Windows also `--ssl-no-revoke`).
+
+The root stays the same until the `caddy-data` volume is deleted (`down -v`).
+
+## From a phone on the same Wi-Fi
+
+In `.env`: `GOOMCAFE_TEST_BIND=0.0.0.0` and `GOOMCAFE_TEST_HOST=<this computer's address>`, for
+example `192.168.1.20`. Then `docker compose up -d --wait`. The waiter app's debug build takes
+`--dart-define=DEV_SERVER_URL=https://192.168.1.20:8443` (as the app's README says), and the phone must trust the root
+above (Android: Settings → Security → Encryption & credentials → Install a certificate → CA
+certificate; the app's debug build must accept user certificates).
+
+## Every day
+
+| | |
+|---|---|
+| After a pull | `docker compose up -d --build --wait` (new migrations run by themselves) |
+| Logs | `docker compose logs -f server` |
+| Stop | `docker compose down` (the data stays) |
+| Start again from nothing | `docker compose down -v`, then "Start it" again |
+
+## On a server later
+
+The same files, with four changes: a real name in `GOOMCAFE_TEST_HOST` (for example
+`test.goomcafe.et`); `GOOMCAFE_TEST_BIND=0.0.0.0` and `GOOMCAFE_TEST_HTTPS_PORT=443`; `local_certs`
+removed from the Caddyfile, so that Caddy gets a public certificate by itself; and port 80 added to
+`caddy`'s ports in `compose.yaml`, which the certificate needs.

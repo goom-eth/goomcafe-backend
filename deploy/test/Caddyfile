@@ -1,0 +1,17 @@
+# HTTPS for the test server. There is no public name on a developer's
+# machine, so Caddy is its own certificate authority (local_certs). Trust
+# its root once (README.md), and https://localhost:8443 is a normal secure
+# address. On a server with a real name, remove local_certs: Caddy then gets
+# a public certificate by itself.
+{
+	local_certs
+	admin off
+}
+
+{$GOOMCAFE_TEST_HOST} {
+	encode zstd gzip
+	reverse_proxy server:8080 {
+		# The open lines (/events, from B3) must reach the client at once.
+		flush_interval -1
+	}
+}
