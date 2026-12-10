@@ -23,12 +23,7 @@ import (
 // Add an entry, "GET /api/v1/tables", in the pull request that adds the
 // endpoint to the contract, and remove it in the one that builds it. The
 // test below fails if a built endpoint is still listed here.
-var notBuiltYet = []string{
-	// Buzzes: GOO-36.
-	"GET /api/v1/me/buzz",
-	"PUT /api/v1/me/buzz",
-	"PUT /api/v1/me/push-token",
-}
+var notBuiltYet = []string{}
 
 var (
 	contractServer = regexp.MustCompile(`^  - url: (/\S*)\s*$`)

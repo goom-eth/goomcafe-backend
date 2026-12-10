@@ -68,6 +68,18 @@ sql:
 
   - engine: "postgresql"
     schema: "migrations"
+    queries: "internal/buzz/queries.sql"
+    gen:
+      go:
+        package: "buzzdb"
+        out: "internal/buzz/buzzdb"
+        sql_package: "pgx/v5"
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+
+  - engine: "postgresql"
+    schema: "migrations"
     queries: "internal/cafe/queries.sql"
     gen:
       go:

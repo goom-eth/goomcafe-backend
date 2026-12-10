@@ -48,6 +48,7 @@ server/
 │   ├── shifts/            each branch's shifts, opened and closed by a manager; which waiter has which tables
 │   ├── guest/             what a guest's phone reads with no login: the table a sticker opens, and its menu
 │   ├── service/           live service: guests' phones and their guard, visits, orders, requests, helping
+│   ├── buzz/              what buzzes a waiter's phone: settings, push tokens, the buzzes read from the events, the relay client
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited
@@ -75,7 +76,6 @@ only, so they can be shared with the relay as they are.
 | Payments, stock, ratings, reports | one package each under `internal/` | their own tasks |
 | Money in cents, the VAT part | `internal/platform/money` | payments |
 | The Goom Verify client, and its fake for tests | `internal/goomverify` | Sprint 10 |
-| The buzz relay client | `internal/buzz` | Sprint 7 |
 | The built guest pages, staff pages and the APK | `internal/web` | when the core first serves them |
 
 ## 2. The rules
@@ -93,6 +93,9 @@ These are the decisions that are expensive to change later. Each has its reason.
   (`tables.Shifts`, `staff.Shifts`), and `shifts` tells `service` when who serves which
   table changed, so that open requests follow (`shifts.Service`). Each call is the last
   step of the caller's transaction.
+- A feature may also follow another through the events, after the fact: `buzz` reads the
+  events in order, from a cursor of its own, and decides the buzzes from them. Nothing
+  waits for a buzz.
 - `platform/*` never imports a feature.
 - **Two records are the exception: `audit` and `events`.** Every change writes to
   them, inside its own transaction, so every feature imports them directly and receives

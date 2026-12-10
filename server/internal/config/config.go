@@ -57,6 +57,9 @@ const DevDataDir = "data"
 // MinAuthKeyLen is the shortest signing key accepted.
 const MinAuthKeyLen = 32
 
+// MinBuzzKeyLen is the shortest buzz key the server takes.
+const MinBuzzKeyLen = 32
+
 // Config is every setting of the server.
 //
 // When a secret is added (the key that encrypts the Goom Verify and buzz
@@ -91,6 +94,13 @@ type Config struct {
 	AuthKey logx.Secret
 	// AuthTokenTTL is how long a login lasts by itself.
 	AuthTokenTTL time.Duration
+
+	// BuzzURL is the buzz relay's address. Empty, buzzes are off; the
+	// waiters' settings and phones' tokens are still kept.
+	BuzzURL string
+	// BuzzKey is this cafe's key at the relay: a secret. Phase 4 moves it
+	// into the database, encrypted, and the setting goes away.
+	BuzzKey logx.Secret
 }
 
 // Keys lists every variable Load reads, without the prefix.
@@ -109,6 +119,8 @@ func Keys() []string {
 		"DB_MAX_CONNS",
 		"AUTH_KEY",
 		"AUTH_TOKEN_TTL",
+		"BUZZ_URL",
+		"BUZZ_KEY",
 	}
 }
 
@@ -200,7 +212,7 @@ func Load(lookup LookupFunc) (Config, error) {
 	if cfg.Env == EnvDev {
 		defaultURL = DevPublicURL
 	}
-	cfg.PublicURL = r.publicURL("PUBLIC_URL", defaultURL)
+	cfg.PublicURL = r.siteURL("PUBLIC_URL", defaultURL, "https://entoto.goomcafe.et")
 	// So is the proxy: forgotten, one client's wrong logins would lock out
 	// every client behind Caddy. "none" says that nothing is in front.
 	cfg.TrustedProxies = r.proxies("TRUSTED_PROXY", cfg.Env != EnvDev)
@@ -211,6 +223,14 @@ func Load(lookup LookupFunc) (Config, error) {
 		defaultDir = DevDataDir
 	}
 	cfg.DataDir = r.folder("DATA_DIR", defaultDir)
+
+	// Buzzes need the relay's address and the cafe's key there, together.
+	if _, ok := r.get("BUZZ_URL"); ok {
+		cfg.BuzzURL = r.siteURL("BUZZ_URL", "", "https://buzz.goomcafe.et")
+		cfg.BuzzKey = logx.Secret(r.secret("BUZZ_KEY", "", MinBuzzKeyLen))
+	} else if _, ok := r.get("BUZZ_KEY"); ok {
+		r.fail("BUZZ_KEY", errors.New("is set without GOOMCAFE_BUZZ_URL"))
+	}
 
 	cfg.LogLevel = slog.LevelInfo
 	if v, ok := r.get("LOG_LEVEL"); ok {
@@ -254,6 +274,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("shutdown_timeout", c.ShutdownTimeout),
 		slog.Int("db_max_conns", c.DBMaxConns),
 		slog.Duration("auth_token_ttl", c.AuthTokenTTL),
+		slog.String("buzz_url", c.BuzzURL),
 	)
 }
 
@@ -405,10 +426,9 @@ func (r *reader) postgresURL(key, def string) string {
 	return v
 }
 
-// publicURL reads an address that people's phones open: http or https and a
-// name, with nothing after it. It is returned without a "/" at the end.
-func (r *reader) publicURL(key, def string) string {
-	const shape = "https://entoto.goomcafe.et"
+// siteURL reads the address of a site: http or https and a name, with
+// nothing after it, such as shape. It is returned without a "/" at the end.
+func (r *reader) siteURL(key, def, shape string) string {
 	v, ok := r.get(key)
 	if !ok {
 		if def == "" {

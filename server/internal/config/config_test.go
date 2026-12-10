@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -123,6 +124,8 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		"GOOMCAFE_DB_MAX_CONNS":     "plenty",
 		"GOOMCAFE_AUTH_KEY":         "short",
 		"GOOMCAFE_AUTH_TOKEN_TTL":   "1s",
+		"GOOMCAFE_BUZZ_URL":         "buzz.goomcafe.et",
+		"GOOMCAFE_BUZZ_KEY":         "short",
 	}))
 	if err == nil {
 		t.Fatal("want an error")
@@ -134,6 +137,31 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		if !strings.Contains(err.Error(), Prefix+key) {
 			t.Errorf("the error does not mention %s%s:\n%v", Prefix, key, err)
 		}
+	}
+}
+
+// Buzzes need the relay's address and the key together; with neither, they
+// are off.
+func TestBuzzSettings(t *testing.T) {
+	const key = "a-buzz-key-of-thirty-two-letters"
+	cfg, err := Load(env(map[string]string{}))
+	if err != nil || cfg.BuzzURL != "" || !cfg.BuzzKey.IsZero() {
+		t.Errorf("with neither: %q, %v", cfg.BuzzURL, err)
+	}
+	cfg, err = Load(env(map[string]string{"GOOMCAFE_BUZZ_URL": "https://buzz.goomcafe.et/", "GOOMCAFE_BUZZ_KEY": key}))
+	if err != nil || cfg.BuzzURL != "https://buzz.goomcafe.et" || cfg.BuzzKey.Reveal() != key {
+		t.Errorf("with both: %q, %v", cfg.BuzzURL, err)
+	}
+	for name, vars := range map[string]map[string]string{
+		"the address alone": {"GOOMCAFE_BUZZ_URL": "https://buzz.goomcafe.et"},
+		"the key alone":     {"GOOMCAFE_BUZZ_KEY": key},
+	} {
+		if _, err := Load(env(vars)); err == nil {
+			t.Errorf("%s loads", name)
+		}
+	}
+	if strings.Contains(fmt.Sprint(cfg), key) {
+		t.Error("the configuration prints the buzz key")
 	}
 }
 

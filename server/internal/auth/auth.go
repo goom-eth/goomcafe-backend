@@ -402,7 +402,7 @@ func (s *Service) authenticate(r *http.Request) (actor.Actor, error) {
 }
 
 func (d tokenData) actor() actor.Actor {
-	return actor.Actor{StaffID: d.StaffID, Role: d.Role, BranchID: d.BranchID}
+	return actor.Actor{StaffID: d.StaffID, Role: d.Role, BranchID: d.BranchID, DeviceID: d.Device}
 }
 
 // bearer returns the token of an "Authorization: Bearer <token>" header.
