@@ -13,7 +13,8 @@ name: goomcafe-mock
 services:
   mock:
     image: stoplight/prism:5.15.10
-    command: mock --host 0.0.0.0 --port 4010 /contract/openapi.yaml
+    # One process: Prism's multi-process mode fails on the Node of its image.
+    command: mock --host 0.0.0.0 --port 4010 --multiprocess false /contract/openapi.yaml
     volumes:
       - ./openapi.yaml:/contract/openapi.yaml:ro
     ports:

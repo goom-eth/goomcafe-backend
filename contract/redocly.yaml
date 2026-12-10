@@ -7,4 +7,7 @@ extends:
 rules:
   # The API is private to each cafe's own server: no licence to name.
   info-license: off
-  info-license-url: off
+  # Every operation answers its errors with the one "default" response, the
+  # error format of the whole API, and lists its codes in its description.
+  # A 4XX entry per operation would repeat that format 57 times.
+  operation-4xx-response: off
