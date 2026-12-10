@@ -31,10 +31,14 @@ RUN CGO_ENABLED=0 go build -trimpath \
         -X goomcafe.et/server/internal/platform/buildinfo.Commit=${COMMIT} \
         -X goomcafe.et/server/internal/platform/buildinfo.Date=${DATE}" \
       -o /out/goomcafe ./cmd/goomcafe
+# The data folder, empty. A volume mounted on it starts with its owner, so
+# the server, which does not run as root, can write the photos there.
+RUN mkdir /out/data
 
 # Distroless "static": certificates and time zones, nothing else.
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/goomcafe /goomcafe
+COPY --from=build --chown=nonroot:nonroot /out/data /data
 
 ENV GOOMCAFE_ENV=prod \
     GOOMCAFE_HTTP_ADDR=:8080

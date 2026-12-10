@@ -33,6 +33,7 @@ server/
 │   │   ├── clock/         the clock, which tests can set
 │   │   ├── passhash/      passwords and PINs as bcrypt hashes; the server's own random secrets as SHA-256
 │   │   ├── ratelimit/     limits per address, slowing down wrong tries; the client's address behind Caddy
+│   │   ├── photos/        the menu's photos on disk: checked by their content, stored, served at /photos/
 │   │   └── phone/         Ethiopian mobile numbers, in one form
 │   ├── system/            /healthz, /readyz, /api/v1/meta; also the model of a feature package
 │   ├── auth/              the two logins, the token, and the check on every request; a waiter's phone
@@ -41,7 +42,7 @@ server/
 │   ├── audit/             the audit log: one entry per change, in its transaction; reading it in pages
 │   ├── staff/             the managers and waiters of each branch; who may manage whom
 │   ├── tables/            the areas and tables of each branch, and the codes on their stickers
-│   ├── menus/             shared menus, each branch's copy, categories and items; giving a menu to branches
+│   ├── menus/             shared menus, each branch's copy, categories, items, sizes, options, photos; giving a menu
 │   ├── guest/             what a guest's phone reads with no login: the table a sticker opens, and its menu
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand

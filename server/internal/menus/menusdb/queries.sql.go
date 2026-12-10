@@ -274,6 +274,100 @@ func (q *Queries) CreateMenu(ctx context.Context, arg CreateMenuParams) (CreateM
 	return i, err
 }
 
+const createOption = `-- name: CreateOption :one
+INSERT INTO item_options (menu_id, item_id, name, name_am, extra_price_cents, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, item_id, name, name_am, extra_price_cents, sort_order, active
+`
+
+type CreateOptionParams struct {
+	MenuID          uuid.UUID
+	ItemID          uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+	SortOrder       int32
+}
+
+type CreateOptionRow struct {
+	ID              uuid.UUID
+	ItemID          uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+	SortOrder       int32
+	Active          bool
+}
+
+func (q *Queries) CreateOption(ctx context.Context, arg CreateOptionParams) (CreateOptionRow, error) {
+	row := q.db.QueryRow(ctx, createOption,
+		arg.MenuID,
+		arg.ItemID,
+		arg.Name,
+		arg.NameAm,
+		arg.ExtraPriceCents,
+		arg.SortOrder,
+	)
+	var i CreateOptionRow
+	err := row.Scan(
+		&i.ID,
+		&i.ItemID,
+		&i.Name,
+		&i.NameAm,
+		&i.ExtraPriceCents,
+		&i.SortOrder,
+		&i.Active,
+	)
+	return i, err
+}
+
+const createSize = `-- name: CreateSize :one
+INSERT INTO item_sizes (menu_id, item_id, name, name_am, price_cents, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, item_id, name, name_am, price_cents, sort_order, active
+`
+
+type CreateSizeParams struct {
+	MenuID     uuid.UUID
+	ItemID     uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	SortOrder  int32
+}
+
+type CreateSizeRow struct {
+	ID         uuid.UUID
+	ItemID     uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	SortOrder  int32
+	Active     bool
+}
+
+func (q *Queries) CreateSize(ctx context.Context, arg CreateSizeParams) (CreateSizeRow, error) {
+	row := q.db.QueryRow(ctx, createSize,
+		arg.MenuID,
+		arg.ItemID,
+		arg.Name,
+		arg.NameAm,
+		arg.PriceCents,
+		arg.SortOrder,
+	)
+	var i CreateSizeRow
+	err := row.Scan(
+		&i.ID,
+		&i.ItemID,
+		&i.Name,
+		&i.NameAm,
+		&i.PriceCents,
+		&i.SortOrder,
+		&i.Active,
+	)
+	return i, err
+}
+
 const getBranchMenu = `-- name: GetBranchMenu :one
 SELECT id, branch_id, source_menu_id, name, active
 FROM menus
@@ -452,6 +546,78 @@ func (q *Queries) GetMenuForUpdate(ctx context.Context, id uuid.UUID) (GetMenuFo
 		&i.SourceMenuID,
 		&i.Name,
 		&i.Active,
+	)
+	return i, err
+}
+
+const getOptionForUpdate = `-- name: GetOptionForUpdate :one
+SELECT o.id, o.item_id, o.name, o.name_am, o.extra_price_cents, o.sort_order, o.active, m.branch_id
+FROM item_options o
+JOIN menus m ON m.id = o.menu_id
+WHERE o.id = $1
+FOR UPDATE OF o
+`
+
+type GetOptionForUpdateRow struct {
+	ID              uuid.UUID
+	ItemID          uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+	SortOrder       int32
+	Active          bool
+	BranchID        *uuid.UUID
+}
+
+// An option, locked, with the branch of its menu (none for a shared menu).
+func (q *Queries) GetOptionForUpdate(ctx context.Context, id uuid.UUID) (GetOptionForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getOptionForUpdate, id)
+	var i GetOptionForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.ItemID,
+		&i.Name,
+		&i.NameAm,
+		&i.ExtraPriceCents,
+		&i.SortOrder,
+		&i.Active,
+		&i.BranchID,
+	)
+	return i, err
+}
+
+const getSizeForUpdate = `-- name: GetSizeForUpdate :one
+SELECT s.id, s.item_id, s.name, s.name_am, s.price_cents, s.sort_order, s.active, m.branch_id
+FROM item_sizes s
+JOIN menus m ON m.id = s.menu_id
+WHERE s.id = $1
+FOR UPDATE OF s
+`
+
+type GetSizeForUpdateRow struct {
+	ID         uuid.UUID
+	ItemID     uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	SortOrder  int32
+	Active     bool
+	BranchID   *uuid.UUID
+}
+
+// A size, locked, with the branch of its menu (none for a shared menu).
+func (q *Queries) GetSizeForUpdate(ctx context.Context, id uuid.UUID) (GetSizeForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getSizeForUpdate, id)
+	var i GetSizeForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.ItemID,
+		&i.Name,
+		&i.NameAm,
+		&i.PriceCents,
+		&i.SortOrder,
+		&i.Active,
+		&i.BranchID,
 	)
 	return i, err
 }
@@ -848,6 +1014,77 @@ func (q *Queries) NextItemSortOrder(ctx context.Context, categoryID uuid.UUID) (
 	return column_1, err
 }
 
+const nextOptionSortOrder = `-- name: NextOptionSortOrder :one
+SELECT COALESCE(MAX(sort_order) + 1, 0)::integer
+FROM item_options
+WHERE item_id = $1
+`
+
+func (q *Queries) NextOptionSortOrder(ctx context.Context, itemID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, nextOptionSortOrder, itemID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const nextSizeSortOrder = `-- name: NextSizeSortOrder :one
+
+SELECT COALESCE(MAX(sort_order) + 1, 0)::integer
+FROM item_sizes
+WHERE item_id = $1
+`
+
+// --- Sizes and options -----------------------------------------------------------
+func (q *Queries) NextSizeSortOrder(ctx context.Context, itemID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, nextSizeSortOrder, itemID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const setItemPhoto = `-- name: SetItemPhoto :one
+UPDATE menu_items
+SET photo = $2
+WHERE id = $1
+RETURNING id, menu_id, category_id, name, name_am, price_cents, photo, sold_out, sort_order, active
+`
+
+type SetItemPhotoParams struct {
+	ID    uuid.UUID
+	Photo *string
+}
+
+type SetItemPhotoRow struct {
+	ID         uuid.UUID
+	MenuID     uuid.UUID
+	CategoryID uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	Photo      *string
+	SoldOut    bool
+	SortOrder  int32
+	Active     bool
+}
+
+func (q *Queries) SetItemPhoto(ctx context.Context, arg SetItemPhotoParams) (SetItemPhotoRow, error) {
+	row := q.db.QueryRow(ctx, setItemPhoto, arg.ID, arg.Photo)
+	var i SetItemPhotoRow
+	err := row.Scan(
+		&i.ID,
+		&i.MenuID,
+		&i.CategoryID,
+		&i.Name,
+		&i.NameAm,
+		&i.PriceCents,
+		&i.Photo,
+		&i.SoldOut,
+		&i.SortOrder,
+		&i.Active,
+	)
+	return i, err
+}
+
 const updateCategory = `-- name: UpdateCategory :one
 UPDATE menu_categories
 SET name = $2, name_am = $3, sort_order = $4, active = $5
@@ -979,6 +1216,102 @@ func (q *Queries) UpdateMenu(ctx context.Context, arg UpdateMenuParams) (UpdateM
 		&i.BranchID,
 		&i.SourceMenuID,
 		&i.Name,
+		&i.Active,
+	)
+	return i, err
+}
+
+const updateOption = `-- name: UpdateOption :one
+UPDATE item_options
+SET name = $2, name_am = $3, extra_price_cents = $4, sort_order = $5, active = $6
+WHERE id = $1
+RETURNING id, item_id, name, name_am, extra_price_cents, sort_order, active
+`
+
+type UpdateOptionParams struct {
+	ID              uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+	SortOrder       int32
+	Active          bool
+}
+
+type UpdateOptionRow struct {
+	ID              uuid.UUID
+	ItemID          uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+	SortOrder       int32
+	Active          bool
+}
+
+func (q *Queries) UpdateOption(ctx context.Context, arg UpdateOptionParams) (UpdateOptionRow, error) {
+	row := q.db.QueryRow(ctx, updateOption,
+		arg.ID,
+		arg.Name,
+		arg.NameAm,
+		arg.ExtraPriceCents,
+		arg.SortOrder,
+		arg.Active,
+	)
+	var i UpdateOptionRow
+	err := row.Scan(
+		&i.ID,
+		&i.ItemID,
+		&i.Name,
+		&i.NameAm,
+		&i.ExtraPriceCents,
+		&i.SortOrder,
+		&i.Active,
+	)
+	return i, err
+}
+
+const updateSize = `-- name: UpdateSize :one
+UPDATE item_sizes
+SET name = $2, name_am = $3, price_cents = $4, sort_order = $5, active = $6
+WHERE id = $1
+RETURNING id, item_id, name, name_am, price_cents, sort_order, active
+`
+
+type UpdateSizeParams struct {
+	ID         uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	SortOrder  int32
+	Active     bool
+}
+
+type UpdateSizeRow struct {
+	ID         uuid.UUID
+	ItemID     uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	SortOrder  int32
+	Active     bool
+}
+
+func (q *Queries) UpdateSize(ctx context.Context, arg UpdateSizeParams) (UpdateSizeRow, error) {
+	row := q.db.QueryRow(ctx, updateSize,
+		arg.ID,
+		arg.Name,
+		arg.NameAm,
+		arg.PriceCents,
+		arg.SortOrder,
+		arg.Active,
+	)
+	var i UpdateSizeRow
+	err := row.Scan(
+		&i.ID,
+		&i.ItemID,
+		&i.Name,
+		&i.NameAm,
+		&i.PriceCents,
+		&i.SortOrder,
 		&i.Active,
 	)
 	return i, err

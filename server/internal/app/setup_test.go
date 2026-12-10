@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -189,19 +191,49 @@ func TestSettingUpACafe(t *testing.T) {
 		}
 	}
 
-	// --- The menu: the owner's shared menu, given to both branches (GOO-127) --
+	// --- The menu: the owner's shared menu, given to both branches ---------
+	// (GOO-127; sizes, options and photos, GOO-152)
 	shared := api.ok(owner, "POST", "/menus", map[string]any{"name": "Entoto menu", "branch_id": nil}, 201).id()
 	drinks := api.ok(owner, "POST", "/menus/"+shared+"/categories", map[string]any{"name": "Hot drinks", "name_am": "ትኩስ መጠጦች"}, 201).id()
 	food := api.ok(owner, "POST", "/menus/"+shared+"/categories", map[string]any{"name": "Food"}, 201).id()
 	api.ok(owner, "PATCH", "/menu-categories/"+food, map[string]any{"name_am": "ምግብ"}, 200)
-	// 30 items: 10 drinks, then 20 dishes.
+	// 30 items: 10 drinks in two sizes, then 20 dishes with two options.
+	var sharedItems []string
 	for n := 1; n <= 30; n++ {
-		item := map[string]any{"category_id": drinks, "name": fmt.Sprintf("Drink %d", n), "price_cents": 2000 + 100*n}
-		if n > 10 {
-			item = map[string]any{"category_id": food, "name": fmt.Sprintf("Dish %d", n-10), "price_cents": 15000 + 500*n}
+		if n <= 10 {
+			id := api.ok(owner, "POST", "/menus/"+shared+"/items", map[string]any{"category_id": drinks, "name": fmt.Sprintf("Drink %d", n), "price_cents": 2000 + 100*n}, 201).id()
+			api.ok(owner, "POST", "/menu-items/"+id+"/sizes", map[string]any{"name": "Small", "price_cents": 2000 + 100*n}, 201)
+			api.ok(owner, "POST", "/menu-items/"+id+"/sizes", map[string]any{"name": "Large", "name_am": "ትልቅ", "price_cents": 2800 + 100*n}, 201)
+			sharedItems = append(sharedItems, id)
+			continue
 		}
-		api.ok(owner, "POST", "/menus/"+shared+"/items", item, 201)
+		id := api.ok(owner, "POST", "/menus/"+shared+"/items", map[string]any{"category_id": food, "name": fmt.Sprintf("Dish %d", n-10), "price_cents": 15000 + 500*n}, 201).id()
+		api.ok(owner, "POST", "/menu-items/"+id+"/options", map[string]any{"name": "Extra injera", "extra_price_cents": 1000}, 201)
+		api.ok(owner, "POST", "/menu-items/"+id+"/options", map[string]any{"name": "No onion"}, 201)
+		sharedItems = append(sharedItems, id)
 	}
+	// A large drink costs more; extra injera gets its Amharic name; the
+	// first dish gets a photo.
+	type menuItem struct {
+		ID         string  `json:"id"`
+		PriceCents int     `json:"price_cents"`
+		PhotoURL   *string `json:"photo_url"`
+		SoldOut    bool    `json:"sold_out"`
+		Sizes      []struct {
+			ID         string `json:"id"`
+			PriceCents int    `json:"price_cents"`
+		} `json:"sizes"`
+		Options []struct {
+			ID string `json:"id"`
+		} `json:"options"`
+	}
+	var sharedMenu struct {
+		Items []menuItem `json:"items"`
+	}
+	api.ok(owner, "GET", "/menus/"+shared, nil, 200).decode(&sharedMenu)
+	api.ok(owner, "PATCH", "/item-sizes/"+sharedMenu.Items[0].Sizes[1].ID, map[string]any{"price_cents": 3200}, 200)
+	api.ok(owner, "PATCH", "/item-options/"+sharedMenu.Items[10].Options[0].ID, map[string]any{"name_am": "ተጨማሪ እንጀራ"}, 200)
+	api.ok(owner, "PUT", "/menu-items/"+sharedItems[10]+"/photo", pngPhoto(t), 200)
 	api.ok(owner, "PATCH", "/menus/"+shared, map[string]any{"name": "Entoto winter menu"}, 200)
 	var given struct {
 		Results []struct {
@@ -216,34 +248,41 @@ func TestSettingUpACafe(t *testing.T) {
 		}
 	}
 
-	// Sara changes Bole's copy: a drink costs more, a dish is sold out.
-	type menuItem struct {
-		ID         string `json:"id"`
-		PriceCents int    `json:"price_cents"`
-		SoldOut    bool   `json:"sold_out"`
-	}
+	// Sara changes Bole's copy: a drink costs more, a dish is sold out and
+	// loses its photo, the next dish gets one of its own.
 	var boleMenu struct {
 		Items []menuItem `json:"items"`
 	}
 	api.ok(dawitIn, "GET", "/branches/"+bole+"/menu", nil, 200).decode(&boleMenu)
 	api.ok(sara, "PATCH", "/menu-items/"+boleMenu.Items[0].ID, map[string]any{"price_cents": 2600}, 200)
 	api.ok(sara, "PATCH", "/menu-items/"+boleMenu.Items[10].ID, map[string]any{"sold_out": true}, 200)
-	// The guest at table 7 sees it; Piassa's copy is not changed (GOO-127,
-	// "done when").
+	api.ok(sara, "DELETE", "/menu-items/"+boleMenu.Items[10].ID+"/photo", nil, 204)
+	api.ok(sara, "PUT", "/menu-items/"+boleMenu.Items[11].ID+"/photo", pngPhoto(t), 200)
+	// The guest at table 7 sees it, and the photo opens; Piassa's copy is
+	// not changed (GOO-127, "done when").
 	var atTable struct {
 		Menu struct {
 			Items []menuItem `json:"items"`
 		} `json:"menu"`
 	}
 	api.ok(person{}, "GET", "/guest/tables/"+now, nil, 200).decode(&atTable)
-	if items := atTable.Menu.Items; len(items) != 30 || items[0].PriceCents != 2600 || !items[10].SoldOut {
+	items := atTable.Menu.Items
+	if len(items) != 30 || items[0].PriceCents != 2600 || len(items[0].Sizes) != 2 || items[0].Sizes[1].PriceCents != 3200 ||
+		!items[10].SoldOut || len(items[10].Options) != 2 || items[10].PhotoURL != nil || items[11].PhotoURL == nil {
 		t.Errorf("the guest at table 7 sees %+v", items)
+	} else if resp, err := http.Get(base + *items[11].PhotoURL); err != nil {
+		t.Error(err)
+	} else {
+		resp.Body.Close()
+		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/png" {
+			t.Errorf("the photo at %s: %d %s", *items[11].PhotoURL, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
 	}
 	var piassaMenu struct {
 		Items []menuItem `json:"items"`
 	}
 	api.ok(owner, "GET", "/branches/"+piassa+"/menu", nil, 200).decode(&piassaMenu)
-	if items := piassaMenu.Items; len(items) != 30 || items[0].PriceCents != 2100 || items[10].SoldOut {
+	if items := piassaMenu.Items; len(items) != 30 || items[0].PriceCents != 2100 || items[10].SoldOut || items[10].PhotoURL == nil {
 		t.Errorf("Piassa's copy changed with Bole's: %+v", items)
 	}
 
@@ -272,13 +311,17 @@ func TestSettingUpACafe(t *testing.T) {
 		"table.sticker_replaced", "table.sticker_replaced",
 		"menu.created", "menu_category.created", "menu_category.created", "menu_category.updated",
 	}
-	for range 30 {
-		want = append(want, "menu_item.created")
+	for range 10 {
+		want = append(want, "menu_item.created", "item_size.created", "item_size.created")
+	}
+	for range 20 {
+		want = append(want, "menu_item.created", "item_option.created", "item_option.created")
 	}
 	want = append(want,
+		"item_size.updated", "item_option.updated", "menu_item.photo_set",
 		"menu.updated",
 		"menu.given", "menu.given",
-		"menu_item.updated", "menu_item.updated",
+		"menu_item.updated", "menu_item.updated", "menu_item.photo_removed", "menu_item.photo_set",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -303,14 +346,14 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("GET /audit-log says %v (next %v)", read, whole.Next)
 	}
 	// Sara reads Bole's part: the people she and the owner changed there
-	// (8), the phones (9), its areas and tables (18), and its menu (3). The
+	// (8), the phones (9), its areas and tables (18), and its menu (5). The
 	// shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 38 {
-		t.Errorf("Bole's log has %d entries, want 38: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 40 {
+		t.Errorf("Bole's log has %d entries, want 40: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 
@@ -375,6 +418,16 @@ func (a answer) field2(object, name string) string {
 	return s
 }
 
+// pngPhoto is a small photo of a dish.
+func pngPhoto(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 6))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 // stickerCode is the code at the end of a sticker's address.
 func stickerCode(a answer) string {
 	a.t.Helper()
@@ -392,7 +445,7 @@ func newClient(t *testing.T, base string, database *db.DB) *client {
 		t.Fatal(err)
 	}
 	// The same route table as the running server, read without serving.
-	routes := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Deps{DB: database}).Routes()
+	routes := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Deps{DB: database, Photos: emptyPhotos(t)}).Routes()
 	c := &client{t: t, base: base, db: database, routes: routes}
 	// "/api/v1/staff/{staff_id}/pin" matches "/api/v1/staff/<anything>/pin".
 	for _, r := range routes {
@@ -431,7 +484,13 @@ func (c *client) lastSeq() int64 {
 func (c *client) send(who person, method, path string, body any) answer {
 	c.t.Helper()
 	var buf bytes.Buffer
-	if body != nil {
+	contentType := "application/json"
+	switch b := body.(type) {
+	case nil:
+	case []byte: // a photo, sent as it is
+		buf.Write(b)
+		contentType = "image/png"
+	default:
 		if err := json.NewEncoder(&buf).Encode(body); err != nil {
 			c.t.Fatal(err)
 		}
@@ -441,7 +500,7 @@ func (c *client) send(who person, method, path string, body any) answer {
 		c.t.Fatal(err)
 	}
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 	}
 	if who.token != "" {
 		req.Header.Set("Authorization", "Bearer "+who.token)

@@ -1,16 +1,23 @@
 // Package menus is what a branch sells: shared menus that can be given to
-// branches, each branch's own copy, and their categories and items.
+// branches, each branch's own copy, their categories and items, and each
+// item's sizes, options and photo.
 //
-//	GET   /api/v1/menus                          manager  the menus the caller may work on
-//	POST  /api/v1/menus                          manager  a new, empty menu: shared, or a branch's
-//	GET   /api/v1/menus/{menu_id}                manager  a menu, with everything on it
-//	PATCH /api/v1/menus/{menu_id}                manager  rename a menu, or switch it off
-//	POST  /api/v1/menus/{menu_id}/give           manager  give a shared menu to branches
-//	GET   /api/v1/branches/{branch_id}/menu      staff    the menu a branch serves from
-//	POST  /api/v1/menus/{menu_id}/categories     manager  add a category
-//	PATCH /api/v1/menu-categories/{category_id}  manager  change a category, or switch it off
-//	POST  /api/v1/menus/{menu_id}/items          manager  add an item
-//	PATCH /api/v1/menu-items/{item_id}           manager  change an item, mark it sold out, or switch it off
+//	GET     /api/v1/menus                          manager  the menus the caller may work on
+//	POST    /api/v1/menus                          manager  a new, empty menu: shared, or a branch's
+//	GET     /api/v1/menus/{menu_id}                manager  a menu, with everything on it
+//	PATCH   /api/v1/menus/{menu_id}                manager  rename a menu, or switch it off
+//	POST    /api/v1/menus/{menu_id}/give           manager  give a shared menu to branches
+//	GET     /api/v1/branches/{branch_id}/menu      staff    the menu a branch serves from
+//	POST    /api/v1/menus/{menu_id}/categories     manager  add a category
+//	PATCH   /api/v1/menu-categories/{category_id}  manager  change a category, or switch it off
+//	POST    /api/v1/menus/{menu_id}/items          manager  add an item
+//	PATCH   /api/v1/menu-items/{item_id}           manager  change an item, mark it sold out, or switch it off
+//	PUT     /api/v1/menu-items/{item_id}/photo     manager  set an item's photo (the body is the picture)
+//	DELETE  /api/v1/menu-items/{item_id}/photo     manager  remove an item's photo
+//	POST    /api/v1/menu-items/{item_id}/sizes     manager  add a size, with its own price
+//	PATCH   /api/v1/item-sizes/{size_id}           manager  change a size, or switch it off
+//	POST    /api/v1/menu-items/{item_id}/options   manager  add an option, with its extra price
+//	PATCH   /api/v1/item-options/{option_id}       manager  change an option, or switch it off
 //
 // A shared menu belongs to no branch, and nobody is served from it. Given to
 // a branch, it becomes the branch's own copy, which the branch edits freely:
@@ -34,7 +41,9 @@
 //
 // Prices are whole cents, VAT included. Every change writes an audit entry
 // in its own transaction; a change to a shared menu belongs to no branch.
-// Sizes, options and photos are GOO-152.
+//
+// A photo's file is kept by package photos; an item holds only its name. A
+// branch's copy names the same files as the shared menu it came from.
 package menus
 
 import (
@@ -51,12 +60,17 @@ import (
 	"goomcafe.et/server/internal/platform/apierr"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/httpx"
+	"goomcafe.et/server/internal/platform/photos"
 	"goomcafe.et/server/internal/platform/valid"
 )
 
 // CodeBranchHasMenu answers a second menu switched on in one branch. It is
 // in the API contract.
 const CodeBranchHasMenu apierr.Code = "branch_has_menu"
+
+// CodePhotoNotAllowed answers a photo that is not a whole JPEG, PNG or WebP
+// picture. It is in the API contract.
+const CodePhotoNotAllowed apierr.Code = "photo_not_allowed"
 
 // The audit actions of this package, as the contract lists them.
 const (
@@ -67,20 +81,28 @@ const (
 	actionCategoryUpdated = "menu_category.updated"
 	actionItemCreated     = "menu_item.created"
 	actionItemUpdated     = "menu_item.updated"
+	actionPhotoSet        = "menu_item.photo_set"
+	actionPhotoRemoved    = "menu_item.photo_removed"
+	actionSizeCreated     = "item_size.created"
+	actionSizeUpdated     = "item_size.updated"
+	actionOptionCreated   = "item_option.created"
+	actionOptionUpdated   = "item_option.updated"
 	thingMenu             = "menu"
 	thingCategory         = "menu_category"
 	thingItem             = "menu_item"
+	thingSize             = "item_size"
+	thingOption           = "item_option"
 )
 
 // maxPriceCents is the highest price the contract takes: one million birr.
 const maxPriceCents = 100_000_000
 
-// photoPath is where the server serves the photos (GOO-152).
+// photoPath is where package photos serves the photos.
 const photoPath = "/photos/"
 
 // Register adds the routes of the menus.
-func Register(api *access.Router, database *db.DB, log *audit.Log) {
-	h := &handlers{db: database, q: menusdb.New(database), audit: log}
+func Register(api *access.Router, database *db.DB, log *audit.Log, store *photos.Store) {
+	h := &handlers{db: database, q: menusdb.New(database), audit: log, photos: store}
 	api.Get(access.Manager, "/menus", h.listMenus)
 	api.Post(access.Manager, "/menus", h.createMenu)
 	api.Get(access.Manager, "/menus/{menu_id}", h.getMenu)
@@ -91,12 +113,19 @@ func Register(api *access.Router, database *db.DB, log *audit.Log) {
 	api.Patch(access.Manager, "/menu-categories/{category_id}", h.updateCategory)
 	api.Post(access.Manager, "/menus/{menu_id}/items", h.createItem)
 	api.Patch(access.Manager, "/menu-items/{item_id}", h.updateItem)
+	api.Put(access.Manager, "/menu-items/{item_id}/photo", h.setPhoto)
+	api.Delete(access.Manager, "/menu-items/{item_id}/photo", h.removePhoto)
+	api.Post(access.Manager, "/menu-items/{item_id}/sizes", h.createSize)
+	api.Patch(access.Manager, "/item-sizes/{size_id}", h.updateSize)
+	api.Post(access.Manager, "/menu-items/{item_id}/options", h.createOption)
+	api.Patch(access.Manager, "/item-options/{option_id}", h.updateOption)
 }
 
 type handlers struct {
-	db    *db.DB
-	q     *menusdb.Queries
-	audit *audit.Log
+	db     *db.DB
+	q      *menusdb.Queries
+	audit  *audit.Log
+	photos *photos.Store
 }
 
 // reach answers not_found for a menu the caller does not work on: one of
@@ -827,8 +856,18 @@ type itemCreate struct {
 	SortOrder  *int64  `json:"sort_order"`
 }
 
-func price(v *valid.Fields, cents int64) {
-	v.Range("price_cents", cents, 0, maxPriceCents)
+// price checks a price in cents; field is its name in the request.
+func price(v *valid.Fields, field string, cents int64) {
+	v.Range(field, cents, 0, maxPriceCents)
+}
+
+// newPrice checks the price of a new thing, which must be sent.
+func newPrice(v *valid.Fields, field string, cents *int64) {
+	if cents == nil {
+		v.Add(field, "required", "This field is required.")
+		return
+	}
+	price(v, field, *cents)
 }
 
 // createItem adds an item, switched on and not sold out. Without a sort
@@ -846,11 +885,7 @@ func (h *handlers) createItem(w http.ResponseWriter, r *http.Request) error {
 	category := v.ID("category_id", req.CategoryID, "a category")
 	name := v.Name("name", req.Name)
 	nameAm := v.OptionalName("name_am", req.NameAm)
-	if req.PriceCents == nil {
-		v.Add("price_cents", "required", "This field is required.")
-	} else {
-		price(&v, *req.PriceCents)
-	}
+	newPrice(&v, "price_cents", req.PriceCents)
 	sortOrder(&v, req.SortOrder)
 	if err := v.Err(); err != nil {
 		return err
@@ -952,7 +987,7 @@ func (h *handlers) updateItem(w http.ResponseWriter, r *http.Request) error {
 		nameAm = v.OptionalName("name_am", req.NameAm.Ptr())
 	}
 	if req.PriceCents.Set {
-		price(&v, req.PriceCents.Value)
+		price(&v, "price_cents", req.PriceCents.Value)
 	}
 	if req.SortOrder.Set {
 		sortOrder(&v, &req.SortOrder.Value)
@@ -965,14 +1000,8 @@ func (h *handlers) updateItem(w http.ResponseWriter, r *http.Request) error {
 	var item MenuItem
 	err = h.db.InTx(ctx, func(tx db.Tx) error {
 		q := menusdb.New(tx)
-		got, err := q.GetItemForUpdate(ctx, id)
-		if db.IsNoRows(err) {
-			return apierr.NotFound("There is no such item.")
-		}
+		got, err := lockedItem(ctx, q, id)
 		if err != nil {
-			return err
-		}
-		if err := reach(ctx, got.BranchID); err != nil {
 			return err
 		}
 		p := menusdb.UpdateItemParams{
@@ -1030,6 +1059,19 @@ func (h *handlers) updateItem(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return httpx.JSON(w, http.StatusOK, item)
+}
+
+// lockedItem is an item, locked until the transaction ends, if the caller
+// works on its menu.
+func lockedItem(ctx context.Context, q *menusdb.Queries, id uuid.UUID) (menusdb.GetItemForUpdateRow, error) {
+	got, err := q.GetItemForUpdate(ctx, id)
+	if db.IsNoRows(err) {
+		return got, apierr.NotFound("There is no such item.")
+	}
+	if err != nil {
+		return got, err
+	}
+	return got, reach(ctx, got.BranchID)
 }
 
 // itemWithParts is an item with its sizes and options.
