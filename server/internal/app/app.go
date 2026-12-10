@@ -26,6 +26,7 @@ import (
 	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/goomverify"
 	"goomcafe.et/server/internal/keys"
+	"goomcafe.et/server/internal/payments"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/buildinfo"
 	"goomcafe.et/server/internal/platform/clock"
@@ -59,24 +60,25 @@ type Deps struct {
 
 // App is the assembled server.
 type App struct {
-	cfg     config.Config
-	log     *slog.Logger
-	build   buildinfo.Info
-	db      *db.DB
-	photos  *photos.Store
-	clock   clock.Clock
-	audit   *audit.Log
-	keys    *keys.Store
-	auth    *auth.Service
-	events  *events.Log
-	hub     *events.Hub
-	service *service.Service
-	buzz    *buzz.Buzzes
-	banks   *banks.Banks
-	jobs    *jobs.Runner
-	health  *system.Health
-	api     *access.Router
-	handler http.Handler
+	cfg      config.Config
+	log      *slog.Logger
+	build    buildinfo.Info
+	db       *db.DB
+	photos   *photos.Store
+	clock    clock.Clock
+	audit    *audit.Log
+	keys     *keys.Store
+	auth     *auth.Service
+	events   *events.Log
+	hub      *events.Hub
+	service  *service.Service
+	buzz     *buzz.Buzzes
+	banks    *banks.Banks
+	payments *payments.Payments
+	jobs     *jobs.Runner
+	health   *system.Health
+	api      *access.Router
+	handler  http.Handler
 }
 
 // New assembles the server around its dependencies. It opens nothing itself.
@@ -130,6 +132,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		partner = goomverify.New(cfg.GoomVerifyURL, a.keys.Func(keys.GoomVerify))
 	}
 	a.banks = banks.New(a.db, a.audit, partner, a.log, a.clock)
+	a.payments = payments.New(a.db, a.events, a.service, partner, a.log, a.clock)
 	if partner != nil {
 		a.jobs.Add(jobs.Job{Name: "banks.refresh", Every: banks.RefreshEvery, Run: a.banks.Refresh})
 		a.jobs.Add(jobs.Job{Name: "banks.send_accounts", Every: banks.SendEvery, Run: a.banks.SendAccounts})

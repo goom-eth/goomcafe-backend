@@ -454,6 +454,58 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("Piassa's tiles: %+v", piassaTiles.Banks)
 	}
 
+	// --- Paying table 3 with a bank receipt (GOO-114) --------------------------
+	// The guest orders the two drinks again, and asks for the bill.
+	again := map[string]any{"client_id": uuid.NewString(), "items": []map[string]any{
+		{"item_id": drink.ID, "size_id": drink.Sizes[1].ID, "quantity": 2},
+	}}
+	api.ok(guest, "POST", "/guest/orders", again, 201).decode(&sent)
+	api.ok(dawitIn, "POST", "/orders/"+sent.ID+"/confirm", map[string]any{}, 200)
+	api.ok(guest, "POST", "/guest/calls", map[string]any{"kind": "bill"}, 200)
+	var mine struct {
+		Tables []struct {
+			Number  int     `json:"number"`
+			VisitID *string `json:"visit_id"`
+		} `json:"tables"`
+	}
+	api.ok(dawitIn, "GET", "/me/tables", nil, 200).decode(&mine)
+	var visitID string
+	for _, tb := range mine.Tables {
+		if tb.Number == 3 && tb.VisitID != nil {
+			visitID = *tb.VisitID
+		}
+	}
+	// 64 ETB owed, 100 paid with telebirr: a tip of 36, Dawit's. The visit
+	// closes, and the guest's page says so.
+	partner.Answer(partnertest.Verified(10000, "telebirr", "CK11SETUP1"))
+	var paidWith struct {
+		Result  string `json:"result"`
+		Settled bool   `json:"settled"`
+		Payment struct {
+			SalesCents int    `json:"sales_cents"`
+			TipCents   int    `json:"tip_cents"`
+			TakenBy    string `json:"taken_by"`
+		} `json:"payment"`
+	}
+	api.ok(dawitIn, "POST", "/visits/"+visitID+"/checks", map[string]any{
+		"client_id": uuid.NewString(), "bank": "telebirr", "channel": "qr", "query_ref": "https://telebirr.et/r/CK11SETUP1",
+	}, 200).decode(&paidWith)
+	if paidWith.Result != "verified" || !paidWith.Settled || paidWith.Payment.SalesCents != 6400 ||
+		paidWith.Payment.TipCents != 3600 || paidWith.Payment.TakenBy != dawitIn.id {
+		t.Errorf("paying table 3: %+v", paidWith)
+	}
+	var paidVisit struct {
+		Visit *struct {
+			State string `json:"state"`
+		} `json:"visit"`
+		Requests []any `json:"requests"`
+	}
+	api.ok(guest, "GET", "/guest/visit", nil, 200).decode(&paidVisit)
+	if paidVisit.Visit == nil || paidVisit.Visit.State != "settled" || len(paidVisit.Requests) != 0 {
+		t.Errorf("the guest's phone after paying: %+v", paidVisit)
+	}
+	api.ok(sara, "GET", "/visits/"+visitID+"/bill", nil, 200)
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)

@@ -1,0 +1,84 @@
+-- --- Visits ------------------------------------------------------------------
+
+-- name: GetVisit :one
+SELECT v.id, v.branch_id, v.table_id, t.number AS table_number, v.state
+FROM table_visits v
+JOIN tables t ON t.id = v.table_id
+WHERE v.id = $1;
+
+-- name: LockTable :one
+-- The same lock live service takes before it changes a table's visit, so
+-- that a payment and an order of one table follow each other.
+SELECT id FROM tables WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: VisitState :one
+SELECT state FROM table_visits WHERE id = $1;
+
+-- --- What a visit owes -------------------------------------------------------
+
+-- name: VATRate :one
+SELECT vat_rate_bp FROM cafe;
+
+-- name: ItemsCents :one
+-- The visit's confirmed items that are not cancelled.
+SELECT coalesce(sum(i.quantity * i.unit_price_cents), 0)::bigint
+FROM order_items i
+JOIN orders o ON o.id = i.order_id
+WHERE o.visit_id = @visit_id::uuid AND i.state = 'confirmed';
+
+-- name: VisitPayments :many
+SELECT * FROM payments WHERE visit_id = $1 ORDER BY taken_at, id;
+
+-- --- Banks -------------------------------------------------------------------
+
+-- name: IsOurs :one
+-- A bank of Goom Verify's list where the branch or the cafe has an account.
+SELECT EXISTS (
+    SELECT 1 FROM banks b
+    JOIN bank_accounts a ON a.bank = b.code AND (a.branch_id IS NULL OR a.branch_id = @branch_id::uuid)
+    WHERE b.code = @bank::text
+);
+
+-- name: IsBank :one
+SELECT EXISTS (SELECT 1 FROM banks WHERE code = $1);
+
+-- --- Checks ------------------------------------------------------------------
+
+-- name: PaymentByClient :one
+SELECT * FROM payments WHERE taken_by = $1 AND client_id = $2;
+
+-- name: FirstTry :one
+SELECT first_try_at, query_ref FROM check_tries
+WHERE staff_id = $1 AND client_id = $2
+ORDER BY at
+LIMIT 1;
+
+-- name: AddTry :exec
+INSERT INTO check_tries (branch_id, visit_id, staff_id, client_id, bank, from_bank, channel, query_ref,
+                         result, first_try_at, at, payment_id)
+VALUES (@branch_id, @visit_id, @staff_id, @client_id, @bank, sqlc.narg(from_bank), @channel, @query_ref,
+        @result, @first_try_at, @at, sqlc.narg(payment_id));
+
+-- name: UseReceipt :execrows
+-- Takes the receipt for a payment about to be written. Of two at the same
+-- moment, the second waits for the first, then takes nothing.
+INSERT INTO used_receipts (bank, reference, payment_id) VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING;
+
+-- name: WhereUsed :one
+-- Where a receipt paid: when, at which table of which branch, and by whom.
+SELECT p.id, p.taken_by, p.client_id, p.taken_at, t.number AS table_number, b.name AS branch_name
+FROM used_receipts u
+JOIN payments p ON p.id = u.payment_id
+JOIN table_visits v ON v.id = p.visit_id
+JOIN tables t ON t.id = v.table_id
+JOIN branches b ON b.id = p.branch_id
+WHERE u.bank = $1 AND u.reference = $2;
+
+-- name: AddPayment :one
+INSERT INTO payments (id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents,
+                      tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at)
+VALUES (@id, @branch_id, @visit_id, @kind, @client_id, @amount_cents, @sales_cents, @rounding_cents,
+        @tip_cents, sqlc.narg(bank), sqlc.narg(reference), sqlc.narg(paid_at), sqlc.narg(payer_name),
+        @taken_by, @taken_at)
+RETURNING *;
