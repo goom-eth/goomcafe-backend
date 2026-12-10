@@ -140,6 +140,9 @@ func TestCallingTheWaiter(t *testing.T) {
 	if !reflect.DeepEqual(kinds(got), []string{"request.opened", "request.tapped", "request.alert"}) {
 		t.Fatalf("the events: %v", kinds(got))
 	}
+	if !reflect.DeepEqual(told(got), []string{"called", "called", "all_waiters"}) {
+		t.Errorf("the waiter app is told %v", told(got))
+	}
 	phoneID := c.phoneID(p)
 	for i, e := range got {
 		if *e.Request != first.ID || !reflect.DeepEqual(e.Guests, ids(phoneID)) || e.AllWaiters != (i == 2) ||
@@ -220,16 +223,22 @@ func TestBillPlease(t *testing.T) {
 	if table.Visit == nil || table.Visit.State != "bill" || !table.Visit.BillAskedAt.Equal(*asked) {
 		t.Errorf("the table after asking aloud: %+v", table.Visit)
 	}
-	if got := kinds(c.eventsAfter(start)); !reflect.DeepEqual(got, []string{"request.opened", "visit.bill", "request.tapped"}) {
-		t.Errorf("the events: %v", got)
+	if got := c.eventsAfter(start); !reflect.DeepEqual(kinds(got), []string{"request.opened", "visit.bill", "request.tapped"}) ||
+		!reflect.DeepEqual(told(got), []string{"bill_please", "changed", "called"}) {
+		t.Errorf("the events: %v, the waiter app told %v", kinds(got), told(got))
 	}
 
-	// Orders are still taken after it.
+	// Orders are still taken after it: an extra order, which the waiter
+	// confirms from the phone.
+	before := c.lastEvent()
 	c.sendOrder(p, order(line(c.macchiato, 1, &c.small)))
+	if got := told(c.eventsAfter(before)); !reflect.DeepEqual(got, []string{"extra_order", "changed"}) {
+		t.Errorf("of an extra order, the waiter app is told %v", got)
+	}
 
 	// A waiter asks aloud at a table whose visit is open.
 	c.as(c.abel, "POST", "/tables/"+c.table[3].String()+"/orders", order(line(c.tibs, 1, nil)), 201)
-	before := c.lastEvent()
+	before = c.lastEvent()
 	c.as(c.abel, "POST", "/tables/"+c.table[3].String()+"/bill", nil, 200).decode(&table)
 	if table.Visit.State != "bill" || len(table.Requests) != 0 {
 		t.Errorf("table 3 after asking aloud: %+v", table)

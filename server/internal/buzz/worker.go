@@ -138,7 +138,7 @@ func decide(ctx context.Context, q *buzzdb.Queries, e buzzdb.EventsAfterRow) err
 	} else {
 		r, err := q.WaiterSetting(ctx, *e.WaiterID)
 		if db.IsNoRows(err) {
-			return nil // switched off since
+			return nil // switched off since, or off shift
 		}
 		if err != nil {
 			return err

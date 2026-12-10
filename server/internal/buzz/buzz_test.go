@@ -92,7 +92,7 @@ func newCafe(t *testing.T) *cafe {
 	c.exec(`INSERT INTO branches (id, name) VALUES ($1, 'Bole')`, c.bole)
 	person := func(role actor.Role, name, login, setting string) *actor.Actor {
 		a := &actor.Actor{StaffID: uuid.New(), Role: role, BranchID: c.bole}
-		c.exec(`INSERT INTO staff (id, branch_id, role, name, login, secret_hash) VALUES ($1, $2, $3, $4, $5, 'x')`,
+		c.exec(`INSERT INTO staff (id, branch_id, role, name, login, secret_hash, on_shift) VALUES ($1, $2, $3, $4, $5, 'x', true)`,
 			a.StaffID, c.bole, string(role), name, login)
 		if setting != "" {
 			c.exec(`INSERT INTO buzz_settings (staff_id, setting) VALUES ($1, $2)`, a.StaffID, setting)
@@ -327,6 +327,20 @@ func TestNoShiftOpen(t *testing.T) {
 	}
 }
 
+// A waiter who is not ready for their shift is not buzzed, not even by a
+// third tap. Their screens still change: the open line tells them.
+func TestOffShift(t *testing.T) {
+	c := newCafe(t)
+	c.exec(`UPDATE staff SET on_shift = false WHERE id = $1`, c.dawit.StaffID)
+	c.happen("order.sent", 1, c.request("order", 1))
+	c.happen("request.alert", 3, c.request("call", 3))
+	c.run()
+	want := []string{"1043: Table 3: third call", "1044: Table 3: third call"}
+	if got := c.made(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the buzzes: %q", got)
+	}
+}
+
 // --- One a minute ---------------------------------------------------------------------------
 
 // A person gets one buzz a minute at most: the first at once; the later ones
@@ -488,10 +502,9 @@ func TestReadyForMyShift(t *testing.T) {
 		}
 		return on
 	}
-	if onShift() {
-		t.Fatal("a waiter starts on shift")
-	}
-	for _, want := range []bool{true, false} {
+	// (The cafe's waiters start on shift; a new waiter starts off:
+	// TestAWaiterSignsIn.)
+	for _, want := range []bool{false, true} {
 		if a := c.do(c.dawit, "PUT", "/me/shift", map[string]bool{"on_shift": want}); a.status != 204 {
 			t.Fatalf("PUT %v: %d %s", want, a.status, a.body)
 		}

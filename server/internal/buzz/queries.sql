@@ -48,11 +48,12 @@ LIMIT @max;
 -- name: BranchWaiters :many
 -- The waiters a request of every waiter buzzes, with their settings: those
 -- of the open shift, who have a table in it or help at one; every waiter of
--- the branch switched on when no shift is open.
+-- the branch switched on when no shift is open. Only those ready for their
+-- shift: off, nothing buzzes them.
 SELECT st.id, coalesce(bs.setting, 'important')::text AS setting
 FROM staff st
 LEFT JOIN buzz_settings bs ON bs.staff_id = st.id
-WHERE st.branch_id = @branch_id::uuid AND st.role = 'waiter' AND st.active
+WHERE st.branch_id = @branch_id::uuid AND st.role = 'waiter' AND st.active AND st.on_shift
   AND (NOT EXISTS (SELECT 1 FROM shifts s WHERE s.branch_id = st.branch_id AND s.state = 'open')
        OR EXISTS (SELECT 1 FROM shift_assignments sa JOIN shifts s ON s.id = sa.shift_id AND s.state = 'open'
                   WHERE sa.staff_id = st.id)
@@ -61,11 +62,12 @@ WHERE st.branch_id = @branch_id::uuid AND st.role = 'waiter' AND st.active
 ORDER BY st.id;
 
 -- name: WaiterSetting :one
--- A waiter's setting, if they are still switched on.
+-- A waiter's setting, if they are still switched on and ready for their
+-- shift.
 SELECT st.id, coalesce(bs.setting, 'important')::text AS setting
 FROM staff st
 LEFT JOIN buzz_settings bs ON bs.staff_id = st.id
-WHERE st.id = $1 AND st.active;
+WHERE st.id = $1 AND st.active AND st.on_shift;
 
 -- name: AddBuzz :exec
 INSERT INTO buzzes (staff_id, event_id, text, at) VALUES (@staff_id, @event_id, @text, @at);

@@ -178,8 +178,25 @@ func (s *Service) requestEvent(ctx context.Context, q *servicedb.Queries, kind s
 	}
 	return events.Event{
 		Kind: kind, BranchID: req.BranchID, TableID: req.TableID, VisitID: deref(req.VisitID),
-		OrderID: deref(req.OrderID), RequestID: req.ID, To: to,
+		OrderID: deref(req.OrderID), RequestID: req.ID, To: to, WaiterKind: waiterKind(kind, req.Kind),
 	}, nil
+}
+
+// waiterKind is what the waiter app is told of a request's event. An
+// order's request says nothing more than its order.sent; a tap again is a
+// call again.
+func waiterKind(event, request string) events.WaiterKind {
+	switch {
+	case event == eventRequestAlert:
+		return events.ThirdCall
+	case event == eventRequestTapped:
+		return events.Called
+	case event == eventRequestOpened && request == kindCall:
+		return events.Called
+	case event == eventRequestOpened && request == kindBill:
+		return events.BillPlease
+	}
+	return events.Changed
 }
 
 // remind is a tap again on an order that waits: the second reminds the

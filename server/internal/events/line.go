@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/actor"
 	"goomcafe.et/server/internal/platform/apierr"
-	"goomcafe.et/server/internal/platform/logx"
 )
 
 // maxCatchUp is the most events a line catches up at once. A screen that
@@ -28,6 +26,11 @@ const maxCatchUp = 10_000
 // retry tells EventSource how long to wait before it opens a dropped line
 // again, in milliseconds.
 const retry = 2000
+
+// CodeTooOld refuses a waiter app's line that missed events no longer kept:
+// the app reads everything again, and opens a new line without
+// Last-Event-ID.
+const CodeTooOld apierr.Code = "too_old"
 
 // Recheck asks again whether the caller of a request may still hold its
 // line: their login may have ended since it opened (switched off, moved, a
@@ -45,7 +48,7 @@ func (h *Hub) Register(r *access.Router, recheck Recheck) {
 
 // Serve holds one open line for v until the screen leaves, the server
 // stops, the line falls behind, or recheck fails. See the contract,
-// GET /events.
+// GET /events. A waiter's line is in the waiter app's words.
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, v Viewer, recheck Recheck) error {
 	ctx := r.Context()
 	after, catchUp := lastEventID(r)
@@ -65,6 +68,19 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, v Viewer, recheck Re
 	}
 	defer h.leave(l)
 
+	var missed []sent
+	reload := false
+	if catchUp {
+		missed, reload, err = h.missed(ctx, after, upto)
+		if err != nil {
+			return err
+		}
+	}
+	out := &writer{w: bufio.NewWriter(w), rc: http.NewResponseController(w), viewer: v}
+	if reload && out.forWaiter() {
+		return apierr.Conflict(CodeTooOld, "This line missed events that are no longer kept. Read everything again.")
+	}
+
 	head := w.Header()
 	head.Set("Content-Type", "text/event-stream")
 	head.Set("Cache-Control", "no-store")
@@ -72,18 +88,15 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, v Viewer, recheck Re
 	head.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	out := &writer{w: bufio.NewWriter(w), rc: http.NewResponseController(w), guest: v.GuestID != uuid.Nil}
 	out.text(fmt.Sprintf("retry: %d\n\n", retry))
-	if catchUp {
-		reload, err := h.catchUp(ctx, out, v, after, upto)
-		if err != nil {
-			logx.From(ctx).LogAttrs(ctx, slog.LevelWarn, "events: catching up failed", slog.String("error", err.Error()))
-			return nil
-		}
-		if reload {
-			out.text("event: reload\ndata: {}\n\n")
-			out.flush()
-			return nil
+	if reload {
+		out.text("event: reload\ndata: {}\n\n")
+		out.flush()
+		return nil
+	}
+	for _, e := range missed {
+		if v.sees(e) {
+			out.event(e)
 		}
 	}
 	out.text(fmt.Sprintf("id: %d\nevent: ready\ndata: {\"last_event_id\":%d}\n\n", upto, upto))
@@ -119,7 +132,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, v Viewer, recheck Re
 			if recheck != nil && recheck(r) != nil {
 				return nil
 			}
-			out.text(": still here\n\n")
+			out.text(": ping\n\n")
 		}
 		if out.flush() != nil {
 			return nil
@@ -127,37 +140,32 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, v Viewer, recheck Re
 	}
 }
 
-// catchUp writes the events after `after`, up to `upto`, that v sees. It
-// reports reload when they are no longer all kept.
-func (h *Hub) catchUp(ctx context.Context, out *writer, v Viewer, after, upto int64) (reload bool, err error) {
+// missed reads the events after `after`, up to `upto`, for a line to catch
+// up. It reports reload when they are no longer all kept.
+func (h *Hub) missed(ctx context.Context, after, upto int64) (rows []sent, reload bool, err error) {
 	if after == upto {
-		return false, nil
+		return nil, false, nil
 	}
 	if after > upto {
 		// A number this server never gave: a database restored, or reset.
-		return true, nil
+		return nil, true, nil
 	}
 	oldest, err := h.q.Oldest(ctx)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if oldest == 0 || after < oldest-1 {
 		// The events right after `after` were deleted.
-		return true, nil
+		return nil, true, nil
 	}
-	rows, err := h.q.Between(ctx, eventsdb.BetweenParams{After: after, Upto: upto, MaxRows: maxCatchUp + 1})
+	rows, err = h.q.Between(ctx, eventsdb.BetweenParams{After: after, Upto: upto, MaxRows: maxCatchUp + 1})
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if len(rows) > maxCatchUp {
-		return true, nil
+		return nil, true, nil
 	}
-	for _, e := range rows {
-		if v.sees(e) {
-			out.event(e)
-		}
-	}
-	return false, nil
+	return rows, false, nil
 }
 
 // lastEventID reads Last-Event-ID. A value that is not an event's number
@@ -177,10 +185,15 @@ func lastEventID(r *http.Request) (int64, bool) {
 // writer writes the lines of the event stream. After its first failure it
 // writes nothing more, and flush reports it.
 type writer struct {
-	w     *bufio.Writer
-	rc    *http.ResponseController
-	guest bool
-	err   error
+	w      *bufio.Writer
+	rc     *http.ResponseController
+	viewer Viewer
+	err    error
+}
+
+// forWaiter reports whether the line is the waiter app's.
+func (o *writer) forWaiter() bool {
+	return o.viewer.GuestID == uuid.Nil && o.viewer.Role == actor.RoleWaiter
 }
 
 func (o *writer) text(s string) {
@@ -191,19 +204,30 @@ func (o *writer) text(s string) {
 
 // event writes one event, with the data its screen may read.
 func (o *writer) event(e sent) {
-	var data any = staffData{
-		ID: e.ID, Kind: e.Kind, At: e.At, BranchID: e.BranchID,
-		TableID: e.TableID, VisitID: e.VisitID, OrderID: e.OrderID, RequestID: e.RequestID,
-	}
-	if o.guest {
+	kind := e.Kind
+	var data any
+	switch {
+	case o.viewer.GuestID != uuid.Nil:
 		data = guestData{ID: e.ID, Kind: e.Kind, At: e.At, OrderID: e.OrderID, RequestID: e.RequestID}
+	case o.forWaiter():
+		kind = e.WaiterKind
+		d := waiterData{Kind: e.WaiterKind, TableName: e.TableName, At: e.At, Mine: o.viewer.mine(e)}
+		if e.TableID != nil {
+			d.TableID = e.TableID.String()
+		}
+		data = d
+	default:
+		data = staffData{
+			ID: e.ID, Kind: e.Kind, At: e.At, BranchID: e.BranchID,
+			TableID: e.TableID, VisitID: e.VisitID, OrderID: e.OrderID, RequestID: e.RequestID,
+		}
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {
 		o.err = err
 		return
 	}
-	o.text(fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Kind, raw))
+	o.text(fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", e.ID, kind, raw))
 }
 
 func (o *writer) flush() error {
@@ -226,6 +250,16 @@ type staffData struct {
 	VisitID   *uuid.UUID `json:"visit_id"`
 	OrderID   *uuid.UUID `json:"order_id"`
 	RequestID *uuid.UUID `json:"request_id"`
+}
+
+// waiterData matches the WaiterEvent schema in the contract, which is the
+// waiter app's. An event of the whole branch has no table: "" for both.
+type waiterData struct {
+	Kind      string    `json:"kind"`
+	TableID   string    `json:"table_id"`
+	TableName string    `json:"table_name"`
+	At        time.Time `json:"at"`
+	Mine      bool      `json:"mine"`
 }
 
 // guestData matches the GuestEvent schema in the contract.

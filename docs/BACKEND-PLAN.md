@@ -82,7 +82,7 @@ Every piece of the backend belongs to exactly one of ten classes. Packages are u
 | Class | What it is | Packages | Main tables | Built in |
 |---|---|---|---|---|
 | **A · Platform** | Shared tools with no business rules | `platform/apierr`, `httpx`, `logx`, `buildinfo` (built); `platform/db`, `actor`, `clock`, `ratelimit`, `jobs`, `money`, `secretbox`, `ethcal` | — | B1, then one tool when a phase first needs it |
-| **B · Identity and access** | Who is calling, and what they may do | `auth`, `devices`, `guest` | `staff` (logins), `staff_devices`, `join_codes`, `guest_devices` | B1 to B3 |
+| **B · Identity and access** | Who is calling, and what they may do | `auth`, `devices`, `guest` | `staff` (logins), `staff_devices`, `guest_devices` | B1 to B3 |
 | **C · Cafe setup** | What a manager enters once and then maintains | `cafe`, `staff`, `tables`, `menus`, `shifts` | `cafe`, `branches`, `staff`, `areas`, `tables`, `menus`, `menu_categories`, `menu_items`, `item_sizes`, `item_options`, `shifts`, `table_assignments` | B2 |
 | **D · Live service** | What happens during a meal | `visits`, `orders`, `requests`, `events`, `buzz` | `table_visits`, `orders`, `order_items`, `requests`, `events` | B3 |
 | **E · Money** | How a table is settled | `payments`, `receipts`, `discounts`, `paygroups`, `bankaccounts` | `payments`, `used_receipts`, `printed_receipts`, `discounts`, `pay_groups`, `bank_accounts` | B4 |
@@ -926,6 +926,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-161 | Payment checks as Goom Verify really checks them *(built, after reading Goom Verify's backend: partner contract draft 2, the fake, the client, migration 00020. The bank tile is the bank paid from, and "Bank to bank" names the bank it went into, `into_bank`; a receipt is used by its bank and number, and a CBE Birr payment into CBE under its twin too; `invalid` carries a reason the waiter can act on; `bank_off`; Goom Verify's six banks, no Awash; one account per bank per branch. Our contract 0.6.1)* | H | 12 | Bethe | — | The partner contract, the fake, the client and the checks agree, and CI passes. |
 | GOO-162 | Refusals as one flat body, and 401 is always signed_out *(built: the waiter app's contract draft answers `{"code", "message"}` and ends the session on any 401; Bethe decided the server answers the app's draft exactly, and the flat body for every endpoint. A wrong password, PIN or join code, and a login from a removed phone, are 400s with their own codes. The 429 code is `too_many`, which the app words as "too many tries". Contract 0.7.0)* | I | 12 | Bethe | — | The server and the contract agree, and CI passes. |
 | GOO-163 | The waiter app's sign-in: staff code and PIN, no join code *(built: Bisrat Beriso decided on 10 Dec that a waiter signs in as in the Goom Verify app, which replaces GOO-88's join codes. `POST /sessions` with the phone's own `device_id`, `DELETE /sessions/current`, `PUT /me/pin` (weak PINs refused; this phone stays signed in, the others are signed out), `PUT /me/shift`, and `PUT /me/buzz` answering 204. The staff pages' login is the managers' only. Migration 00021. Contract 0.8.0)* | B | 12 | Bethe | — | The app's sign-in screens work against the server unchanged, and CI passes. |
+| GOO-164 | The waiter app's open line: its event kinds, and no buzz off shift *(built: a waiter's `GET /events` is in the waiter app's words, `WaiterEvent`: `new_order`, `extra_order`, `called`, `bill_please`, `all_waiters` or `changed`, which the feature recording the event chooses, with the table's name (`T7`, a proposal: the server knows only numbers) and `mine`. 409 `too_old` instead of `reload`; a `: ping` every 15 seconds. The managers' and owner's lines are unchanged. The buzz worker skips waiters off shift. Migration 00022. Contract 0.9.0)* | D | 12 | Bethe | — | The app's live updates and buzzes work against the server unchanged, and CI passes. |
 
 ### Exit
 
@@ -1280,16 +1281,16 @@ same issues by class (section 2) and phase.
 | **A · Platform** | GOO-11, GOO-14 | — | — | GOO-117 | GOO-98 | — | 4 |
 | **B · Identity and access** | GOO-44, GOO-60 | GOO-88 | — | GOO-163 | — | — | 4 |
 | **C · Cafe setup** | — | GOO-86, GOO-123, GOO-127, GOO-125, GOO-152, GOO-153 | — | — | — | — | 6 |
-| **D · Live service** | — | — | GOO-6, GOO-8, GOO-32, GOO-36, GOO-63 | — | — | — | 5 |
+| **D · Live service** | — | — | GOO-6, GOO-8, GOO-32, GOO-36, GOO-63 | GOO-164 | — | — | 6 |
 | **E · Money** | — | — | — | GOO-114, GOO-144, GOO-145, GOO-146, GOO-5, GOO-7, GOO-10 | — | — | 7 |
 | **F · Stock and ratings** | — | — | — | — | GOO-47, GOO-48, GOO-55, GOO-53, GOO-93 | — | 5 |
 | **G · Records and reports** | — | GOO-87 | — | — | GOO-49, GOO-62, GOO-94, GOO-95, GOO-134, GOO-135 | — | 7 |
 | **H · Connections** | GOO-18, GOO-71 | GOO-108, GOO-128, GOO-155 | GOO-12, GOO-15, GOO-39, GOO-67, GOO-70 | GOO-112, GOO-120, GOO-17, GOO-161 | — | GOO-46 | 15 |
 | **I · Contract and quality** | GOO-26, GOO-65 | GOO-154 | GOO-96, GOO-97, GOO-99 | GOO-147, GOO-13, GOO-162 | GOO-57 | GOO-9, GOO-41 | 12 |
 | **J · Delivery and operations** | GOO-24, GOO-68 | — | — | — | — | GOO-16, GOO-20, GOO-43, GOO-45, GOO-74, GOO-72, GOO-105, GOO-107, GOO-118, GOO-121 | 12 |
-| **Tasks** | 10 | 12 | 13 | 16 | 13 | 13 | **77** |
+| **Tasks** | 10 | 12 | 13 | 17 | 13 | 13 | **78** |
 
-**Per phase:** B1 10 · B2 12 · B3 13 · B4 16 · B5 13 · B6 13 · 77 in all.
+**Per phase:** B1 10 · B2 12 · B3 13 · B4 17 · B5 13 · B6 13 · 78 in all.
 
 **Per person:** Bethe does 35, Abreham does 35, Bisrat Beriso does 4. Abreham owns all of them.
 
