@@ -35,6 +35,7 @@ jobs:
       server: ${{ steps.parts.outputs.server }}
       contract: ${{ steps.parts.outputs.contract }}
       fake: ${{ steps.parts.outputs.fake }}
+      relay: ${{ steps.parts.outputs.relay }}
       deploy: ${{ steps.parts.outputs.deploy }}
     steps:
       - uses: actions/checkout@v7
