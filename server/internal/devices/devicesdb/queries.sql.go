@@ -23,73 +23,6 @@ func (q *Queries) BranchExists(ctx context.Context, id uuid.UUID) (bool, error) 
 	return exists, err
 }
 
-const createDevice = `-- name: CreateDevice :one
-
-INSERT INTO staff_devices (staff_id, secret_hash, label, created_at)
-VALUES ($1, $2, $3, $4)
-RETURNING id
-`
-
-type CreateDeviceParams struct {
-	StaffID    uuid.UUID
-	SecretHash string
-	Label      string
-	CreatedAt  time.Time
-}
-
-// --- Phones --------------------------------------------------------------------
-func (q *Queries) CreateDevice(ctx context.Context, arg CreateDeviceParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, createDevice,
-		arg.StaffID,
-		arg.SecretHash,
-		arg.Label,
-		arg.CreatedAt,
-	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
-const createJoinCode = `-- name: CreateJoinCode :exec
-INSERT INTO join_codes (branch_id, staff_id, code_hash, created_by, created_at, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6)
-`
-
-type CreateJoinCodeParams struct {
-	BranchID  uuid.UUID
-	StaffID   uuid.UUID
-	CodeHash  string
-	CreatedBy uuid.UUID
-	CreatedAt time.Time
-	ExpiresAt time.Time
-}
-
-func (q *Queries) CreateJoinCode(ctx context.Context, arg CreateJoinCodeParams) error {
-	_, err := q.db.Exec(ctx, createJoinCode,
-		arg.BranchID,
-		arg.StaffID,
-		arg.CodeHash,
-		arg.CreatedBy,
-		arg.CreatedAt,
-		arg.ExpiresAt,
-	)
-	return err
-}
-
-const endUnusedCodes = `-- name: EndUnusedCodes :exec
-
-DELETE FROM join_codes
-WHERE staff_id = $1 AND used_at IS NULL
-`
-
-// --- Join codes ----------------------------------------------------------------
-// A new code ends the person's earlier ones that were not used: they are
-// deleted. The audit log keeps that they were made.
-func (q *Queries) EndUnusedCodes(ctx context.Context, staffID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, endUnusedCodes, staffID)
-	return err
-}
-
 const getDeviceForUpdate = `-- name: GetDeviceForUpdate :one
 SELECT d.id, d.staff_id, s.branch_id
 FROM staff_devices d
@@ -113,39 +46,8 @@ func (q *Queries) GetDeviceForUpdate(ctx context.Context, id uuid.UUID) (GetDevi
 	return i, err
 }
 
-const getStaffForUpdate = `-- name: GetStaffForUpdate :one
-SELECT id, branch_id, role, name, login, active
-FROM staff
-WHERE id = $1
-FOR UPDATE
-`
-
-type GetStaffForUpdateRow struct {
-	ID       uuid.UUID
-	BranchID *uuid.UUID
-	Role     string
-	Name     string
-	Login    string
-	Active   bool
-}
-
-// The person a code is for, or a phone joins as. Locked until the
-// transaction ends, so that he cannot be switched off or moved meanwhile.
-func (q *Queries) GetStaffForUpdate(ctx context.Context, id uuid.UUID) (GetStaffForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, getStaffForUpdate, id)
-	var i GetStaffForUpdateRow
-	err := row.Scan(
-		&i.ID,
-		&i.BranchID,
-		&i.Role,
-		&i.Name,
-		&i.Login,
-		&i.Active,
-	)
-	return i, err
-}
-
 const listDevices = `-- name: ListDevices :many
+
 SELECT d.id, d.staff_id, d.label, d.created_at, d.last_seen_at
 FROM staff_devices d
 JOIN staff s ON s.id = d.staff_id
@@ -162,8 +64,9 @@ type ListDevicesRow struct {
 	LastSeenAt *time.Time
 }
 
+// --- Phones --------------------------------------------------------------------
 // The phones of the people who work in the branch now, newest first. A
-// removed phone is not listed.
+// phone signed out or removed is not listed.
 func (q *Queries) ListDevices(ctx context.Context, branchID *uuid.UUID) ([]ListDevicesRow, error) {
 	rows, err := q.db.Query(ctx, listDevices, branchID)
 	if err != nil {
@@ -205,52 +108,5 @@ type RemoveDeviceParams struct {
 
 func (q *Queries) RemoveDevice(ctx context.Context, arg RemoveDeviceParams) error {
 	_, err := q.db.Exec(ctx, removeDevice, arg.RemovedAt, arg.RemovedBy, arg.ID)
-	return err
-}
-
-const takeJoinCode = `-- name: TakeJoinCode :one
-SELECT id, branch_id, staff_id
-FROM join_codes
-WHERE code_hash = $1
-  AND used_at IS NULL
-  AND expires_at > $2
-FOR UPDATE
-`
-
-type TakeJoinCodeParams struct {
-	CodeHash string
-	Now      time.Time
-}
-
-type TakeJoinCodeRow struct {
-	ID       uuid.UUID
-	BranchID uuid.UUID
-	StaffID  uuid.UUID
-}
-
-// A code that may still be used, locked until the transaction ends: of two
-// phones that send it at once, the second waits, and then finds nothing.
-func (q *Queries) TakeJoinCode(ctx context.Context, arg TakeJoinCodeParams) (TakeJoinCodeRow, error) {
-	row := q.db.QueryRow(ctx, takeJoinCode, arg.CodeHash, arg.Now)
-	var i TakeJoinCodeRow
-	err := row.Scan(&i.ID, &i.BranchID, &i.StaffID)
-	return i, err
-}
-
-const useJoinCode = `-- name: UseJoinCode :exec
-UPDATE join_codes
-SET used_at   = $1,
-    device_id = $2
-WHERE id = $3
-`
-
-type UseJoinCodeParams struct {
-	UsedAt   *time.Time
-	DeviceID *uuid.UUID
-	ID       uuid.UUID
-}
-
-func (q *Queries) UseJoinCode(ctx context.Context, arg UseJoinCodeParams) error {
-	_, err := q.db.Exec(ctx, useJoinCode, arg.UsedAt, arg.DeviceID, arg.ID)
 	return err
 }

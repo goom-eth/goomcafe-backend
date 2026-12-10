@@ -24,7 +24,6 @@ import (
 	"goomcafe.et/server/internal/platform/dbtest"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/logx"
-	"goomcafe.et/server/internal/platform/passhash"
 )
 
 // world is a small cafe with the login service in front of it:
@@ -34,7 +33,7 @@ import (
 //	Piassa       Hana (waiter, code 2077)
 //	switched off Kebede (waiter in Bole, code 1050)
 //
-// Dawit and Hana each have a phone that joined (phones).
+// Dawit and Hana have each signed in on a phone before (phones).
 type world struct {
 	t     *testing.T
 	db    *db.DB
@@ -60,10 +59,12 @@ const (
 
 var testKey = []byte("a test key that is long enough..")
 
-// phones are the secrets of the waiters' joined phones, by the waiter's code.
+// phones are the ids the app made for the waiters' phones, by the waiter's
+// code. A waiter's code signs in through the app's door.
 var phones = map[string]string{
-	"1042": "DAWITSPHONEDAWITSPHONEDAWI",
-	"2077": "HANASPHONEHANASPHONEHANASP",
+	"1042": "dawits-phone",
+	"2077": "hanas-phone",
+	"1050": "kebedes-phone",
 }
 
 func newWorld(t *testing.T) *world {
@@ -94,8 +95,8 @@ func newWorld(t *testing.T) *world {
 		(gen_random_uuid(), $7, 'waiter', 'Kebede Alemu', '1050', $6, false)`,
 		w.owner, w.manager, w.waiter, w.piassaHana, hash(ownerPassword), hash(pin), w.bole, w.piassa)
 	w.dawitsPhone, w.hanasPhone = uuid.New(), uuid.New()
-	w.exec(`INSERT INTO staff_devices (id, staff_id, secret_hash, label) VALUES ($1, $2, $3, 'Tecno Spark'), ($4, $5, $6, '')`,
-		w.dawitsPhone, w.waiter, passhash.SHA256(phones["1042"]), w.hanasPhone, w.piassaHana, passhash.SHA256(phones["2077"]))
+	w.exec(`INSERT INTO staff_devices (id, staff_id, phone_id, label) VALUES ($1, $2, $3, 'Tecno Spark'), ($4, $5, $6, '')`,
+		w.dawitsPhone, w.waiter, phones["1042"], w.hanasPhone, w.piassaHana, phones["2077"])
 
 	w.h = w.handler(testKey)
 	return w
@@ -190,18 +191,18 @@ func (w *world) loginOwner(phone, password string) answer {
 
 // loginStaff logs in with a code and a PIN, from the waiter's own phone
 // when the code is a waiter's who has one.
+// loginStaff logs a waiter in on their phone, and a manager on the staff
+// pages.
 func (w *world) loginStaff(code, pin string) answer {
-	return w.loginFrom(phones[code], code, pin)
+	if phone, ok := phones[code]; ok {
+		return w.signIn(phone, code, pin)
+	}
+	return w.do("POST", "/auth/login/staff", "", map[string]string{"code": code, "pin": pin})
 }
 
-// loginFrom logs in from the phone whose secret is phone; "" is the staff
-// pages, which send none.
-func (w *world) loginFrom(phone, code, pin string) answer {
-	body := map[string]string{"code": code, "pin": pin}
-	if phone != "" {
-		body["device_secret"] = phone
-	}
-	return w.do("POST", "/auth/login/staff", "", body)
+// signIn signs in on the waiter app, on the phone whose id is phone.
+func (w *world) signIn(phone, code, pin string) answer {
+	return w.do("POST", "/sessions", "", map[string]string{"staff_code": code, "pin": pin, "device_id": phone})
 }
 
 // token logs in and returns the token.
@@ -210,7 +211,10 @@ func (w *world) token(a answer) string {
 	if a.status != http.StatusOK {
 		w.t.Fatalf("login: status %d body %s", a.status, a.body)
 	}
-	var res auth.LoginResponse
+	// Both the staff pages' answer and the app's carry the token.
+	var res struct {
+		Token *string `json:"token"`
+	}
 	if err := json.Unmarshal(a.body, &res); err != nil || res.Token == nil || *res.Token == "" {
 		w.t.Fatalf("login: %v, body %s", err, a.body)
 	}
@@ -230,7 +234,6 @@ func TestEachRoleLogsIn(t *testing.T) {
 	}{
 		{"the owner", w.loginOwner("0911234567", ownerPassword), w.owner, "Almaz Tesfaye", actor.RoleOwner, nil},
 		{"a manager", w.loginStaff("M01", pin), w.manager, "Sara Haile", actor.RoleManager, &w.bole},
-		{"a waiter", w.loginStaff("1042", pin), w.waiter, "Dawit Bekele", actor.RoleWaiter, &w.bole},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -287,15 +290,18 @@ func TestLoginsAreForgivingAboutForm(t *testing.T) {
 	}
 }
 
-// A wrong login gives one answer, whatever is wrong, so that nobody can
-// find out which logins exist.
+// A wrong login of the owner or a manager gives one answer, whatever is
+// wrong, so that nobody can find out which logins exist. (The waiter app's
+// contract tells an unknown code from a wrong PIN: sessions_test.go.)
 func TestAWrongLoginGivesOneAnswer(t *testing.T) {
 	w := newWorld(t)
+	w.exec(`INSERT INTO staff (branch_id, role, name, login, secret_hash, active)
+		SELECT branch_id, 'manager', 'Yonas Tadesse', 'M09', secret_hash, false FROM staff WHERE login = 'M01'`)
 	cases := map[string]answer{
-		"a wrong PIN":                     w.loginStaff("1042", "0000"),
+		"a wrong PIN":                     w.loginStaff("M01", "0000"),
 		"a code that does not exist":      w.loginStaff("9999", pin),
-		"a person who is switched off":    w.loginStaff("1050", pin),
-		"a PIN with a space":              w.loginStaff("1042", pin+" "),
+		"a person who is switched off":    w.loginStaff("M09", pin),
+		"a PIN with a space":              w.loginStaff("M01", pin+" "),
 		"the owner at the staff door":     w.loginStaff("+251911234567", ownerPassword),
 		"a wrong password":                w.loginOwner("0911234567", "not the password"),
 		"a phone number nobody has":       w.loginOwner("0911000000", ownerPassword),

@@ -110,8 +110,8 @@ func newCafe(t *testing.T) *cafe {
 		if token != "" {
 			tok = &token
 		}
-		c.exec(`INSERT INTO staff_devices (id, staff_id, secret_hash, push_token, last_seen_at) VALUES ($1, $2, $3, $4, $5)`,
-			id, a.StaffID, "hash-"+id.String(), tok, clk.Now())
+		c.exec(`INSERT INTO staff_devices (id, staff_id, phone_id, push_token, last_seen_at) VALUES ($1, $2, $3, $4, $5)`,
+			id, a.StaffID, "phone-"+id.String(), tok, clk.Now())
 		a.DeviceID = id
 		return id
 	}
@@ -463,17 +463,44 @@ func TestTheSetting(t *testing.T) {
 	if got := setting(c.dawit); got != "important" {
 		t.Errorf("the default: %s", got)
 	}
-	if a := c.do(c.dawit, "PUT", "/me/buzz", map[string]string{"setting": "all"}); a.status != 200 {
+	if a := c.do(c.dawit, "PUT", "/me/buzz", map[string]string{"setting": "all"}); a.status != 204 {
 		t.Fatalf("PUT: %d %s", a.status, a.body)
 	}
 	if got := setting(c.dawit); got != "all" {
 		t.Errorf("after PUT: %s", got)
 	}
-	if a := c.do(c.dawit, "PUT", "/me/buzz", map[string]string{"setting": "loud"}); a.status != 422 {
-		t.Errorf("a setting that does not exist: %d", a.status)
+	if a := c.do(c.dawit, "PUT", "/me/buzz", map[string]string{"setting": "loud"}); a.status != 400 || a.code() != "bad_request" {
+		t.Errorf("a setting that does not exist: %d %s", a.status, a.body)
 	}
 	if a := c.do(nil, "GET", "/me/buzz", nil); a.status != 401 {
 		t.Errorf("with no login: %d", a.status)
+	}
+}
+
+// "Ready for my shift" is kept with the waiter (GOO-163).
+func TestReadyForMyShift(t *testing.T) {
+	c := newCafe(t)
+	onShift := func() bool {
+		t.Helper()
+		var on bool
+		if err := c.db.QueryRow(context.Background(), `SELECT on_shift FROM staff WHERE id = $1`, c.dawit.StaffID).Scan(&on); err != nil {
+			t.Fatal(err)
+		}
+		return on
+	}
+	if onShift() {
+		t.Fatal("a waiter starts on shift")
+	}
+	for _, want := range []bool{true, false} {
+		if a := c.do(c.dawit, "PUT", "/me/shift", map[string]bool{"on_shift": want}); a.status != 204 {
+			t.Fatalf("PUT %v: %d %s", want, a.status, a.body)
+		}
+		if got := onShift(); got != want {
+			t.Errorf("on shift %v, want %v", got, want)
+		}
+	}
+	if a := c.do(c.dawit, "PUT", "/me/shift", map[string]any{}); a.status != 400 || a.code() != "bad_request" {
+		t.Errorf("no on_shift: %d %s", a.status, a.body)
 	}
 }
 

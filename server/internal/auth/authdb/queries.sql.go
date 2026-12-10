@@ -161,28 +161,56 @@ func (q *Queries) GetStaffByLogin(ctx context.Context, login string) (GetStaffBy
 	return i, err
 }
 
-const seePhone = `-- name: SeePhone :one
-UPDATE staff_devices
-SET last_seen_at = $1
-WHERE secret_hash = $2
-  AND staff_id = $3
-  AND removed_at IS NULL
-RETURNING id
+const getWaiter = `-- name: GetWaiter :one
+SELECT s.id, s.name, s.login, b.name AS branch, s.on_shift,
+       coalesce(z.setting, 'important')::text AS buzz
+FROM staff s
+JOIN branches b ON b.id = s.branch_id
+LEFT JOIN buzz_settings z ON z.staff_id = s.id
+WHERE s.id = $1
 `
 
-type SeePhoneParams struct {
-	SeenAt     *time.Time
-	SecretHash string
-	StaffID    uuid.UUID
+type GetWaiterRow struct {
+	ID      uuid.UUID
+	Name    string
+	Login   string
+	Branch  string
+	OnShift bool
+	Buzz    string
 }
 
-// A waiter logs in from a phone: the phone must be his, and joined. It is
-// noted as seen.
-func (q *Queries) SeePhone(ctx context.Context, arg SeePhoneParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, seePhone, arg.SeenAt, arg.SecretHash, arg.StaffID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+// The waiter, as the waiter app shows them. The buzz setting is "important"
+// until they choose one.
+func (q *Queries) GetWaiter(ctx context.Context, id uuid.UUID) (GetWaiterRow, error) {
+	row := q.db.QueryRow(ctx, getWaiter, id)
+	var i GetWaiterRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Login,
+		&i.Branch,
+		&i.OnShift,
+		&i.Buzz,
+	)
+	return i, err
+}
+
+const setOwnPIN = `-- name: SetOwnPIN :exec
+UPDATE staff
+SET secret_hash = $1
+WHERE id = $2
+`
+
+type SetOwnPINParams struct {
+	SecretHash string
+	ID         uuid.UUID
+}
+
+// A waiter's own new PIN. Their token version stays: this phone stays
+// signed in, and the others are signed out by SignOutOtherPhones.
+func (q *Queries) SetOwnPIN(ctx context.Context, arg SetOwnPINParams) error {
+	_, err := q.db.Exec(ctx, setOwnPIN, arg.SecretHash, arg.ID)
+	return err
 }
 
 const setOwnerPassword = `-- name: SetOwnerPassword :one
@@ -222,5 +250,79 @@ type SetOwnerSettingsParams struct {
 
 func (q *Queries) SetOwnerSettings(ctx context.Context, arg SetOwnerSettingsParams) error {
 	_, err := q.db.Exec(ctx, setOwnerSettings, arg.ShowSetupTools, arg.ID)
+	return err
+}
+
+const signInPhone = `-- name: SignInPhone :one
+INSERT INTO staff_devices (staff_id, phone_id, created_at, last_seen_at)
+VALUES ($1::uuid, $2::text, $3::timestamptz, $3::timestamptz)
+ON CONFLICT (staff_id, phone_id) DO UPDATE
+SET last_seen_at = excluded.last_seen_at,
+    removed_at   = NULL,
+    removed_by   = NULL
+RETURNING id, created_at = $3::timestamptz AS joined
+`
+
+type SignInPhoneParams struct {
+	StaffID uuid.UUID
+	PhoneID string
+	Now     time.Time
+}
+
+type SignInPhoneRow struct {
+	ID     uuid.UUID
+	Joined bool
+}
+
+// A waiter signs in from a phone, known by the id the app made for it. A
+// phone signed out or removed before is signed in again. joined says the
+// phone is new.
+func (q *Queries) SignInPhone(ctx context.Context, arg SignInPhoneParams) (SignInPhoneRow, error) {
+	row := q.db.QueryRow(ctx, signInPhone, arg.StaffID, arg.PhoneID, arg.Now)
+	var i SignInPhoneRow
+	err := row.Scan(&i.ID, &i.Joined)
+	return i, err
+}
+
+const signOutOtherPhones = `-- name: SignOutOtherPhones :exec
+UPDATE staff_devices
+SET removed_at = $1::timestamptz,
+    removed_by = $2::uuid
+WHERE staff_id = $2::uuid
+  AND id <> $3::uuid
+  AND removed_at IS NULL
+`
+
+type SignOutOtherPhonesParams struct {
+	At       time.Time
+	StaffID  uuid.UUID
+	DeviceID uuid.UUID
+}
+
+// A waiter's new PIN signs out every phone of theirs but the one they
+// changed it on.
+func (q *Queries) SignOutOtherPhones(ctx context.Context, arg SignOutOtherPhonesParams) error {
+	_, err := q.db.Exec(ctx, signOutOtherPhones, arg.At, arg.StaffID, arg.DeviceID)
+	return err
+}
+
+const signOutPhone = `-- name: SignOutPhone :exec
+UPDATE staff_devices
+SET removed_at = $1::timestamptz,
+    removed_by = $2::uuid
+WHERE id = $3::uuid
+  AND staff_id = $2::uuid
+  AND removed_at IS NULL
+`
+
+type SignOutPhoneParams struct {
+	At       time.Time
+	StaffID  uuid.UUID
+	DeviceID uuid.UUID
+}
+
+// The phone of a login signs out: its token stops working.
+func (q *Queries) SignOutPhone(ctx context.Context, arg SignOutPhoneParams) error {
+	_, err := q.db.Exec(ctx, signOutPhone, arg.At, arg.StaffID, arg.DeviceID)
 	return err
 }

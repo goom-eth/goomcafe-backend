@@ -356,8 +356,8 @@ type pinReset struct {
 	PIN string `json:"pin"`
 }
 
-// resetPIN gives a person a new PIN. Every login they hold stops working;
-// their phone stays joined, and they log in again with the new PIN.
+// resetPIN gives a person a new PIN. Every login they hold stops working,
+// and they sign in again with the new PIN.
 func (h *handlers) resetPIN(w http.ResponseWriter, r *http.Request) error {
 	var req pinReset
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
@@ -402,8 +402,8 @@ type staffMove struct {
 }
 
 // move puts a person in another branch that is switched on. Every login
-// they hold stops working; they log in again and see only the new branch.
-// Their phone stays joined. They are taken off the tables of the old
+// they hold stops working; they sign in again and see only the new branch.
+// They are taken off the tables of the old
 // branch's shifts that are not closed; the closed ones keep them.
 func (h *handlers) move(w http.ResponseWriter, r *http.Request) error {
 	var req staffMove

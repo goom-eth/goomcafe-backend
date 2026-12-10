@@ -71,7 +71,7 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) error {
 
 // Recheck asks again whether the request's login still holds: the person
 // still active, with the same role, branch and PIN, and their phone still
-// joined. An open line calls it now and then, and closes when it fails.
+// signed in. An open line calls it now and then, and closes when it fails.
 func (s *Service) Recheck(r *http.Request) error {
 	_, err := s.authenticate(r)
 	return err

@@ -28,7 +28,7 @@ func refused(t *testing.T, name string, a answer, wait time.Duration) {
 func TestWrongPINsAreSlowedDown(t *testing.T) {
 	w := newWorld(t)
 	for i := range 5 {
-		if a := w.loginStaff("1042", "0000"); a.errorCode() != auth.CodeInvalidCredentials {
+		if a := w.loginStaff("1042", "0000"); a.errorCode() != auth.CodeWrongPIN {
 			t.Fatalf("wrong PIN %d: status %d body %s", i+1, a.status, a.body)
 		}
 	}
@@ -51,8 +51,8 @@ func TestWrongPINsAreSlowedDown(t *testing.T) {
 	if a := w.loginStaff("1042", pin); a.status != http.StatusOK {
 		t.Fatalf("the right PIN after the wait: status %d body %s", a.status, a.body)
 	}
-	if a := w.loginStaff("1042", "0000"); a.errorCode() != auth.CodeInvalidCredentials {
-		t.Errorf("a wrong PIN after a success: status %d, want 401", a.status)
+	if a := w.loginStaff("1042", "0000"); a.errorCode() != auth.CodeWrongPIN {
+		t.Errorf("a wrong PIN after a success: status %d, want 400 wrong_pin", a.status)
 	}
 }
 

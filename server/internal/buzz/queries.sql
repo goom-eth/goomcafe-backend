@@ -7,6 +7,10 @@ SELECT setting FROM buzz_settings WHERE staff_id = $1;
 INSERT INTO buzz_settings (staff_id, setting) VALUES (@staff_id, @setting)
 ON CONFLICT (staff_id) DO UPDATE SET setting = excluded.setting;
 
+-- name: SetOnShift :exec
+-- "Ready for my shift", kept with the person.
+UPDATE staff SET on_shift = @on_shift WHERE id = @id;
+
 -- name: SetPushToken :execrows
 -- The phone of the login keeps its token, if the phone is still joined.
 UPDATE staff_devices SET push_token = @token::text
