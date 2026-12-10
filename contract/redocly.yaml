@@ -1,0 +1,10 @@
+# Redocly CLI's rules for contract/openapi.yaml. CI runs
+#   npx @redocly/cli lint --config contract/redocly.yaml contract/openapi.yaml
+# and fails on any error. Warnings are shown and do not fail.
+extends:
+  - recommended
+
+rules:
+  # The API is private to each cafe's own server: no licence to name.
+  info-license: off
+  info-license-url: off
