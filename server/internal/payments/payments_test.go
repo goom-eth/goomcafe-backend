@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/goomverify"
 	"goomcafe.et/server/internal/goomverify/partnertest"
@@ -87,10 +88,10 @@ func newCafe(t *testing.T) *cafe {
 func (c *cafe) start(partner *partnertest.Partner) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if partner == nil {
-		c.payments = payments.New(c.db, events.New(c.clock), c.service, nil, log, c.clock)
+		c.payments = payments.New(c.db, audit.New(c.clock), events.New(c.clock), c.service, nil, log, c.clock)
 		return
 	}
-	c.payments = payments.New(c.db, events.New(c.clock), c.service, partner.Client(), log, c.clock)
+	c.payments = payments.New(c.db, audit.New(c.clock), events.New(c.clock), c.service, partner.Client(), log, c.clock)
 }
 
 func (c *cafe) exec(sql string, args ...any) {
@@ -138,9 +139,9 @@ func (c *cafe) order(visit uuid.UUID, state string, prices ...int64) {
 	c.t.Helper()
 	id := uuid.New()
 	c.exec(`INSERT INTO orders (id, branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at)
-		SELECT $1, branch_id, table_id, id, 'waiter', gen_random_uuid(), $2, $3, now(),
-		       CASE WHEN $3 = 'confirmed' THEN $2::uuid END, CASE WHEN $3 = 'confirmed' THEN now() END
-		FROM table_visits WHERE id = $4`, id, c.dawit.StaffID, state, visit)
+		SELECT $1, branch_id, table_id, id, 'waiter', gen_random_uuid(), $2, $3, $5,
+		       CASE WHEN $3 = 'confirmed' THEN $2::uuid END, CASE WHEN $3 = 'confirmed' THEN $5::timestamptz END
+		FROM table_visits WHERE id = $4`, id, c.dawit.StaffID, state, visit, c.clock.Now())
 	for i, price := range prices {
 		c.exec(`INSERT INTO order_items (order_id, position, item_id, name, quantity, unit_price_cents, state)
 			VALUES ($1, $2, $3, 'Tibs', 1, $4, $5)`, id, i, c.item, price, state)

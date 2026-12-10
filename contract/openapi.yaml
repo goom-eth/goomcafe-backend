@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.5.1
+  version: 0.5.2
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -362,6 +362,9 @@ info:
     - **Moving a payment** to the right table, and **closing a table that left without
       paying**, are a manager's, with a reason.
     - All three are written to the audit log.
+    - **Open (new):** when a printed receipt or a discount leaves a visit that was paid in
+      part owing nothing, the visit is settled, by whoever made the change. Otherwise
+      nothing could close it. This contract follows that suggestion.
 
     ### Pay together
 
@@ -3476,6 +3479,7 @@ paths:
         | `order_item.cancelled` | `order_item` | A manager cancelled a confirmed item |
         | `request.cleared` | `request` | A manager cleared a request |
         | `bank_accounts.replaced` | `cafe` | The owner replaced the cafe's bank accounts. `details.accounts` holds the list before and after |
+        | `printed_receipt.saved` | `visit` | A visit's printed receipt was saved, or replaced. `details` holds its number, total and difference from the order, before and after |
       parameters:
         - $ref: "#/components/parameters/AuditLimit"
         - $ref: "#/components/parameters/AuditBefore"

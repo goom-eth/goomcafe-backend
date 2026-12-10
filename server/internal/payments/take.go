@@ -3,6 +3,8 @@ package payments
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/payments/paymentsdb"
 	"goomcafe.et/server/internal/platform/db"
@@ -53,6 +55,30 @@ func (p *Payments) take(ctx context.Context, tx db.Tx, v visit, pay paymentsdb.A
 		made = append(made, settled...)
 	}
 	return row, made, nil
+}
+
+// billChanged returns the events of a change of what a visit owes other
+// than a payment: bill.changed; and when the visit was paid in part and now
+// owes nothing, its settling, by the one who made the change. The caller
+// holds the table's lock.
+func (p *Payments) billChanged(ctx context.Context, tx db.Tx, v visit, by uuid.UUID) ([]events.Event, error) {
+	to, err := p.service.Audience(ctx, tx, v.TableID, v.ID)
+	if err != nil {
+		return nil, err
+	}
+	made := []events.Event{{Kind: eventBillChanged, BranchID: v.BranchID, TableID: v.TableID, VisitID: v.ID, To: to}}
+	b, err := workOut(ctx, paymentsdb.New(tx), v)
+	if err != nil {
+		return nil, err
+	}
+	if b.DueCents == 0 && len(b.Payments) > 0 {
+		settled, err := p.service.Settle(ctx, tx, v.ID, by)
+		if err != nil {
+			return nil, err
+		}
+		made = append(made, settled...)
+	}
+	return made, nil
 }
 
 // record writes the events, in order.

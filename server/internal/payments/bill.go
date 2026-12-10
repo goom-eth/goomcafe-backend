@@ -80,7 +80,8 @@ func (p *Payments) readBill(ctx context.Context, id uuid.UUID) (Bill, error) {
 
 // workOut works out a visit's bill from what the database holds:
 //
-//	billed = the confirmed items that are not cancelled
+//	billed = the printed receipt's total, plus the items confirmed after it   (with a printed receipt)
+//	      or the confirmed items that are not cancelled                       (without one)
 //	due    = billed, less the sales part of each payment, never below 0
 func workOut(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) {
 	items, err := q.ItemsCents(ctx, v.ID)
@@ -99,6 +100,16 @@ func workOut(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) 
 		VisitID: v.ID, TableID: v.TableID, TableNumber: v.TableNumber, State: v.State,
 		ItemsCents: items, Discounts: []Discount{}, BilledCents: items,
 		Payments: make([]Payment, len(rows)),
+	}
+	switch r, err := q.PrintedReceipt(ctx, v.ID); {
+	case err == nil:
+		after, err := q.ItemsCentsAfter(ctx, paymentsdb.ItemsCentsAfterParams{VisitID: v.ID, After: r.SavedAt})
+		if err != nil {
+			return Bill{}, err
+		}
+		b.PrintedReceipt, b.AfterReceiptCents, b.BilledCents = printedReceipt(r), after, r.TotalCents+after
+	case !db.IsNoRows(err):
+		return Bill{}, err
 	}
 	b.VATCents = money.VATPart(b.BilledCents, rate)
 	for i, row := range rows {

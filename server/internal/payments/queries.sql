@@ -26,6 +26,25 @@ FROM order_items i
 JOIN orders o ON o.id = i.order_id
 WHERE o.visit_id = @visit_id::uuid AND i.state = 'confirmed';
 
+-- name: ItemsCentsAfter :one
+-- The visit's confirmed items that are not cancelled, of the orders
+-- confirmed after a time.
+SELECT coalesce(sum(i.quantity * i.unit_price_cents), 0)::bigint
+FROM order_items i
+JOIN orders o ON o.id = i.order_id
+WHERE o.visit_id = @visit_id::uuid AND i.state = 'confirmed' AND o.handled_at > @after::timestamptz;
+
+-- name: PrintedReceipt :one
+SELECT * FROM printed_receipts WHERE visit_id = $1;
+
+-- name: SavePrintedReceipt :one
+INSERT INTO printed_receipts (visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at)
+VALUES (@visit_id, @branch_id, @number, @total_cents, sqlc.narg(read_total_cents), @order_cents, @saved_by, @saved_at)
+ON CONFLICT (visit_id) DO UPDATE
+SET number = excluded.number, total_cents = excluded.total_cents, read_total_cents = excluded.read_total_cents,
+    order_cents = excluded.order_cents, saved_by = excluded.saved_by, saved_at = excluded.saved_at
+RETURNING *;
+
 -- name: VisitPayments :many
 SELECT * FROM payments WHERE visit_id = $1 ORDER BY taken_at, id;
 

@@ -244,6 +244,27 @@ func (q *Queries) ItemsCents(ctx context.Context, visitID uuid.UUID) (int64, err
 	return column_1, err
 }
 
+const itemsCentsAfter = `-- name: ItemsCentsAfter :one
+SELECT coalesce(sum(i.quantity * i.unit_price_cents), 0)::bigint
+FROM order_items i
+JOIN orders o ON o.id = i.order_id
+WHERE o.visit_id = $1::uuid AND i.state = 'confirmed' AND o.handled_at > $2::timestamptz
+`
+
+type ItemsCentsAfterParams struct {
+	VisitID uuid.UUID
+	After   time.Time
+}
+
+// The visit's confirmed items that are not cancelled, of the orders
+// confirmed after a time.
+func (q *Queries) ItemsCentsAfter(ctx context.Context, arg ItemsCentsAfterParams) (int64, error) {
+	row := q.db.QueryRow(ctx, itemsCentsAfter, arg.VisitID, arg.After)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const lockTable = `-- name: LockTable :one
 SELECT id FROM tables WHERE id = $1 FOR NO KEY UPDATE
 `
@@ -336,6 +357,71 @@ func (q *Queries) PaymentByClient(ctx context.Context, arg PaymentByClientParams
 		&i.PayerName,
 		&i.TakenBy,
 		&i.TakenAt,
+	)
+	return i, err
+}
+
+const printedReceipt = `-- name: PrintedReceipt :one
+SELECT visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at FROM printed_receipts WHERE visit_id = $1
+`
+
+func (q *Queries) PrintedReceipt(ctx context.Context, visitID uuid.UUID) (PrintedReceipt, error) {
+	row := q.db.QueryRow(ctx, printedReceipt, visitID)
+	var i PrintedReceipt
+	err := row.Scan(
+		&i.VisitID,
+		&i.BranchID,
+		&i.Number,
+		&i.TotalCents,
+		&i.ReadTotalCents,
+		&i.OrderCents,
+		&i.SavedBy,
+		&i.SavedAt,
+	)
+	return i, err
+}
+
+const savePrintedReceipt = `-- name: SavePrintedReceipt :one
+INSERT INTO printed_receipts (visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (visit_id) DO UPDATE
+SET number = excluded.number, total_cents = excluded.total_cents, read_total_cents = excluded.read_total_cents,
+    order_cents = excluded.order_cents, saved_by = excluded.saved_by, saved_at = excluded.saved_at
+RETURNING visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at
+`
+
+type SavePrintedReceiptParams struct {
+	VisitID        uuid.UUID
+	BranchID       uuid.UUID
+	Number         string
+	TotalCents     int64
+	ReadTotalCents *int64
+	OrderCents     int64
+	SavedBy        uuid.UUID
+	SavedAt        time.Time
+}
+
+func (q *Queries) SavePrintedReceipt(ctx context.Context, arg SavePrintedReceiptParams) (PrintedReceipt, error) {
+	row := q.db.QueryRow(ctx, savePrintedReceipt,
+		arg.VisitID,
+		arg.BranchID,
+		arg.Number,
+		arg.TotalCents,
+		arg.ReadTotalCents,
+		arg.OrderCents,
+		arg.SavedBy,
+		arg.SavedAt,
+	)
+	var i PrintedReceipt
+	err := row.Scan(
+		&i.VisitID,
+		&i.BranchID,
+		&i.Number,
+		&i.TotalCents,
+		&i.ReadTotalCents,
+		&i.OrderCents,
+		&i.SavedBy,
+		&i.SavedAt,
 	)
 	return i, err
 }

@@ -27,3 +27,14 @@ type Payment struct {
 	TakenBy       uuid.UUID
 	TakenAt       time.Time
 }
+
+type PrintedReceipt struct {
+	VisitID        uuid.UUID
+	BranchID       uuid.UUID
+	Number         string
+	TotalCents     int64
+	ReadTotalCents *int64
+	OrderCents     int64
+	SavedBy        uuid.UUID
+	SavedAt        time.Time
+}
