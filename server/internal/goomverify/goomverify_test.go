@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,7 +33,10 @@ type partner struct {
 	header http.Header
 	body   string
 	wait   time.Duration
-	got    struct {
+	// mu is held while a request is written into got: a request that timed
+	// out may still be writing when the next one comes.
+	mu  sync.Mutex
+	got struct {
 		method, path, auth, contentType string
 		body                            map[string]any
 	}
@@ -41,13 +45,15 @@ type partner struct {
 func newPartner(t *testing.T) *partner {
 	p := &partner{t: t, status: http.StatusOK, header: http.Header{}}
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		p.mu.Lock()
 		p.got.method, p.got.path = r.Method, r.URL.Path
 		p.got.auth, p.got.contentType = r.Header.Get("Authorization"), r.Header.Get("Content-Type")
 		p.got.body = nil
-		raw, _ := io.ReadAll(r.Body)
 		if len(raw) > 0 {
 			_ = json.Unmarshal(raw, &p.got.body)
 		}
+		p.mu.Unlock()
 		if p.wait > 0 {
 			select {
 			case <-time.After(p.wait):
