@@ -7,11 +7,14 @@ package guestdb
 
 import (
 	"context"
+
+	"github.com/google/uuid"
 )
 
 const getTable = `-- name: GetTable :one
 SELECT c.name      AS cafe_name,
        c.languages AS cafe_languages,
+       b.id        AS branch_id,
        b.name      AS branch_name,
        t.number,
        a.name      AS area_name,
@@ -27,6 +30,7 @@ WHERE t.sticker_code = $1
 type GetTableRow struct {
 	CafeName      string
 	CafeLanguages []string
+	BranchID      uuid.UUID
 	BranchName    string
 	Number        int32
 	AreaName      string
@@ -41,10 +45,184 @@ func (q *Queries) GetTable(ctx context.Context, stickerCode string) (GetTableRow
 	err := row.Scan(
 		&i.CafeName,
 		&i.CafeLanguages,
+		&i.BranchID,
 		&i.BranchName,
 		&i.Number,
 		&i.AreaName,
 		&i.AreaNameAm,
 	)
 	return i, err
+}
+
+const listCategories = `-- name: ListCategories :many
+
+SELECT c.id, c.name, c.name_am
+FROM menu_categories c
+JOIN menus m ON m.id = c.menu_id
+WHERE m.branch_id = $1 AND m.active
+  AND c.active
+ORDER BY c.sort_order, c.name, c.id
+`
+
+type ListCategoriesRow struct {
+	ID     uuid.UUID
+	Name   string
+	NameAm *string
+}
+
+// The guest's menu is the branch's menu that is switched on, and on it only
+// what is switched on: a category switched off hides its items. An item
+// sold out is shown, marked.
+func (q *Queries) ListCategories(ctx context.Context, branchID *uuid.UUID) ([]ListCategoriesRow, error) {
+	rows, err := q.db.Query(ctx, listCategories, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCategoriesRow{}
+	for rows.Next() {
+		var i ListCategoriesRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.NameAm); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItems = `-- name: ListItems :many
+SELECT i.id, i.category_id, i.name, i.name_am, i.price_cents, i.photo, i.sold_out
+FROM menu_items i
+JOIN menu_categories c ON c.id = i.category_id
+JOIN menus m           ON m.id = i.menu_id
+WHERE m.branch_id = $1 AND m.active
+  AND c.active AND i.active
+ORDER BY c.sort_order, c.name, c.id, i.sort_order, i.name, i.id
+`
+
+type ListItemsRow struct {
+	ID         uuid.UUID
+	CategoryID uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	Photo      *string
+	SoldOut    bool
+}
+
+func (q *Queries) ListItems(ctx context.Context, branchID *uuid.UUID) ([]ListItemsRow, error) {
+	rows, err := q.db.Query(ctx, listItems, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListItemsRow{}
+	for rows.Next() {
+		var i ListItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CategoryID,
+			&i.Name,
+			&i.NameAm,
+			&i.PriceCents,
+			&i.Photo,
+			&i.SoldOut,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOptions = `-- name: ListOptions :many
+SELECT o.id, o.item_id, o.name, o.name_am, o.extra_price_cents
+FROM item_options o
+JOIN menus m ON m.id = o.menu_id
+WHERE m.branch_id = $1 AND m.active
+  AND o.active
+ORDER BY o.sort_order, o.name, o.id
+`
+
+type ListOptionsRow struct {
+	ID              uuid.UUID
+	ItemID          uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+}
+
+func (q *Queries) ListOptions(ctx context.Context, branchID *uuid.UUID) ([]ListOptionsRow, error) {
+	rows, err := q.db.Query(ctx, listOptions, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOptionsRow{}
+	for rows.Next() {
+		var i ListOptionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.Name,
+			&i.NameAm,
+			&i.ExtraPriceCents,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSizes = `-- name: ListSizes :many
+SELECT s.id, s.item_id, s.name, s.name_am, s.price_cents
+FROM item_sizes s
+JOIN menus m ON m.id = s.menu_id
+WHERE m.branch_id = $1 AND m.active
+  AND s.active
+ORDER BY s.sort_order, s.name, s.id
+`
+
+type ListSizesRow struct {
+	ID         uuid.UUID
+	ItemID     uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+}
+
+func (q *Queries) ListSizes(ctx context.Context, branchID *uuid.UUID) ([]ListSizesRow, error) {
+	rows, err := q.db.Query(ctx, listSizes, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSizesRow{}
+	for rows.Next() {
+		var i ListSizesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.Name,
+			&i.NameAm,
+			&i.PriceCents,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -6,14 +6,16 @@
 // off, and a code that never existed all answer not_found, in the same
 // words: the answer tells nothing about which it was.
 //
-// Like every route with no login, it is limited per address (app/routes.go).
+// The menu is the one the table's branch serves from, and on it only what
+// is switched on (package menus). A sold-out item is shown, marked: the
+// guest sees it but cannot order it. A branch with no menu switched on
+// gives an empty menu, not an error: the table still opens.
 //
-// Still to come: the menu is empty until the menus are built (GOO-127, and
-// GOO-152 for sizes, options and photos). The types below already match the
-// contract.
+// Like every route with no login, it is limited per address (app/routes.go).
 package guest
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -34,13 +36,16 @@ const (
 
 // Register adds the guest routes.
 func Register(api *access.Router, database *db.DB) {
-	h := &handlers{q: guestdb.New(database)}
+	h := &handlers{db: database}
 	api.Get(access.Public, "/guest/tables/{sticker_code}", h.table)
 }
 
 type handlers struct {
-	q *guestdb.Queries
+	db *db.DB
 }
+
+// photoPath is where the server serves the photos (package menus).
+const photoPath = "/photos/"
 
 // Table matches the GuestTable schema in contract/openapi.yaml.
 type Table struct {
@@ -111,7 +116,8 @@ type Option struct {
 	ExtraPriceCents int64     `json:"extra_price_cents"`
 }
 
-// table answers with what a sticker opens.
+// table answers with what a sticker opens. The table and its menu are read
+// in one snapshot, so that they agree.
 func (h *handlers) table(w http.ResponseWriter, r *http.Request) error {
 	notFound := apierr.NotFound("This sticker opens no table.")
 	code := r.PathValue("sticker_code")
@@ -120,17 +126,82 @@ func (h *handlers) table(w http.ResponseWriter, r *http.Request) error {
 	if len(code) < minCodeLen || len(code) > maxCodeLen {
 		return notFound
 	}
-	row, err := h.q.GetTable(r.Context(), code)
-	if db.IsNoRows(err) {
-		return notFound
-	}
+	ctx := r.Context()
+	var answer Table
+	err := h.db.InSnapshot(ctx, func(tx db.Tx) error {
+		q := guestdb.New(tx)
+		row, err := q.GetTable(ctx, code)
+		if db.IsNoRows(err) {
+			return notFound
+		}
+		if err != nil {
+			return err
+		}
+		menu, err := readMenu(ctx, q, row.BranchID)
+		if err != nil {
+			return err
+		}
+		answer = Table{
+			Cafe:   Cafe{Name: row.CafeName, Languages: row.CafeLanguages},
+			Branch: Branch{Name: row.BranchName},
+			Table:  TableInfo{Number: row.Number, AreaName: row.AreaName, AreaNameAm: row.AreaNameAm},
+			Menu:   menu,
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	return httpx.JSON(w, http.StatusOK, Table{
-		Cafe:   Cafe{Name: row.CafeName, Languages: row.CafeLanguages},
-		Branch: Branch{Name: row.BranchName},
-		Table:  TableInfo{Number: row.Number, AreaName: row.AreaName, AreaNameAm: row.AreaNameAm},
-		Menu:   Menu{Categories: []MenuCategory{}, Items: []MenuItem{}},
-	})
+	return httpx.JSON(w, http.StatusOK, answer)
+}
+
+// readMenu reads what a guest sees of the branch's menu.
+func readMenu(ctx context.Context, q *guestdb.Queries, branch uuid.UUID) (Menu, error) {
+	cats, err := q.ListCategories(ctx, &branch)
+	if err != nil {
+		return Menu{}, err
+	}
+	items, err := q.ListItems(ctx, &branch)
+	if err != nil {
+		return Menu{}, err
+	}
+	sizes, err := q.ListSizes(ctx, &branch)
+	if err != nil {
+		return Menu{}, err
+	}
+	options, err := q.ListOptions(ctx, &branch)
+	if err != nil {
+		return Menu{}, err
+	}
+
+	sizesOf := map[uuid.UUID][]ItemSize{}
+	for _, s := range sizes {
+		sizesOf[s.ItemID] = append(sizesOf[s.ItemID], ItemSize{ID: s.ID, Name: s.Name, NameAm: s.NameAm, PriceCents: s.PriceCents})
+	}
+	optionsOf := map[uuid.UUID][]Option{}
+	for _, o := range options {
+		optionsOf[o.ItemID] = append(optionsOf[o.ItemID], Option{ID: o.ID, Name: o.Name, NameAm: o.NameAm, ExtraPriceCents: o.ExtraPriceCents})
+	}
+	menu := Menu{Categories: make([]MenuCategory, 0, len(cats)), Items: make([]MenuItem, 0, len(items))}
+	for _, c := range cats {
+		menu.Categories = append(menu.Categories, MenuCategory{ID: c.ID, Name: c.Name, NameAm: c.NameAm})
+	}
+	for _, i := range items {
+		item := MenuItem{
+			ID: i.ID, CategoryID: i.CategoryID, Name: i.Name, NameAm: i.NameAm, PriceCents: i.PriceCents, SoldOut: i.SoldOut,
+			Sizes: sizesOf[i.ID], Options: optionsOf[i.ID],
+		}
+		if item.Sizes == nil {
+			item.Sizes = []ItemSize{}
+		}
+		if item.Options == nil {
+			item.Options = []Option{}
+		}
+		if i.Photo != nil {
+			url := photoPath + *i.Photo
+			item.PhotoURL = &url
+		}
+		menu.Items = append(menu.Items, item)
+	}
+	return menu, nil
 }

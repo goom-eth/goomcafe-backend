@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -188,6 +189,64 @@ func TestSettingUpACafe(t *testing.T) {
 		}
 	}
 
+	// --- The menu: the owner's shared menu, given to both branches (GOO-127) --
+	shared := api.ok(owner, "POST", "/menus", map[string]any{"name": "Entoto menu", "branch_id": nil}, 201).id()
+	drinks := api.ok(owner, "POST", "/menus/"+shared+"/categories", map[string]any{"name": "Hot drinks", "name_am": "ትኩስ መጠጦች"}, 201).id()
+	food := api.ok(owner, "POST", "/menus/"+shared+"/categories", map[string]any{"name": "Food"}, 201).id()
+	api.ok(owner, "PATCH", "/menu-categories/"+food, map[string]any{"name_am": "ምግብ"}, 200)
+	// 30 items: 10 drinks, then 20 dishes.
+	for n := 1; n <= 30; n++ {
+		item := map[string]any{"category_id": drinks, "name": fmt.Sprintf("Drink %d", n), "price_cents": 2000 + 100*n}
+		if n > 10 {
+			item = map[string]any{"category_id": food, "name": fmt.Sprintf("Dish %d", n-10), "price_cents": 15000 + 500*n}
+		}
+		api.ok(owner, "POST", "/menus/"+shared+"/items", item, 201)
+	}
+	api.ok(owner, "PATCH", "/menus/"+shared, map[string]any{"name": "Entoto winter menu"}, 200)
+	var given struct {
+		Results []struct {
+			Outcome    string `json:"outcome"`
+			ItemsAdded int    `json:"items_added"`
+		} `json:"results"`
+	}
+	api.ok(owner, "POST", "/menus/"+shared+"/give", map[string]any{"branch_ids": []string{bole, piassa}}, 200).decode(&given)
+	for _, r := range given.Results {
+		if r.Outcome != "created" || r.ItemsAdded != 30 {
+			t.Errorf("giving the menu: %+v", given.Results)
+		}
+	}
+
+	// Sara changes Bole's copy: a drink costs more, a dish is sold out.
+	type menuItem struct {
+		ID         string `json:"id"`
+		PriceCents int    `json:"price_cents"`
+		SoldOut    bool   `json:"sold_out"`
+	}
+	var boleMenu struct {
+		Items []menuItem `json:"items"`
+	}
+	api.ok(dawitIn, "GET", "/branches/"+bole+"/menu", nil, 200).decode(&boleMenu)
+	api.ok(sara, "PATCH", "/menu-items/"+boleMenu.Items[0].ID, map[string]any{"price_cents": 2600}, 200)
+	api.ok(sara, "PATCH", "/menu-items/"+boleMenu.Items[10].ID, map[string]any{"sold_out": true}, 200)
+	// The guest at table 7 sees it; Piassa's copy is not changed (GOO-127,
+	// "done when").
+	var atTable struct {
+		Menu struct {
+			Items []menuItem `json:"items"`
+		} `json:"menu"`
+	}
+	api.ok(person{}, "GET", "/guest/tables/"+now, nil, 200).decode(&atTable)
+	if items := atTable.Menu.Items; len(items) != 30 || items[0].PriceCents != 2600 || !items[10].SoldOut {
+		t.Errorf("the guest at table 7 sees %+v", items)
+	}
+	var piassaMenu struct {
+		Items []menuItem `json:"items"`
+	}
+	api.ok(owner, "GET", "/branches/"+piassa+"/menu", nil, 200).decode(&piassaMenu)
+	if items := piassaMenu.Items; len(items) != 30 || items[0].PriceCents != 2100 || items[10].SoldOut {
+		t.Errorf("Piassa's copy changed with Bole's: %+v", items)
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -211,7 +270,16 @@ func TestSettingUpACafe(t *testing.T) {
 		"table.created", "table.created", "table.created", "table.created", "table.created", "table.created",
 		"table.updated",
 		"table.sticker_replaced", "table.sticker_replaced",
+		"menu.created", "menu_category.created", "menu_category.created", "menu_category.updated",
 	}
+	for range 30 {
+		want = append(want, "menu_item.created")
+	}
+	want = append(want,
+		"menu.updated",
+		"menu.given", "menu.given",
+		"menu_item.updated", "menu_item.updated",
+	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
 	}
@@ -235,13 +303,14 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("GET /audit-log says %v (next %v)", read, whole.Next)
 	}
 	// Sara reads Bole's part: the people she and the owner changed there
-	// (8), the phones (9), and its areas and tables (18).
+	// (8), the phones (9), its areas and tables (18), and its menu (3). The
+	// shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 35 {
-		t.Errorf("Bole's log has %d entries, want 35: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 38 {
+		t.Errorf("Bole's log has %d entries, want 38: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

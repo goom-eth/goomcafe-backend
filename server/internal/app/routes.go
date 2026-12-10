@@ -7,6 +7,7 @@ import (
 	"goomcafe.et/server/internal/cafe"
 	"goomcafe.et/server/internal/devices"
 	"goomcafe.et/server/internal/guest"
+	"goomcafe.et/server/internal/menus"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/ratelimit"
@@ -65,6 +66,7 @@ func (a *App) routes() http.Handler {
 	cafe.Register(api, a.db, a.audit)
 	devices.Register(api, a.db, a.audit, devices.Options{PublicURL: a.cfg.PublicURL, Proxies: a.cfg.TrustedProxies, Clock: a.clock})
 	guest.Register(api, a.db)
+	menus.Register(api, a.db, a.audit)
 	staff.Register(api, a.db, a.audit)
 	system.Register(root, api, a.health, a.build)
 	tables.Register(api, a.db, a.audit, a.cfg.PublicURL)

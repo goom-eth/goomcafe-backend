@@ -313,3 +313,36 @@ func TestIDsAndNullsRoundTrip(t *testing.T) {
 		t.Errorf("got %v, %v", seen, label)
 	}
 }
+
+// Reads in one snapshot agree with each other: a write committed between
+// them is not seen. And a snapshot writes nothing.
+func TestInSnapshotSeesOneMoment(t *testing.T) {
+	database := dbtest.New(t)
+	var before, after int
+	err := database.InSnapshot(ctx(t), func(tx db.Tx) error {
+		if err := tx.QueryRow(ctx(t), "SELECT count(*) FROM branches").Scan(&before); err != nil {
+			return err
+		}
+		if _, err := database.Exec(ctx(t), "INSERT INTO branches (name) VALUES ('Bole')"); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx(t), "SELECT count(*) FROM branches").Scan(&after)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != 0 || after != 0 {
+		t.Errorf("inside the snapshot: %d branches, then %d; want 0 and 0", before, after)
+	}
+	if n := branchCount(t, database); n != 1 {
+		t.Errorf("after it: %d branches, want 1", n)
+	}
+
+	err = database.InSnapshot(ctx(t), func(tx db.Tx) error {
+		_, err := tx.Exec(ctx(t), "INSERT INTO branches (name) VALUES ('Piassa')")
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Errorf("a write in a snapshot: err = %v, want a read-only refusal", err)
+	}
+}

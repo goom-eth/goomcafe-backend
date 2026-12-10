@@ -24,7 +24,7 @@ server/
 │   │   ├── httpx/         router, middleware, JSON in and out, the one place errors are written
 │   │   ├── logx/          the logger, and the "no names in logs" rule in code
 │   │   ├── buildinfo/     version and commit, stamped in at build time
-│   │   ├── db/            the PostgreSQL pool, the one transaction helper, reading its errors
+│   │   ├── db/            the PostgreSQL pool, transactions (and read-only snapshots), reading its errors
 │   │   ├── migrate/       applies the migrations; says whether the database fits the program
 │   │   ├── dbtest/        gives each test a database of its own
 │   │   ├── actor/         the caller of a request: staff ID, role, branch. IDs only
@@ -41,7 +41,8 @@ server/
 │   ├── audit/             the audit log: one entry per change, in its transaction; reading it in pages
 │   ├── staff/             the managers and waiters of each branch; who may manage whom
 │   ├── tables/            the areas and tables of each branch, and the codes on their stickers
-│   ├── guest/             what a guest's phone reads with no login: the table a sticker opens
+│   ├── menus/             shared menus, each branch's copy, categories and items; giving a menu to branches
+│   ├── guest/             what a guest's phone reads with no login: the table a sticker opens, and its menu
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited

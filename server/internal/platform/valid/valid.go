@@ -20,6 +20,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"goomcafe.et/server/internal/platform/apierr"
 )
 
@@ -79,6 +81,37 @@ func (f *Fields) Text(field, v string, max int) string {
 		f.Add(field, "too_long", fmt.Sprintf("At most %d characters.", max))
 	}
 	return v
+}
+
+// OptionalName is Name for a name that may be left out, such as the Amharic
+// one: nil, and a name of spaces only, are none (nil).
+func (f *Fields) OptionalName(field string, v *string) *string {
+	if v == nil {
+		return nil
+	}
+	name := f.Text(field, *v, NameMax)
+	if name == "" {
+		return nil
+	}
+	return &name
+}
+
+// ID reads the ID of a thing from a request's body. It records "required"
+// when v is empty, and "invalid" when it is not an ID. what names the thing:
+// "an area".
+func (f *Fields) ID(field, v, what string) uuid.UUID {
+	if v == "" {
+		f.Add(field, "required", "This field is required.")
+		return uuid.Nil
+	}
+	// uuid.Parse also takes the forms with braces or a "urn:uuid:" prefix;
+	// the contract has only the 36-character one.
+	id, err := uuid.Parse(v)
+	if err != nil || len(v) != 36 {
+		f.Add(field, "invalid", "Must be the ID of "+what+".")
+		return uuid.Nil
+	}
+	return id
 }
 
 // Match records "invalid" when v does not match re. what describes the

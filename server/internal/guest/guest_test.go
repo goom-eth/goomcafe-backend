@@ -115,3 +115,74 @@ func TestAStickerThatOpensNothing(t *testing.T) {
 		})
 	}
 }
+
+// The guest sees the menu the branch serves from, and on it only what is
+// switched on, in the menu's order. A sold-out item is shown, marked.
+func TestTheGuestsMenu(t *testing.T) {
+	database := newCafe(t)
+	var bole uuid.UUID
+	if err := database.QueryRow(context.Background(), `SELECT id FROM branches`).Scan(&bole); err != nil {
+		t.Fatal(err)
+	}
+	menu, oldMenu, shared := uuid.New(), uuid.New(), uuid.New()
+	drinks, food, gone, oldCat, sharedCat := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	macchiato, tea, hidden, tibs, ghost, oldItem, sharedItem := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	small, large, huge, shot, noSugar := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	exec(t, database, `INSERT INTO menus (id, branch_id, name, active) VALUES ($1, $4, 'Entoto', true), ($2, $4, 'Old menu', false), ($3, NULL, 'Shared', true)`,
+		menu, oldMenu, shared, bole)
+	exec(t, database, `INSERT INTO menu_categories (id, menu_id, name, name_am, sort_order, active) VALUES
+		($1, $6, 'Food',       NULL,      1, true),
+		($2, $6, 'Hot drinks', 'ትኩስ መጠጥ', 0, true),
+		($3, $6, 'Gone',       NULL,      2, false),
+		($4, $7, 'Old',        NULL,      0, true),
+		($5, $8, 'Shared',     NULL,      0, true)`,
+		food, drinks, gone, oldCat, sharedCat, menu, oldMenu, shared)
+	exec(t, database, `INSERT INTO menu_items (id, menu_id, category_id, name, price_cents, photo, sold_out, sort_order, active) VALUES
+		($1, $8, $10, 'Macchiato', 2500,  NULL,      false, 0, true),
+		($2, $8, $10, 'Tea',       1500,  'tea.jpg', true,  1, true),
+		($3, $8, $10, 'Hidden',    100,   NULL,      false, 2, false),
+		($4, $8, $11, 'Tibs',      18000, NULL,      false, 0, true),
+		($5, $8, $12, 'Ghost',     100,   NULL,      false, 0, true),
+		($6, $9, $13, 'Old item',  100,   NULL,      false, 0, true),
+		($7, $14, $15, 'Shared item', 100, NULL,     false, 0, true)`,
+		macchiato, tea, hidden, tibs, ghost, oldItem, sharedItem, menu, oldMenu, drinks, food, gone, oldCat, shared, sharedCat)
+	exec(t, database, `INSERT INTO item_sizes (id, menu_id, item_id, name, price_cents, sort_order, active) VALUES
+		($1, $4, $5, 'Large', 3500, 1, true),
+		($2, $4, $5, 'Small', 2500, 0, true),
+		($3, $4, $5, 'Huge',  5000, 2, false)`, large, small, huge, menu, macchiato)
+	exec(t, database, `INSERT INTO item_options (id, menu_id, item_id, name, extra_price_cents, active) VALUES
+		($1, $3, $4, 'Extra shot', 500, true),
+		($2, $3, $4, 'No sugar',   0,   false)`, shot, noSugar, menu, macchiato)
+
+	status, body := open(t, database, sevenCode)
+	if status != 200 {
+		t.Fatalf("status %d: %s", status, body)
+	}
+	var got guest.Table
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	am, photo := "ትኩስ መጠጥ", "/photos/tea.jpg"
+	want := guest.Menu{
+		Categories: []guest.MenuCategory{{ID: drinks, Name: "Hot drinks", NameAm: &am}, {ID: food, Name: "Food"}},
+		Items: []guest.MenuItem{
+			{
+				ID: macchiato, CategoryID: drinks, Name: "Macchiato", PriceCents: 2500,
+				Sizes:   []guest.ItemSize{{ID: small, Name: "Small", PriceCents: 2500}, {ID: large, Name: "Large", PriceCents: 3500}},
+				Options: []guest.Option{{ID: shot, Name: "Extra shot", ExtraPriceCents: 500}},
+			},
+			{ID: tea, CategoryID: drinks, Name: "Tea", PriceCents: 1500, PhotoURL: &photo, SoldOut: true, Sizes: []guest.ItemSize{}, Options: []guest.Option{}},
+			{ID: tibs, CategoryID: food, Name: "Tibs", PriceCents: 18000, Sizes: []guest.ItemSize{}, Options: []guest.Option{}},
+		},
+	}
+	if !reflect.DeepEqual(got.Menu, want) {
+		t.Errorf("the menu:\n got %+v\nwant %+v", got.Menu, want)
+	}
+
+	// A branch whose menu is switched off shows an empty menu; the table
+	// still opens.
+	exec(t, database, `UPDATE menus SET active = false WHERE id = $1`, menu)
+	if status, body := open(t, database, sevenCode); status != 200 || !strings.Contains(string(body), `"menu":{"categories":[],"items":[]}`) {
+		t.Errorf("no menu switched on: %d %s", status, body)
+	}
+}
