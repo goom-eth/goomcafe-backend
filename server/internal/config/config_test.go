@@ -26,6 +26,7 @@ func TestDefaults(t *testing.T) {
 	want := Config{
 		Env:             EnvDev,
 		HTTPAddr:        ":8080",
+		PublicURL:       DevPublicURL,
 		LogLevel:        slog.LevelInfo,
 		LogFormat:       logx.FormatText,
 		RequestTimeout:  30 * time.Second,
@@ -44,6 +45,7 @@ func TestOverrides(t *testing.T) {
 	cfg, err := Load(env(map[string]string{
 		"GOOMCAFE_ENV":              "prod",
 		"GOOMCAFE_HTTP_ADDR":        "127.0.0.1:9090",
+		"GOOMCAFE_PUBLIC_URL":       "https://entoto.goomcafe.et/",
 		"GOOMCAFE_LOG_LEVEL":        "debug",
 		"GOOMCAFE_REQUEST_TIMEOUT":  "45s",
 		"GOOMCAFE_SHUTDOWN_TIMEOUT": " 1m ",
@@ -55,7 +57,8 @@ func TestOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Env != EnvProd || cfg.HTTPAddr != "127.0.0.1:9090" || cfg.LogLevel != slog.LevelDebug ||
+	if cfg.Env != EnvProd || cfg.HTTPAddr != "127.0.0.1:9090" || cfg.PublicURL != "https://entoto.goomcafe.et" ||
+		cfg.LogLevel != slog.LevelDebug ||
 		cfg.RequestTimeout != 45*time.Second || cfg.ShutdownTimeout != time.Minute ||
 		cfg.DatabaseURL.Reveal() != "postgresql://cafe:pw@db:5432/cafe" || cfg.DBMaxConns != 25 ||
 		cfg.AuthKey.Reveal() != "0123456789abcdef0123456789abcdef" || cfg.AuthTokenTTL != 8*time.Hour {
@@ -72,6 +75,7 @@ func TestLogFormatCanBeChosen(t *testing.T) {
 		"GOOMCAFE_LOG_FORMAT":   "text",
 		"GOOMCAFE_DATABASE_URL": "postgres://cafe:pw@db:5432/cafe",
 		"GOOMCAFE_AUTH_KEY":     "0123456789abcdef0123456789abcdef",
+		"GOOMCAFE_PUBLIC_URL":   "https://entoto.goomcafe.et",
 	}))
 	if err != nil || cfg.LogFormat != logx.FormatText {
 		t.Errorf("LogFormat = %s, %v", cfg.LogFormat, err)
@@ -89,6 +93,7 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 	_, err := Load(env(map[string]string{
 		"GOOMCAFE_ENV":              "production",
 		"GOOMCAFE_HTTP_ADDR":        "8080",
+		"GOOMCAFE_PUBLIC_URL":       "entoto.goomcafe.et",
 		"GOOMCAFE_LOG_LEVEL":        "verbose",
 		"GOOMCAFE_LOG_FORMAT":       "xml",
 		"GOOMCAFE_REQUEST_TIMEOUT":  "soon",
@@ -117,6 +122,44 @@ func TestBadAddresses(t *testing.T) {
 	for _, addr := range []string{":0", ":8080", "127.0.0.1:8080", "[::1]:8080"} {
 		if _, err := Load(env(map[string]string{"GOOMCAFE_HTTP_ADDR": addr})); err != nil {
 			t.Errorf("address %q should be accepted: %v", addr, err)
+		}
+	}
+}
+
+// The public address is printed on every sticker. Outside a developer's
+// machine it has no default, and only a scheme and a name are taken.
+func TestPublicURL(t *testing.T) {
+	for _, e := range []string{"test", "prod"} {
+		_, err := Load(env(map[string]string{"GOOMCAFE_ENV": e}))
+		if err == nil || !strings.Contains(err.Error(), "GOOMCAFE_PUBLIC_URL") {
+			t.Errorf("env %s with no public address: err = %v, want it required", e, err)
+		}
+	}
+	for in, want := range map[string]string{
+		"https://entoto.goomcafe.et":  "https://entoto.goomcafe.et",
+		"https://entoto.goomcafe.et/": "https://entoto.goomcafe.et",
+		"HTTPS://Entoto.goomcafe.et":  "https://Entoto.goomcafe.et",
+		"https://localhost:8443":      "https://localhost:8443",
+		"http://192.168.1.20:8080":    "http://192.168.1.20:8080",
+	} {
+		cfg, err := Load(env(map[string]string{"GOOMCAFE_PUBLIC_URL": in}))
+		if err != nil || cfg.PublicURL != want {
+			t.Errorf("%q: PublicURL = %q, %v; want %q", in, cfg.PublicURL, err, want)
+		}
+	}
+	for _, bad := range []string{
+		"entoto.goomcafe.et",
+		"ftp://entoto.goomcafe.et",
+		"https://",
+		"https:entoto.goomcafe.et",
+		"https://entoto.goomcafe.et/t",
+		"https://entoto.goomcafe.et?x=1",
+		"https://entoto.goomcafe.et?",
+		"https://entoto.goomcafe.et#top",
+		"https://user:pw@entoto.goomcafe.et",
+	} {
+		if _, err := Load(env(map[string]string{"GOOMCAFE_PUBLIC_URL": bad})); err == nil {
+			t.Errorf("%q should be refused", bad)
 		}
 	}
 }

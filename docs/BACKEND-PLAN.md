@@ -474,7 +474,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-87 | The audit log *(built: writing it is on main, #7; reading it, in pages, follows the phase 1 contract, #6, and GOO-86, #8; the route-table test is in #8; waits for Abreham's review)* | G | 3 | Bethe | — | Every change endpoint writes an audit row; rows cannot be edited or deleted. |
 | GOO-108 | **Partner cafes in Goom Verify** *(in the Goom Verify repositories)* | H | 3 | Abreham | GOO-18 | A partner cafe can be created in Goom Verify and never appears in its reports. |
 | GOO-88 | Joining a waiter phone (server side) and rate limits | B | 3 | Bisrat Beriso | — | A code works once and expires; a removed phone is refused; repeated wrong PINs are slowed down. |
-| GOO-123 | Areas, tables and sticker codes | C | 4 | Bethe | — | An old sticker code stops working once it is replaced. |
+| GOO-123 | Areas, tables and sticker codes *(built: `server/internal/tables`, and the guest's `GET /guest/tables/{sticker_code}` in `server/internal/guest`. Its menu stays empty until GOO-127; its limit per address comes with GOO-88. New setting `GOOMCAFE_PUBLIC_URL`)* | C | 4 | Bethe | — | An old sticker code stops working once it is replaced. |
 | GOO-127 | Menus, part 1: shared menu, branch copy, items | C | 4 | Bethe | — | Editing a branch copy changes neither the shared menu nor other branches. |
 | GOO-128 | **Partner check endpoint /partner/v1/check** *(in the Goom Verify repositories)* | H | 4 | Abreham | — | Checks against real banks work on Goom Verify’s development server; nothing is written except the meter. |
 | GOO-125 | Sticker sheet PDF | C | 4 | Bisrat Beriso | — | The PDF prints and every sticker opens its own table’s guest page. |

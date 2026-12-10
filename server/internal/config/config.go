@@ -46,6 +46,9 @@ const DevDatabaseURL = "postgres://goomcafe:goomcafe@127.0.0.1:5432/goomcafe?ssl
 // token signed with it proves nothing anywhere else.
 const DevAuthKey = "dev-only-signing-key-do-not-use-outside-dev"
 
+// DevPublicURL is the server's own address on a developer's machine.
+const DevPublicURL = "http://localhost:8080"
+
 // MinAuthKeyLen is the shortest signing key accepted.
 const MinAuthKeyLen = 32
 
@@ -55,8 +58,12 @@ const MinAuthKeyLen = 32
 // keys), give it the type logx.Secret so that it cannot be printed, and
 // leave it out of LogValue.
 type Config struct {
-	Env             Env
-	HTTPAddr        string
+	Env      Env
+	HTTPAddr string
+	// PublicURL is the cafe's own address, as guests' phones reach it: the
+	// start of the address that every table's sticker opens. A scheme and a
+	// name, with no "/" at the end: https://entoto.goomcafe.et.
+	PublicURL       string
 	LogLevel        slog.Level
 	LogFormat       logx.Format
 	RequestTimeout  time.Duration
@@ -79,6 +86,7 @@ func Keys() []string {
 	return []string{
 		"ENV",
 		"HTTP_ADDR",
+		"PUBLIC_URL",
 		"LOG_LEVEL",
 		"LOG_FORMAT",
 		"REQUEST_TIMEOUT",
@@ -173,6 +181,13 @@ func Load(lookup LookupFunc) (Config, error) {
 	}
 	cfg.AuthKey = logx.Secret(r.secret("AUTH_KEY", defaultKey, MinAuthKeyLen))
 
+	// The public address too: a wrong one prints stickers that open nothing.
+	defaultURL := ""
+	if cfg.Env == EnvDev {
+		defaultURL = DevPublicURL
+	}
+	cfg.PublicURL = r.publicURL("PUBLIC_URL", defaultURL)
+
 	cfg.LogLevel = slog.LevelInfo
 	if v, ok := r.get("LOG_LEVEL"); ok {
 		level, err := logx.ParseLevel(v)
@@ -206,6 +221,7 @@ func (c Config) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("env", string(c.Env)),
 		slog.String("http_addr", c.HTTPAddr),
+		slog.String("public_url", c.PublicURL),
 		slog.String("log_level", c.LogLevel.String()),
 		slog.String("log_format", string(c.LogFormat)),
 		slog.Duration("request_timeout", c.RequestTimeout),
@@ -349,6 +365,26 @@ func (r *reader) postgresURL(key, def string) string {
 		return def
 	}
 	return v
+}
+
+// publicURL reads an address that people's phones open: http or https and a
+// name, with nothing after it. It is returned without a "/" at the end.
+func (r *reader) publicURL(key, def string) string {
+	const shape = "https://entoto.goomcafe.et"
+	v, ok := r.get(key)
+	if !ok {
+		if def == "" {
+			r.fail(key, fmt.Errorf("is required outside dev; it looks like %s", shape))
+		}
+		return def
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		r.fail(key, fmt.Errorf("%q is not an address such as %s, with nothing after the name", v, shape))
+		return def
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func (r *reader) addr(key, def string) string {

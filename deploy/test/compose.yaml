@@ -28,6 +28,8 @@ x-server: &server
     GOOMCAFE_ENV: test
     GOOMCAFE_DATABASE_URL: postgres://goomcafe:${GOOMCAFE_TEST_DB_PASSWORD:?set it in deploy/test/.env}@db:5432/goomcafe?sslmode=disable
     GOOMCAFE_AUTH_KEY: ${GOOMCAFE_TEST_AUTH_KEY:?set it in deploy/test/.env}
+    # The address the stickers open: the one Caddy answers at.
+    GOOMCAFE_PUBLIC_URL: https://${GOOMCAFE_TEST_HOST:-localhost}:${GOOMCAFE_TEST_HTTPS_PORT:-8443}
 
 services:
   db:

@@ -5,10 +5,12 @@ import (
 
 	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/cafe"
+	"goomcafe.et/server/internal/guest"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/staff"
 	"goomcafe.et/server/internal/system"
+	"goomcafe.et/server/internal/tables"
 )
 
 // routes builds the whole route table. The address space of one
@@ -44,8 +46,10 @@ func (a *App) routes() http.Handler {
 	audit.Register(api, a.db)
 	a.auth.Register(api)
 	cafe.Register(api, a.db, a.audit)
+	guest.Register(api, a.db)
 	staff.Register(api, a.db, a.audit)
 	system.Register(root, api, a.health, a.build)
+	tables.Register(api, a.db, a.audit, a.cfg.PublicURL)
 
 	// Outermost first: every request is observed, a panic becomes a 500
 	// that is still logged, and every response gets the security headers.

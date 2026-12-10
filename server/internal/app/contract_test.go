@@ -29,15 +29,8 @@ var notBuiltYet = []string{
 	"POST /api/v1/devices/join",
 	"DELETE /api/v1/devices/{device_id}",
 	"POST /api/v1/staff/{staff_id}/join-codes",
-	// Areas, tables and sticker codes: GOO-123. The list of stickers: GOO-125.
-	"PATCH /api/v1/areas/{area_id}",
-	"GET /api/v1/branches/{branch_id}/areas",
-	"POST /api/v1/branches/{branch_id}/areas",
+	// The list of stickers: GOO-125.
 	"GET /api/v1/branches/{branch_id}/stickers",
-	"GET /api/v1/branches/{branch_id}/tables",
-	"POST /api/v1/branches/{branch_id}/tables",
-	"PATCH /api/v1/tables/{table_id}",
-	"POST /api/v1/tables/{table_id}/sticker",
 	// Menus, part 1: GOO-127.
 	"GET /api/v1/branches/{branch_id}/menu",
 	"PATCH /api/v1/menu-categories/{category_id}",
@@ -65,8 +58,6 @@ var notBuiltYet = []string{
 	"PUT /api/v1/shifts/{shift_id}/assignments",
 	"POST /api/v1/shifts/{shift_id}/close",
 	"POST /api/v1/shifts/{shift_id}/open",
-	// The guest page's first part, with the tables: GOO-123.
-	"GET /api/v1/guest/tables/{sticker_code}",
 }
 
 var (
