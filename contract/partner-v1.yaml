@@ -1,0 +1,432 @@
+openapi: 3.0.3
+
+info:
+  title: Goom Verify partner API
+  version: 1.0.0-draft.1
+  description: |
+    How a cafe's Goom Cafe server asks Goom Verify to check a payment receipt (technical design
+    §6.2). Goom Verify asks the bank, matches the receiver against the branch's accounts, and
+    applies the 2-hour rule, exactly as in its own verify. It saves no sale, no payment and no
+    receipt details: only a count of checks per branch per day.
+
+    **Version 1 never changes once it is released.** A better version is `/partner/v2`, beside it.
+
+    **Status: a draft**, written by Goom Cafe on 10 Dec 2026 from the technical design (§6), the
+    backend plan (point 11) and the test scenarios (GOO-130). The fake Goom Verify
+    (`fake-goomverify/`) answers it today. Goom Verify builds the real one (GOO-108, GOO-128,
+    GOO-155) and confirms the request's field names against its own verify before the release.
+
+    ## Who may call it
+
+    Each cafe is a partner with one key, made in Goom Verify's admin console and shown once. The
+    cafe's server sends it as `Authorization: Bearer <key>`, from the server address registered
+    with the key.
+
+    ## A check answers; it does not fail
+
+    A receipt that pays nothing is still a good answer: `200` with `result: not_found`. Every
+    `result` has its own screen in the waiter app. Only a request that cannot be checked at all is
+    an error.
+
+    ## Errors
+
+    `{"error": {"code": "...", "message": "..."}}`. The code is for the program, the message for
+    a developer. A `validation_failed` adds `fields`.
+
+    | Status | Code | When | What Goom Cafe does |
+    |---|---|---|---|
+    | 401 | `key_invalid` | No key, or a key Goom Verify does not know (or replaced) | Tells the owner: checks need a new key |
+    | 403 | `checks_off` | The partner is switched off in Goom Verify | Shows "checks are off": cash or "paid, not checked" |
+    | 403 | `address_not_allowed` | The key came from another address than its server's | Refuses the check and raises an alert: the key may have leaked |
+    | 429 | `over_limit` | Over the partner's hourly limit. `Retry-After` says when to try again | Shows "try again" |
+    | 422 | `validation_failed` | The request is not as below | A bug in Goom Cafe: logged |
+
+servers:
+  - url: https://api.goomverify.et/partner/v1
+    description: Goom Verify production. Goom Cafe's test server uses the fake instead.
+
+security:
+  - partnerKey: []
+
+tags:
+  - name: checks
+    description: Checking one receipt
+  - name: accounts
+    description: The cafe's bank accounts, which a payment must reach
+  - name: banks
+    description: Which banks answer
+
+paths:
+  /check:
+    post:
+      operationId: checkReceipt
+      tags: [checks]
+      summary: Check one receipt for one branch
+      description: |
+        Asks the bank about the receipt and answers what it found. A receipt counts only when the
+        money went into one of this branch's accounts, or one of the cafe's.
+
+        There is no "already used" answer: Goom Cafe keeps its own list of the receipts that paid
+        a bill (technical design §8.6).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckRequest"
+            example:
+              branch_id: 3f8e2c1a-6b7d-4e9f-a0b1-c2d3e4f5a6b7
+              provider: telebirr
+              channel: qr
+              query_ref: CK11ABC123
+              scanned_at: "2026-12-10T09:15:00Z"
+      responses:
+        "200":
+          description: What the bank says about the receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckResult"
+              example:
+                result: verified
+                amount_cents: 86000
+                from_bank: telebirr
+                received_into:
+                  bank: telebirr
+                  number: "0911234567"
+                paid_at: "2026-12-10T09:13:42Z"
+                payer_name: Abebe Kebede
+                reference: CK11ABC123
+                source: bank
+                landed_bank: null
+                message: null
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/OverLimit"
+
+  /accounts:
+    put:
+      operationId: replaceAccounts
+      tags: [accounts]
+      summary: Replace the cafe's and its branches' bank accounts
+      description: |
+        Goom Cafe sends the whole list whenever the owner changes it; the list replaces the one
+        before. Goom Verify logs every change on its side.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccountsRequest"
+            example:
+              accounts:
+                - branch_id: null
+                  bank: cbe
+                  number: "1000123456789"
+                - branch_id: 3f8e2c1a-6b7d-4e9f-a0b1-c2d3e4f5a6b7
+                  bank: telebirr
+                  number: "0911234567"
+      responses:
+        "200":
+          description: The list Goom Verify now holds
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Accounts"
+              example:
+                accounts:
+                  - branch_id: null
+                    bank: cbe
+                    number: "1000123456789"
+                  - branch_id: 3f8e2c1a-6b7d-4e9f-a0b1-c2d3e4f5a6b7
+                    bank: telebirr
+                    number: "0911234567"
+                updated_at: "2026-12-10T09:00:00Z"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/OverLimit"
+
+  /banks:
+    get:
+      operationId: listBanks
+      tags: [banks]
+      summary: Which banks are working and which are down
+      description: |
+        The waiter app greys out the tile of a bank that is down. Goom Cafe asks every minute or
+        so; a check at a bank that is down answers `bank_down`.
+      responses:
+        "200":
+          description: Every bank and wallet Goom Verify checks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Banks"
+              example:
+                banks:
+                  - code: cbe
+                    name: Commercial Bank of Ethiopia
+                    kind: bank
+                    status: working
+                  - code: dashen
+                    name: Dashen Bank
+                    kind: bank
+                    status: down
+                checked_at: "2026-12-10T09:15:00Z"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/OverLimit"
+
+components:
+  securitySchemes:
+    partnerKey:
+      type: http
+      scheme: bearer
+      description: The cafe's partner key, from Goom Verify's admin console
+
+  responses:
+    Error:
+      description: The request could not be checked. See "Errors" above.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: checks_off
+              message: Checks are switched off for this cafe.
+    OverLimit:
+      description: Over the partner's hourly limit
+      headers:
+        Retry-After:
+          description: Seconds to wait before the next request
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: over_limit
+              message: This cafe has used its checks for this hour.
+
+  schemas:
+    CheckRequest:
+      type: object
+      additionalProperties: false
+      required: [branch_id, provider, channel, query_ref]
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+          description: The Goom Cafe branch taking the payment. Its accounts and the cafe's count.
+        provider:
+          type: string
+          description: |
+            The bank or wallet the money was paid into: the waiter's tile, a `code` from
+            `GET /banks`. For "Bank to bank", the bank it went into (`to_bank`).
+          example: telebirr
+        channel:
+          type: string
+          enum: [qr, photo, typed]
+          description: How the waiter gave the receipt
+        query_ref:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: What was scanned or typed, as it was
+        ocr_ref:
+          type: string
+          maxLength: 512
+          description: When `channel` is `photo`, what the phone read from the photo
+        from_bank:
+          type: string
+          description: '"Bank to bank": the bank the payer paid from. Sent with `to_bank`.'
+        to_bank:
+          type: string
+          description: '"Bank to bank": the bank the money went into. Sent with `from_bank`.'
+        scanned_at:
+          type: string
+          format: date-time
+          description: |
+            The time of the first try of this receipt. The 2-hour rule counts from it. Accepted
+            only within the last 30 minutes.
+
+    CheckResult:
+      type: object
+      additionalProperties: false
+      required: [result]
+      properties:
+        result:
+          $ref: "#/components/schemas/Result"
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: "`verified`: what was paid, in cents"
+        from_bank:
+          type: string
+          description: "`verified`: the payer's bank or wallet"
+        received_into:
+          $ref: "#/components/schemas/ReceivedInto"
+        paid_at:
+          type: string
+          format: date-time
+          description: "`verified` and `old_receipt`: when the bank says it was paid"
+        payer_name:
+          type: string
+          description: "`verified`: the payer's name, as the bank gives it"
+        reference:
+          type: string
+          description: "`verified`: the bank's reference for the payment"
+        source:
+          type: string
+          enum: [bank, abyssinia_qr]
+          description: "`verified`: from the bank's answer, or from an Abyssinia QR"
+        landed_bank:
+          type: string
+          nullable: true
+          description: |
+            `wrong_account`: when the money went into this branch's account at another bank, that
+            bank. The app then offers "Bank to bank". `null` when it went to someone else.
+        message:
+          type: string
+          nullable: true
+          description: "`invalid`: what is wrong, in plain words"
+
+    Result:
+      type: string
+      enum: [verified, not_found, wrong_account, old_receipt, bank_slow, bank_down, invalid]
+      description: |
+        - `verified`: the money is in one of the branch's (or the cafe's) accounts.
+        - `not_found`: the bank has no such payment.
+        - `wrong_account`: the payment is real, but the money went elsewhere.
+        - `old_receipt`: paid more than 2 hours before `scanned_at` (or now).
+        - `bank_slow`: the bank did not answer this time. Try again.
+        - `bank_down`: the bank is known to be down.
+        - `invalid`: not a receipt of that bank: wrong shape, a QR that is not a receipt.
+
+    ReceivedInto:
+      type: object
+      additionalProperties: false
+      required: [bank, number]
+      description: "`verified`: which of the cafe's accounts the money reached"
+      properties:
+        bank:
+          type: string
+        number:
+          type: string
+
+    AccountsRequest:
+      type: object
+      additionalProperties: false
+      required: [accounts]
+      properties:
+        accounts:
+          type: array
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/Account"
+
+    Accounts:
+      type: object
+      additionalProperties: false
+      required: [accounts, updated_at]
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Account"
+        updated_at:
+          type: string
+          format: date-time
+
+    Account:
+      type: object
+      additionalProperties: false
+      required: [branch_id, bank, number]
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The branch, or `null` for an account of the whole cafe
+        bank:
+          type: string
+          description: A `code` from `GET /banks`
+        number:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: The account number, or the wallet's phone number
+
+    Banks:
+      type: object
+      additionalProperties: false
+      required: [banks, checked_at]
+      properties:
+        banks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Bank"
+        checked_at:
+          type: string
+          format: date-time
+
+    Bank:
+      type: object
+      additionalProperties: false
+      required: [code, name, kind, status]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [bank, wallet]
+        status:
+          type: string
+          enum: [working, down]
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [key_invalid, checks_off, address_not_allowed, over_limit, validation_failed]
+            message:
+              type: string
+            fields:
+              type: array
+              description: "`validation_failed`: each field that is wrong"
+              items:
+                type: object
+                additionalProperties: false
+                required: [field, code]
+                properties:
+                  field:
+                    type: string
+                  code:
+                    type: string

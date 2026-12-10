@@ -4,6 +4,11 @@
 who may call it (`x-access-level`), what it takes, what it answers, and its error codes. The waiter
 app, the staff pages and the guest page are built from it, and the server is tested against it.
 
+**[`partner-v1.yaml`](partner-v1.yaml)** is the other contract: Goom Verify's partner API, which a
+cafe's server calls to check a payment receipt. It is a draft that Goom Verify builds (GOO-108,
+GOO-128, GOO-155); the fake Goom Verify ([`fake-goomverify/`](../fake-goomverify)) answers it today
+and is tested against it. Version 1 never changes once it is released.
+
 ## The rules
 
 - **Contract first.** An endpoint is written here, and reviewed, before it is built. Until the
@@ -60,7 +65,7 @@ contract: `docker compose -f contract/compose.yaml restart`. Another port:
 [`.github/workflows/contract.yml`](../.github/workflows/contract.yml), on every pull request that
 touches `contract/`:
 
-1. **The contract is valid:** Redocly CLI with its recommended rules ([`redocly.yaml`](redocly.yaml)).
+1. **Both contracts are valid:** Redocly CLI with its recommended rules ([`redocly.yaml`](redocly.yaml)).
    An error fails; a warning is shown.
 2. **The clients generate and compile:** `dart analyze` on the Dart package, `tsc --strict` on the
    types.
