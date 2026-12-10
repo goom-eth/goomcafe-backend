@@ -1,0 +1,80 @@
+package main
+
+import (
+	"io"
+	"log/slog"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"goomcafe.et/relay/buzzrelay"
+)
+
+func settings(vars map[string]string) func(string) string {
+	return func(key string) string { return vars[key] }
+}
+
+// With nothing set, the relay serves the development cafe with the
+// stand-in sender, from this machine and private networks only.
+func TestTheDevelopmentCafe(t *testing.T) {
+	opts, err := options(settings(nil), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := opts.Sender.(buzzrelay.LogSender); !ok {
+		t.Errorf("the sender: %T", opts.Sender)
+	}
+	if len(opts.Cafes) != 1 || opts.Cafes[0].KeySHA256 != buzzrelay.KeySHA256(DevKey) {
+		t.Fatalf("the cafes: %+v", opts.Cafes)
+	}
+	for addr, want := range map[string]bool{"127.0.0.1": true, "172.29.68.20": true, "192.168.1.4": true, "203.0.113.5": false} {
+		got := false
+		for _, p := range opts.Cafes[0].From {
+			got = got || p.Contains(netip.MustParseAddr(addr))
+		}
+		if got != want {
+			t.Errorf("from %s: %v", addr, got)
+		}
+	}
+}
+
+func TestSettings(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	cafes := `[{"name":"entoto","key_sha256":"` + buzzrelay.KeySHA256("entoto-key") + `","from":["203.0.113.5/32"]}]`
+	opts, err := options(settings(map[string]string{"RELAY_CAFES": cafes, "RELAY_TRUSTED_PROXY": "172.29.68.10/32, 10.0.0.0/8"}), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opts.Cafes) != 1 || opts.Cafes[0].Name != "entoto" || opts.Cafes[0].From[0] != netip.MustParsePrefix("203.0.113.5/32") ||
+		len(opts.TrustedProxies) != 2 {
+		t.Errorf("the options: %+v", opts)
+	}
+	if _, err := buzzrelay.New(opts); err != nil {
+		t.Error(err)
+	}
+
+	// Google's sender needs a key file and the real cafes.
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "key.json")
+	if err := os.WriteFile(keyFile, []byte(`{"type":"service_account"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, vars := range map[string]map[string]string{
+		"an unknown sender":   {"RELAY_SENDER": "pigeon"},
+		"fcm with no file":    {"RELAY_SENDER": "fcm", "RELAY_CAFES": cafes},
+		"fcm with a bad file": {"RELAY_SENDER": "fcm", "RELAY_GOOGLE_KEY_FILE": keyFile, "RELAY_CAFES": cafes},
+		"cafes not JSON":      {"RELAY_CAFES": "entoto"},
+		"a bad proxy":         {"RELAY_TRUSTED_PROXY": "caddy"},
+	} {
+		if _, err := options(settings(vars), log); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestAnUnknownCommand(t *testing.T) {
+	if code := run([]string{"dance"}, settings(nil), io.Discard); code != 2 {
+		t.Errorf("exit %d", code)
+	}
+}

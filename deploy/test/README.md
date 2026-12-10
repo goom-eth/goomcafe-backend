@@ -8,6 +8,7 @@ later (below).
 |---|---|
 | The Go core, behind Caddy | `https://localhost:8443` (the API at `/api/v1`, and `/healthz`, `/readyz`) |
 | The fake Goom Verify's switches | `http://127.0.0.1:8090/_fake/…` ([its README](../../fake-goomverify/README.md)) |
+| The buzz relay | Inside the project only. It logs each buzz and sends nothing (`docker compose logs relay`); [its README](../../relay/README.md) says how to send to a real phone |
 | PostgreSQL 16 | Inside the project only |
 
 The staff pages and the guest page are not built yet. When they are, the core serves them (B2's
@@ -37,7 +38,7 @@ It prints the owner's password once. Keep it (in `.env`, as a comment, is fine: 
 file).
 
 **Check it:** `./smoke.sh 0911234567 <password>` logs in over HTTPS and asks who it is. CI runs the
-same on every change to `deploy/`, `server/` or `fake-goomverify/`.
+same on every change to `deploy/`, `server/`, `fake-goomverify/` or `relay/`.
 
 ## Trust its certificate
 
