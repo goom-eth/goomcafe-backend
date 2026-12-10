@@ -181,12 +181,15 @@ func oneOrder(ctx context.Context, q *servicedb.Queries, row servicedb.Order) (O
 
 // readTable reads a table now. The caller has checked its branch.
 func readTable(ctx context.Context, q *servicedb.Queries, t servicedb.GetTableRow) (TableService, error) {
-	out := TableService{TableID: t.ID, Number: t.Number, AreaID: t.AreaID, HelperIDs: []uuid.UUID{}}
+	out := TableService{TableID: t.ID, Number: t.Number, AreaID: t.AreaID}
 	waiter, err := q.TableWaiter(ctx, t.ID)
 	switch {
 	case err == nil:
 		out.WaiterID = &waiter.ID
 	case !db.IsNoRows(err):
+		return TableService{}, err
+	}
+	if out.HelperIDs, err = q.TableHelpers(ctx, t.ID); err != nil {
 		return TableService{}, err
 	}
 

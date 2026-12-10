@@ -1,0 +1,468 @@
+package service_test
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"goomcafe.et/server/internal/platform/actor"
+	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/platform/passhash"
+	"goomcafe.et/server/internal/service"
+)
+
+// --- Helpers ------------------------------------------------------------------------
+
+func (c *cafe) call(p *phone, kind string, status int) answer {
+	c.t.Helper()
+	return c.guest(p, "POST", "/guest/calls", map[string]any{"kind": kind}, status)
+}
+
+func (c *cafe) tap(p *phone, kind string) service.GuestRequest {
+	c.t.Helper()
+	var r service.GuestRequest
+	c.call(p, kind, 200).decode(&r)
+	return r
+}
+
+// secondsLeft is the rest a refused tap reports, in its body and its header.
+func secondsLeft(a answer) (int, string) {
+	var body struct {
+		Error struct {
+			Details struct {
+				SecondsLeft int `json:"seconds_left"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(a.body, &body); err != nil {
+		a.t.Fatal(err)
+	}
+	return body.Error.Details.SecondsLeft, a.header.Get("Retry-After")
+}
+
+// phoneID is the row of a phone, by its code.
+func (c *cafe) phoneID(p *phone) uuid.UUID {
+	c.t.Helper()
+	var id uuid.UUID
+	if err := c.db.QueryRow(context.Background(), `SELECT id FROM guest_devices WHERE code_hash = $1`,
+		passhash.SHA256(p.cookie.Value)).Scan(&id); err != nil {
+		c.t.Fatal(err)
+	}
+	return id
+}
+
+func (c *cafe) requestOf(who *actor.Actor, id uuid.UUID, path string, status int) service.Request {
+	c.t.Helper()
+	var r service.Request
+	a := c.as(who, "POST", "/requests/"+id.String()+"/"+path, nil, status)
+	if status == 200 {
+		a.decode(&r)
+	}
+	return r
+}
+
+func (c *cafe) myTables(who *actor.Actor) service.MyTables {
+	c.t.Helper()
+	var m service.MyTables
+	c.as(who, "GET", "/me/tables", nil, 200).decode(&m)
+	return m
+}
+
+// numbers is the tables of a list, by number.
+func numbers(list []service.ServiceTable) []int32 {
+	out := []int32{}
+	for _, t := range list {
+		out = append(out, t.Number)
+	}
+	return out
+}
+
+func (c *cafe) branchNow(who *actor.Actor) service.BranchService {
+	c.t.Helper()
+	var b service.BranchService
+	c.as(who, "GET", "/branches/"+c.bole.String()+"/service", nil, 200).decode(&b)
+	return b
+}
+
+// tablesChanged runs live service's hook, as package shifts does after a
+// change of who serves which table.
+func (c *cafe) tablesChanged() {
+	c.t.Helper()
+	err := c.db.InTx(context.Background(), func(tx db.Tx) error {
+		return c.svc.TablesChanged(context.Background(), tx, c.bole)
+	})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// --- Calling the waiter -----------------------------------------------------------------
+
+// "Call the waiter": the first tap reaches the table's waiter; the button
+// rests two minutes; the second tap reminds; the third reaches every
+// waiter. "I handled it" ends it, once.
+func TestCallingTheWaiter(t *testing.T) {
+	c := newCafe(t)
+	p, _ := c.join(nil, c.sticker[1])
+	start := c.lastEvent()
+
+	first := c.tap(p, "call")
+	if first.Kind != "call" || first.Taps != 1 || first.State != "open" || first.OrderID != nil ||
+		!first.RestingUntil.Equal(c.clock.Now().Add(2*time.Minute)) {
+		t.Fatalf("the first tap: %+v", first)
+	}
+
+	// The button rests, and says how long.
+	for _, wait := range []struct {
+		after time.Duration
+		left  int
+	}{{0, 120}, {90 * time.Second, 30}, {29*time.Second + 500*time.Millisecond, 1}} {
+		c.clock.Advance(wait.after)
+		a := c.call(p, "call", 409)
+		if left, header := secondsLeft(a); a.code() != service.CodeRequestResting || left != wait.left || header != strconv.Itoa(wait.left) {
+			t.Errorf("a tap while resting: %s, %d seconds, Retry-After %q; want %d", a.code(), left, header, wait.left)
+		}
+	}
+	c.clock.Advance(500 * time.Millisecond)
+	if second := c.tap(p, "call"); second.ID != first.ID || second.Taps != 2 || second.State != "called_again" {
+		t.Errorf("the second tap: %+v", second)
+	}
+	c.clock.Advance(2 * time.Minute)
+	if third := c.tap(p, "call"); third.Taps != 3 || third.State != "alert" {
+		t.Errorf("the third tap: %+v", third)
+	}
+
+	// The first two reach Dawit and the phone; the third, every waiter.
+	got := c.eventsAfter(start)
+	if !reflect.DeepEqual(kinds(got), []string{"request.opened", "request.tapped", "request.alert"}) {
+		t.Fatalf("the events: %v", kinds(got))
+	}
+	phoneID := c.phoneID(p)
+	for i, e := range got {
+		if *e.Request != first.ID || !reflect.DeepEqual(e.Guests, ids(phoneID)) || e.AllWaiters != (i == 2) ||
+			!reflect.DeepEqual(e.Waiters, ids(c.dawit.StaffID)) {
+			t.Errorf("event %d: %+v", i, e)
+		}
+	}
+
+	// The table shows it; a waiter of another branch does not find it.
+	now := c.tableNow(c.dawit, 1)
+	if len(now.Requests) != 1 || now.Requests[0].ID != first.ID || now.Requests[0].State != "alert" ||
+		now.Requests[0].AlertAt == nil || *now.Requests[0].WaiterID != c.dawit.StaffID {
+		t.Fatalf("table 1 shows %+v", now.Requests)
+	}
+	c.requestOf(c.hana, first.ID, "handled", 404)
+
+	// Any person of the branch may say they handled it. Again changes nothing.
+	before := c.lastEvent()
+	ended := c.requestOf(c.abel, first.ID, "handled", 200)
+	if ended.State != "ended" || *ended.EndReason != "handled" || *ended.EndedBy != c.abel.StaffID || ended.EndedAt == nil {
+		t.Errorf("handled: %+v", ended)
+	}
+	if again := c.requestOf(c.dawit, first.ID, "handled", 200); !reflect.DeepEqual(again, ended) {
+		t.Errorf("handled again: %+v", again)
+	}
+	if got := kinds(c.eventsAfter(before)); !reflect.DeepEqual(got, []string{"request.ended"}) {
+		t.Errorf("the events of handling it twice: %v", got)
+	}
+	if now := c.tableNow(c.dawit, 1); len(now.Requests) != 0 {
+		t.Errorf("table 1 still shows %+v", now.Requests)
+	}
+
+	// The next call is a new request, and needs no rest.
+	if next := c.tap(p, "call"); next.ID == first.ID || next.Taps != 1 {
+		t.Errorf("the next call: %+v", next)
+	}
+
+	// Anything else is refused.
+	if a := c.call(p, "dance", 422); a.fields()["kind"] != "invalid" {
+		t.Errorf("an unknown kind: %s", a.body)
+	}
+}
+
+// "Bill please" needs an open visit, and moves it to the bill stage, once.
+// A waiter may do the same for guests who asked aloud.
+func TestBillPlease(t *testing.T) {
+	c := newCafe(t)
+	p, _ := c.join(nil, c.sticker[2])
+	if a := c.call(p, "bill", 409); a.code() != service.CodeVisitNotOpen {
+		t.Fatalf("the bill before any order: %s", a.body)
+	}
+	c.as(c.dawit, "POST", "/tables/"+c.table[2].String()+"/bill", nil, 409)
+
+	o := c.sendOrder(p, order(line(c.tibs, 1, nil)))
+	c.as(c.dawit, "POST", "/orders/"+o.ID.String()+"/confirm", map[string]any{}, 200)
+	start := c.lastEvent()
+
+	bill := c.tap(p, "bill")
+	if bill.Kind != "bill" || bill.Taps != 1 {
+		t.Errorf("bill please: %+v", bill)
+	}
+	v := c.visitOf(p)
+	if v.Visit == nil || v.Visit.State != "bill" || len(v.Requests) != 1 || v.Requests[0].ID != bill.ID {
+		t.Fatalf("the phone shows %+v", v)
+	}
+	asked := c.tableNow(c.dawit, 2).Visit.BillAskedAt
+	if asked == nil || !asked.Equal(c.clock.Now()) {
+		t.Errorf("the bill was asked at %v", asked)
+	}
+
+	// Tapping again, or the waiter asking, changes the visit no more.
+	c.clock.Advance(2 * time.Minute)
+	if again := c.tap(p, "bill"); again.ID != bill.ID || again.Taps != 2 {
+		t.Errorf("bill please again: %+v", again)
+	}
+	var table service.TableService
+	c.as(c.dawit, "POST", "/tables/"+c.table[2].String()+"/bill", nil, 200).decode(&table)
+	if table.Visit == nil || table.Visit.State != "bill" || !table.Visit.BillAskedAt.Equal(*asked) {
+		t.Errorf("the table after asking aloud: %+v", table.Visit)
+	}
+	if got := kinds(c.eventsAfter(start)); !reflect.DeepEqual(got, []string{"request.opened", "visit.bill", "request.tapped"}) {
+		t.Errorf("the events: %v", got)
+	}
+
+	// Orders are still taken after it.
+	c.sendOrder(p, order(line(c.macchiato, 1, &c.small)))
+
+	// A waiter asks aloud at a table whose visit is open.
+	c.as(c.abel, "POST", "/tables/"+c.table[3].String()+"/orders", order(line(c.tibs, 1, nil)), 201)
+	before := c.lastEvent()
+	c.as(c.abel, "POST", "/tables/"+c.table[3].String()+"/bill", nil, 200).decode(&table)
+	if table.Visit.State != "bill" || len(table.Requests) != 0 {
+		t.Errorf("table 3 after asking aloud: %+v", table)
+	}
+	if got := kinds(c.eventsAfter(before)); !reflect.DeepEqual(got, []string{"visit.bill"}) {
+		t.Errorf("the events of asking aloud: %v", got)
+	}
+	c.as(c.hana, "POST", "/tables/"+c.table[3].String()+"/bill", nil, 404)
+
+	// An order's request ends with its order, not by hand.
+	waiting := c.tableNow(c.dawit, 2).Requests
+	if len(waiting) != 2 || waiting[1].Kind != "order" {
+		t.Fatalf("table 2's requests: %+v", waiting)
+	}
+	c.requestOf(c.dawit, waiting[1].ID, "handled", 409)
+}
+
+// A call needs no visit, and joins the visit that opens later.
+func TestACallBeforeAnyOrder(t *testing.T) {
+	c := newCafe(t)
+	p, _ := c.join(nil, c.sticker[1])
+	call := c.tap(p, "call")
+	o := c.sendOrder(p, order(line(c.tibs, 1, nil)))
+	c.as(c.dawit, "POST", "/orders/"+o.ID.String()+"/confirm", map[string]any{}, 200)
+	now := c.tableNow(c.dawit, 1)
+	if len(now.Requests) != 1 || now.Requests[0].ID != call.ID || now.Requests[0].VisitID == nil || *now.Requests[0].VisitID != now.Visit.ID {
+		t.Errorf("the call after the visit opened: %+v", now.Requests)
+	}
+}
+
+// --- The manager clears a request ---------------------------------------------------------
+
+func TestAManagerClearsARequest(t *testing.T) {
+	c := newCafe(t)
+	p, _ := c.join(nil, c.sticker[1])
+	call := c.tap(p, "call")
+	c.requestOf(c.dawit, call.ID, "clear", 403)
+	c.requestOf(c.meron, call.ID, "clear", 404)
+
+	cleared := c.requestOf(c.sara, call.ID, "clear", 200)
+	if cleared.State != "ended" || *cleared.EndReason != "cleared" || *cleared.EndedBy != c.sara.StaffID {
+		t.Errorf("cleared: %+v", cleared)
+	}
+	c.requestOf(c.sara, call.ID, "clear", 200)
+	c.requestOf(c.dawit, call.ID, "handled", 200)
+
+	// An order's request stays while its order waits: its alert ends only.
+	o := c.sendOrder(p, order(line(c.tibs, 1, nil)))
+	var req uuid.UUID
+	if err := c.db.QueryRow(context.Background(),
+		`UPDATE requests SET taps = 3, state = 'alert', reminded_at = $2, alert_at = $2 WHERE order_id = $1 RETURNING id`,
+		o.ID, c.clock.Now()).Scan(&req); err != nil {
+		t.Fatal(err)
+	}
+	quiet := c.requestOf(c.sara, req, "clear", 200)
+	if quiet.State != "called_again" || quiet.EndedAt != nil || quiet.AlertAt == nil {
+		t.Errorf("an order's request, cleared: %+v", quiet)
+	}
+	if again := c.requestOf(c.sara, req, "clear", 200); !reflect.DeepEqual(again, quiet) {
+		t.Errorf("cleared again: %+v", again)
+	}
+
+	// Two clears changed something; each is logged once.
+	want := []string{
+		"request.cleared " + call.ID.String() + " by " + c.sara.StaffID.String(),
+		"request.cleared " + req.String() + " by " + c.sara.StaffID.String(),
+	}
+	if got := c.audit(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the log: %v", got)
+	}
+}
+
+// --- Helping, and the waiter's tables ---------------------------------------------------------
+
+// A waiter's screen: their tables, those they help at, those with no
+// waiter. A helper gets the table's events; its requests stay its waiter's.
+func TestHelpingAtATable(t *testing.T) {
+	c := newCafe(t)
+	if m := c.myTables(c.dawit); m.ShiftID == nil || !reflect.DeepEqual(numbers(m.Tables), []int32{1, 2, 4}) {
+		t.Errorf("Dawit's tables: %+v", m)
+	}
+	if m := c.myTables(c.sara); m.ShiftID == nil || !reflect.DeepEqual(numbers(m.Tables), []int32{4}) {
+		t.Errorf("Sara's tables: %+v", m)
+	}
+	if m := c.myTables(c.owner); m.ShiftID != nil || len(m.Tables) != 0 {
+		t.Errorf("the owner's tables: %+v", m)
+	}
+
+	before := c.lastEvent()
+	help := "/tables/" + c.table[1].String() + "/help"
+	var table service.ServiceTable
+	c.as(c.abel, "POST", help, nil, 200).decode(&table)
+	if table.Number != 1 || *table.WaiterID != c.dawit.StaffID || !reflect.DeepEqual(table.HelperIDs, ids(c.abel.StaffID)) {
+		t.Errorf("Abel helps at %+v", table)
+	}
+	c.as(c.abel, "POST", help, nil, 200)
+	c.as(c.sara, "POST", help, nil, 403)
+	c.as(c.owner, "POST", help, nil, 403)
+	c.as(c.hana, "POST", help, nil, 404)
+	if m := c.myTables(c.abel); !reflect.DeepEqual(numbers(m.Tables), []int32{1, 3, 4}) {
+		t.Errorf("Abel's tables: %v", numbers(m.Tables))
+	}
+	got := c.eventsAfter(before)
+	if !reflect.DeepEqual(kinds(got), []string{"tables.changed"}) || !reflect.DeepEqual(got[0].Waiters, ids(c.abel.StaffID)) {
+		t.Errorf("the events of helping: %+v", got)
+	}
+
+	// Table 1's call goes to Dawit, and Abel hears of it.
+	p, _ := c.join(nil, c.sticker[1])
+	before = c.lastEvent()
+	call := c.tap(p, "call")
+	e := c.eventsAfter(before)[0]
+	if !reflect.DeepEqual(e.Waiters, ids(c.dawit.StaffID, c.abel.StaffID)) {
+		t.Errorf("the call reached %v", e.Waiters)
+	}
+	if now := c.tableNow(c.abel, 1); *now.Requests[0].WaiterID != c.dawit.StaffID || !reflect.DeepEqual(now.HelperIDs, ids(c.abel.StaffID)) {
+		t.Errorf("table 1: %+v", now)
+	}
+	c.requestOf(c.abel, call.ID, "handled", 200)
+
+	// Abel stops; stopping again changes nothing.
+	before = c.lastEvent()
+	c.as(c.abel, "DELETE", help, nil, 204)
+	c.as(c.abel, "DELETE", help, nil, 204)
+	if m := c.myTables(c.abel); !reflect.DeepEqual(numbers(m.Tables), []int32{3, 4}) {
+		t.Errorf("Abel's tables after stopping: %v", numbers(m.Tables))
+	}
+	if got := kinds(c.eventsAfter(before)); !reflect.DeepEqual(got, []string{"tables.changed"}) {
+		t.Errorf("the events of stopping twice: %v", got)
+	}
+
+	// A waiter switched off helps no more.
+	c.as(c.abel, "POST", help, nil, 200)
+	c.exec(`UPDATE staff SET active = false WHERE id = $1`, c.abel.StaffID)
+	if now := c.tableNow(c.dawit, 1); len(now.HelperIDs) != 0 {
+		t.Errorf("a switched-off waiter still helps: %v", now.HelperIDs)
+	}
+	c.exec(`UPDATE staff SET active = true WHERE id = $1`, c.abel.StaffID)
+
+	// Helping ends with the shift; with none open there is nothing to help.
+	c.exec(`UPDATE shifts SET state = 'closed', closed_at = $2 WHERE branch_id = $1`, c.bole, c.clock.Now())
+	if m := c.myTables(c.abel); m.ShiftID != nil || len(m.Tables) != 0 {
+		t.Errorf("Abel's tables with no shift: %+v", m)
+	}
+	if a := c.as(c.abel, "POST", help, nil, 409); a.code() != service.CodeNoOpenShift {
+		t.Errorf("helping with no shift: %s", a.body)
+	}
+}
+
+// --- The manager's page ------------------------------------------------------------------------
+
+func TestTheBranchNow(t *testing.T) {
+	c := newCafe(t)
+	p, _ := c.join(nil, c.sticker[1])
+	call := c.tap(p, "call")
+	c.clock.Advance(2 * time.Minute)
+	c.tap(p, "call")
+	c.clock.Advance(2 * time.Minute)
+	c.tap(p, "call")
+	q, _ := c.join(nil, c.sticker[4])
+	waiting := c.sendOrder(q, order(line(c.tibs, 1, nil)))
+	c.as(c.abel, "POST", "/tables/"+c.table[3].String()+"/help", nil, 200)
+
+	b := c.branchNow(c.sara)
+	if b.ShiftID == nil || !reflect.DeepEqual(numbers(b.Tables), []int32{1, 2, 3, 4}) {
+		t.Fatalf("the branch: %+v", b)
+	}
+	one, four := b.Tables[0], b.Tables[3]
+	if !one.Alert || one.OpenRequests != 1 || one.WaitingOrders != 0 || *one.WaiterID != c.dawit.StaffID {
+		t.Errorf("table 1: %+v", one)
+	}
+	if four.Alert || four.OpenRequests != 1 || four.WaitingOrders != 1 || four.WaiterID != nil || four.VisitID != nil {
+		t.Errorf("table 4: %+v", four)
+	}
+	want := []service.ServiceWaiter{
+		{StaffID: c.abel.StaffID, Name: "Abel Girma", Tables: 1, Helping: 1, OpenRequests: 0},
+		{StaffID: c.dawit.StaffID, Name: "Dawit Bekele", Tables: 2, Helping: 0, OpenRequests: 1},
+	}
+	if !reflect.DeepEqual(b.Waiters, want) {
+		t.Errorf("the waiters: %+v", b.Waiters)
+	}
+	if len(b.Requests) != 2 || b.Requests[0].ID != call.ID || b.Requests[1].OrderID == nil || *b.Requests[1].OrderID != waiting.ID {
+		t.Errorf("the requests: %+v", b.Requests)
+	}
+
+	// The owner sees it too; a manager of another branch does not.
+	c.branchNow(c.owner)
+	c.as(c.meron, "GET", "/branches/"+c.bole.String()+"/service", nil, 404)
+	c.as(c.dawit, "GET", "/branches/"+c.bole.String()+"/service", nil, 403)
+	c.as(c.owner, "GET", "/branches/"+uuid.NewString()+"/service", nil, 404)
+}
+
+// --- Requests follow their table -----------------------------------------------------------------
+
+// When a manager moves a table, its open requests go to its new waiter;
+// when the shift closes, to no one, which is every waiter.
+func TestRequestsFollowTheirTable(t *testing.T) {
+	c := newCafe(t)
+	p, _ := c.join(nil, c.sticker[1])
+	call := c.tap(p, "call")
+	waiterOf := func() *uuid.UUID {
+		t.Helper()
+		return c.tableNow(c.sara, 1).Requests[0].WaiterID
+	}
+
+	c.exec(`UPDATE shift_assignments SET staff_id = $1 WHERE table_id = $2`, c.abel.StaffID, c.table[1])
+	before := c.lastEvent()
+	c.tablesChanged()
+	if w := waiterOf(); w == nil || *w != c.abel.StaffID {
+		t.Errorf("the call went to %v, want Abel", w)
+	}
+	got := c.eventsAfter(before)
+	if len(got) != 1 || got[0].Kind != "tables.changed" || !got[0].AllWaiters {
+		t.Errorf("the events: %+v", got)
+	}
+
+	c.exec(`UPDATE shifts SET state = 'closed', closed_at = $2 WHERE branch_id = $1`, c.bole, c.clock.Now())
+	c.tablesChanged()
+	if w := waiterOf(); w != nil {
+		t.Errorf("with no shift, the call goes to %v", w)
+	}
+
+	// An ended request stays as it ended.
+	c.requestOf(c.sara, call.ID, "handled", 200)
+	c.exec(`UPDATE shifts SET state = 'open', closed_at = NULL WHERE branch_id = $1`, c.bole)
+	c.tablesChanged()
+	var w *uuid.UUID
+	if err := c.db.QueryRow(context.Background(), `SELECT waiter_id FROM requests WHERE id = $1`, call.ID).Scan(&w); err != nil {
+		t.Fatal(err)
+	}
+	if w != nil {
+		t.Errorf("an ended request moved to %v", w)
+	}
+}

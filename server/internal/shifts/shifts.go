@@ -36,6 +36,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -73,21 +74,30 @@ const (
 	stateClosed  = "closed"
 )
 
+// Service is live service, as package shifts needs it: told when who serves
+// which tables of a branch changes, so that the tables' open requests follow
+// and the screens are told. Package service provides it.
+type Service interface {
+	// TablesChanged is called last in the transaction of the change.
+	TablesChanged(ctx context.Context, tx db.Tx, branch uuid.UUID) error
+}
+
 // Shifts serves the routes of the shifts, and takes tables and people off
 // them for packages tables and staff.
 type Shifts struct {
-	db    *db.DB
-	q     *shiftsdb.Queries
-	audit *audit.Log
-	clock clock.Clock
+	db      *db.DB
+	q       *shiftsdb.Queries
+	audit   *audit.Log
+	clock   clock.Clock
+	service Service
 }
 
 // New returns the shifts feature. A nil clock means the real one.
-func New(database *db.DB, log *audit.Log, c clock.Clock) *Shifts {
+func New(database *db.DB, log *audit.Log, c clock.Clock, svc Service) *Shifts {
 	if c == nil {
 		c = clock.System()
 	}
-	return &Shifts{db: database, q: shiftsdb.New(database), audit: log, clock: c}
+	return &Shifts{db: database, q: shiftsdb.New(database), audit: log, clock: c, service: svc}
 }
 
 // Register adds the routes of the shifts.
@@ -417,13 +427,17 @@ func (s *Shifts) openShift(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return old, err
 		}
-		return shiftRow(opened), s.audit.Record(ctx, tx, audit.Entry{
+		err = s.audit.Record(ctx, tx, audit.Entry{
 			Action:    actionOpened,
 			ThingType: thingShift,
 			ThingID:   old.ID,
 			BranchID:  old.BranchID,
 			Details:   audit.Details{}.Change("state", old.State, opened.State),
 		})
+		if err != nil {
+			return old, err
+		}
+		return shiftRow(opened), s.service.TablesChanged(ctx, tx, old.BranchID)
 	})
 	if err != nil {
 		return err
@@ -444,13 +458,17 @@ func (s *Shifts) closeShift(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return old, err
 		}
-		return shiftRow(closed), s.audit.Record(ctx, tx, audit.Entry{
+		err = s.audit.Record(ctx, tx, audit.Entry{
 			Action:    actionClosed,
 			ThingType: thingShift,
 			ThingID:   old.ID,
 			BranchID:  old.BranchID,
 			Details:   audit.Details{}.Change("state", old.State, closed.State),
 		})
+		if err != nil || old.State != stateOpen {
+			return shiftRow(closed), err
+		}
+		return shiftRow(closed), s.service.TablesChanged(ctx, tx, old.BranchID)
 	})
 	if err != nil {
 		return err
@@ -549,13 +567,17 @@ func (s *Shifts) setAssignments(w http.ResponseWriter, r *http.Request) error {
 		if out, err = one(ctx, q, shift); err != nil {
 			return err
 		}
-		return s.audit.Record(ctx, tx, audit.Entry{
+		err = s.audit.Record(ctx, tx, audit.Entry{
 			Action:    actionAssignmentsSet,
 			ThingType: thingShift,
 			ThingID:   shift.ID,
 			BranchID:  shift.BranchID,
 			Details:   changes(before, out.Assignments),
 		})
+		if err != nil || shift.State != stateOpen {
+			return err
+		}
+		return s.service.TablesChanged(ctx, tx, shift.BranchID)
 	})
 	if err != nil {
 		return err
@@ -663,8 +685,17 @@ func (s *Shifts) logTakenOff(ctx context.Context, tx db.Tx, taken []shiftsdb.Shi
 		}
 		e.Details.Change(a.TableID.String(), &a.StaffID, nil)
 	}
+	var branches []uuid.UUID
 	for _, id := range order {
 		if err := s.audit.Record(ctx, tx, entries[id]); err != nil {
+			return err
+		}
+		if b := entries[id].BranchID; !slices.Contains(branches, b) {
+			branches = append(branches, b)
+		}
+	}
+	for _, b := range branches {
+		if err := s.service.TablesChanged(ctx, tx, b); err != nil {
 			return err
 		}
 	}

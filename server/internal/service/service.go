@@ -1,20 +1,31 @@
 // Package service is live service: guests' phones, tables' visits, orders,
 // and the requests they make to the waiters.
 //
-//	POST /api/v1/guest/tables/{sticker_code}/join     public   a phone opens a table's sticker
-//	GET  /api/v1/guest/visit                          guest    what the phone shows
-//	POST /api/v1/guest/orders                         guest    send an order
-//	GET  /api/v1/guest/events                         guest    the phone's open line
-//	GET  /api/v1/tables/{table_id}/service            staff    a table now
-//	POST /api/v1/tables/{table_id}/orders             staff    add an order a guest gave aloud
-//	POST /api/v1/tables/{table_id}/orders/confirm     staff    confirm every waiting order of a table
-//	POST /api/v1/orders/{order_id}/confirm            staff    confirm an order, refusing items or none
-//	POST /api/v1/order-items/{order_item_id}/cancel   manager  cancel a confirmed item
+//	POST   /api/v1/guest/tables/{sticker_code}/join     public   a phone opens a table's sticker
+//	GET    /api/v1/guest/visit                          guest    what the phone shows
+//	POST   /api/v1/guest/orders                         guest    send an order
+//	POST   /api/v1/guest/calls                          guest    call the waiter, or ask for the bill
+//	GET    /api/v1/guest/events                         guest    the phone's open line
+//	GET    /api/v1/me/tables                            staff    the waiter's tables in the open shift
+//	GET    /api/v1/tables/{table_id}/service            staff    a table now
+//	POST   /api/v1/tables/{table_id}/orders             staff    add an order a guest gave aloud
+//	POST   /api/v1/tables/{table_id}/orders/confirm     staff    confirm every waiting order of a table
+//	POST   /api/v1/tables/{table_id}/bill               staff    the guests asked for the bill aloud
+//	POST   /api/v1/tables/{table_id}/help               staff    a waiter helps at a table
+//	DELETE /api/v1/tables/{table_id}/help               staff    and stops
+//	POST   /api/v1/orders/{order_id}/confirm            staff    confirm an order, refusing items or none
+//	POST   /api/v1/order-items/{order_item_id}/cancel   manager  cancel a confirmed item
+//	POST   /api/v1/requests/{request_id}/handled        staff    "I handled it"
+//	POST   /api/v1/requests/{request_id}/clear          manager  clear a request, or its alert
+//	GET    /api/v1/branches/{branch_id}/service         manager  the branch now
 //
 // A guest's order waits until a person of the branch confirms it: nothing a
 // guest sends is real by itself. The first confirmation at a table opens its
-// visit. An order that waits is a request to the table's waiter in the open
-// shift, or to every waiter when the table has none.
+// visit. An order that waits, "call the waiter" and "bill please" are each
+// a request to the table's waiter in the open shift, or to every waiter
+// when the table has none. A waiter who helps at a table sees it and its
+// events; its requests still go to its own waiter. When who serves which
+// table changes, the open requests follow (TablesChanged).
 //
 // What holds whatever the order of the requests:
 //
@@ -53,14 +64,18 @@ const (
 	CodeOrderAlreadyHandled apierr.Code = "order_already_handled"
 	CodeItemSoldOut         apierr.Code = "item_sold_out"
 	CodeVisitNotOpen        apierr.Code = "visit_not_open"
+	CodeRequestResting      apierr.Code = "request_resting"
+	CodeNoOpenShift         apierr.Code = "no_open_shift"
 )
 
 // The audit actions of this package, as the contract lists them.
 const (
-	actionSoldOut       = "menu_item.sold_out"
-	actionItemCancelled = "order_item.cancelled"
-	thingMenuItem       = "menu_item"
-	thingOrderItem      = "order_item"
+	actionSoldOut        = "menu_item.sold_out"
+	actionItemCancelled  = "order_item.cancelled"
+	actionRequestCleared = "request.cleared"
+	thingMenuItem        = "menu_item"
+	thingOrderItem       = "order_item"
+	thingRequest         = "request"
 )
 
 // The kinds of events of this package, as the contract lists them.
@@ -71,8 +86,12 @@ const (
 	eventOrderAdded     = "order.added"
 	eventItemCancelled  = "order_item.cancelled"
 	eventVisitOpened    = "visit.opened"
+	eventVisitBill      = "visit.bill"
 	eventRequestOpened  = "request.opened"
+	eventRequestTapped  = "request.tapped"
+	eventRequestAlert   = "request.alert"
 	eventRequestEnded   = "request.ended"
+	eventTablesChanged  = "tables.changed"
 	eventMenuChanged    = "menu.changed"
 )
 
@@ -87,14 +106,25 @@ const (
 	sourceWaiter = "waiter"
 
 	kindOrder = "order"
+	kindCall  = "call"
+	kindBill  = "bill"
+
+	stateCalledAgain = "called_again"
+	stateAlert       = "alert"
+	stateEnded       = "ended"
+	endHandled       = "handled"
+	endCleared       = "cleared"
+
+	visitOpen = "open"
+	visitBill = "bill"
 
 	reasonSoldOut = "sold_out"
 	reasonOther   = "other"
 )
 
-// What a guest's phone may send: orders, per phone and per table. A table of
-// friends orders a few times an hour; a phone that sends more is a mistake
-// or abuse.
+// What a guest's phone may send: orders and taps, per phone and per table.
+// A table of friends orders a few times an hour; a phone that sends more is
+// a mistake or abuse.
 const (
 	phonePerMinute = 6
 	phoneBurst     = 6
@@ -132,13 +162,21 @@ func (s *Service) Register(api, stream *access.Router) {
 	api.Post(access.Public, "/guest/tables/{sticker_code}/join", s.join)
 	api.Get(access.Guest, "/guest/visit", s.guestVisit)
 	api.Post(access.Guest, "/guest/orders", s.sendOrder)
+	api.Post(access.Guest, "/guest/calls", s.call)
 	stream.Get(access.Guest, "/guest/events", s.guestLine)
 
+	api.Get(access.Staff, "/me/tables", s.myTables)
 	api.Get(access.Staff, "/tables/{table_id}/service", s.tableService)
 	api.Post(access.Staff, "/tables/{table_id}/orders", s.addOrder)
 	api.Post(access.Staff, "/tables/{table_id}/orders/confirm", s.confirmTable)
+	api.Post(access.Staff, "/tables/{table_id}/bill", s.bill)
+	api.Post(access.Staff, "/tables/{table_id}/help", s.help)
+	api.Delete(access.Staff, "/tables/{table_id}/help", s.stopHelping)
 	api.Post(access.Staff, "/orders/{order_id}/confirm", s.confirmOrder)
 	api.Post(access.Manager, "/order-items/{order_item_id}/cancel", s.cancelItem)
+	api.Post(access.Staff, "/requests/{request_id}/handled", s.handled)
+	api.Post(access.Manager, "/requests/{request_id}/clear", s.clear)
+	api.Get(access.Manager, "/branches/{branch_id}/service", s.branchService)
 }
 
 // limit takes one send from the phone's allowance and the table's.

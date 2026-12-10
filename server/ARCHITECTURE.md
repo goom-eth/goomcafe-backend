@@ -47,7 +47,7 @@ server/
 │   ├── menus/             shared menus, each branch's copy, categories, items, sizes, options, photos; giving a menu
 │   ├── shifts/            each branch's shifts, opened and closed by a manager; which waiter has which tables
 │   ├── guest/             what a guest's phone reads with no login: the table a sticker opens, and its menu
-│   ├── service/           live service: guests' phones and their guard, visits, orders, their requests
+│   ├── service/           live service: guests' phones and their guard, visits, orders, requests, helping
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited
@@ -89,6 +89,10 @@ These are the decisions that are expensive to change later. Each has its reason.
 - A feature may import `platform/*`. It never imports another feature, and never `app`.
 - When a feature needs something from another (orders need to write a stock movement), it
   declares a small interface for what it needs, and `app` passes the other feature in.
+  Today: `tables` and `staff` ask `shifts` to take a table or a person off
+  (`tables.Shifts`, `staff.Shifts`), and `shifts` tells `service` when who serves which
+  table changed, so that open requests follow (`shifts.Service`). Each call is the last
+  step of the caller's transaction.
 - `platform/*` never imports a feature.
 - **Two records are the exception: `audit` and `events`.** Every change writes to
   them, inside its own transaction, so every feature imports them directly and receives

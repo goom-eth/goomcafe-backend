@@ -58,8 +58,19 @@ SELECT id, branch_id, number, area_id FROM tables WHERE id = $1;
 
 -- name: LockTable :one
 -- Taken before a table's visit is opened or its orders are read for a
--- change, so that two changes of one table follow each other.
-SELECT id, branch_id FROM tables WHERE id = $1 FOR UPDATE;
+-- change, so that two changes of one table follow each other. It does not
+-- hold up a row that only refers to the table.
+SELECT id, branch_id FROM tables WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: BranchExists :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1);
+
+-- name: EndAlert :one
+-- An order's request stays open while the order waits: clearing it ends
+-- its alert only.
+UPDATE requests SET state = 'called_again'
+WHERE id = $1 AND state = 'alert'
+RETURNING *;
 
 -- name: TableWaiter :one
 -- The table's waiter in the open shift.
@@ -234,3 +245,114 @@ UPDATE guest_devices d SET visit_id = @visit_id::uuid
 WHERE d.table_id = @table_id AND d.visit_id IS NULL
   AND EXISTS (SELECT 1 FROM orders o
               WHERE o.guest_device_id = d.id AND o.table_id = d.table_id AND o.state = 'waiting');
+
+-- --- Who serves which table (GOO-32) ------------------------------------------
+
+-- name: OpenShift :one
+SELECT id FROM shifts WHERE branch_id = $1 AND state = 'open';
+
+-- name: TableHelpers :many
+-- The waiters who help at a table in the open shift. A waiter switched off
+-- or moved to another branch helps no more.
+SELECT h.staff_id
+FROM shift_helpers h
+JOIN shifts s ON s.id = h.shift_id AND s.state = 'open'
+JOIN staff st ON st.id = h.staff_id AND st.active AND st.branch_id = h.branch_id
+WHERE h.table_id = $1
+ORDER BY h.staff_id;
+
+-- name: AddHelper :execrows
+INSERT INTO shift_helpers (shift_id, branch_id, table_id, staff_id)
+VALUES (@shift_id, @branch_id, @table_id, @staff_id)
+ON CONFLICT DO NOTHING;
+
+-- name: RemoveHelper :execrows
+DELETE FROM shift_helpers h
+USING shifts s
+WHERE s.id = h.shift_id AND s.state = 'open'
+  AND h.table_id = @table_id AND h.staff_id = @staff_id;
+
+-- name: RouteRequests :many
+-- The open requests of a branch follow their table's waiter now.
+UPDATE requests r
+SET waiter_id = (SELECT sa.staff_id
+                 FROM shift_assignments sa
+                 JOIN shifts s ON s.id = sa.shift_id AND s.state = 'open'
+                 WHERE sa.table_id = r.table_id)
+WHERE r.branch_id = @branch_id AND r.state <> 'ended'
+  AND r.waiter_id IS DISTINCT FROM (SELECT sa.staff_id
+                                    FROM shift_assignments sa
+                                    JOIN shifts s ON s.id = sa.shift_id AND s.state = 'open'
+                                    WHERE sa.table_id = r.table_id)
+RETURNING r.id;
+
+-- name: BranchTables :many
+-- Every table of a branch that is switched on, with what a list shows of
+-- it, ordered by number.
+SELECT t.id, t.number, t.area_id,
+       sa.staff_id AS waiter_id,
+       v.id        AS visit_id,
+       v.state     AS visit_state,
+       (SELECT count(*) FROM orders o WHERE o.table_id = t.id AND o.state = 'waiting')::int AS waiting_orders,
+       (SELECT count(*) FROM requests r WHERE r.table_id = t.id AND r.state <> 'ended')::int AS open_requests,
+       EXISTS (SELECT 1 FROM requests r WHERE r.table_id = t.id AND r.state = 'alert') AS alert
+FROM tables t
+LEFT JOIN shifts s            ON s.branch_id = t.branch_id AND s.state = 'open'
+LEFT JOIN shift_assignments sa ON sa.shift_id = s.id AND sa.table_id = t.id
+LEFT JOIN table_visits v      ON v.table_id = t.id AND v.state IN ('open', 'bill')
+WHERE t.branch_id = $1 AND t.active
+ORDER BY t.number;
+
+-- name: BranchHelpers :many
+SELECT h.table_id, h.staff_id
+FROM shift_helpers h
+JOIN shifts s ON s.id = h.shift_id AND s.state = 'open'
+JOIN staff st ON st.id = h.staff_id AND st.active AND st.branch_id = h.branch_id
+WHERE h.branch_id = $1
+ORDER BY h.table_id, h.staff_id;
+
+-- name: BranchWaiters :many
+-- Every waiter of a branch who is switched on, ordered by name.
+SELECT id, name FROM staff
+WHERE branch_id = @branch_id::uuid AND role = 'waiter' AND active
+ORDER BY name, id;
+
+-- name: BranchRequests :many
+-- Every open request of a branch, oldest first.
+SELECT * FROM requests WHERE branch_id = $1 AND state <> 'ended' ORDER BY opened_at, id;
+
+-- --- Calls, the bill and requests (GOO-32) ---------------------------------------
+
+-- name: OpenRequest :one
+-- The table's open call, or "bill please": the next tap is a tap on it.
+SELECT * FROM requests
+WHERE table_id = @table_id AND kind = @kind AND state <> 'ended'
+FOR UPDATE;
+
+-- name: Tap :one
+-- Another tap: the second reminds the waiter, the third reaches every
+-- waiter.
+UPDATE requests
+SET taps        = taps + 1,
+    last_tap_at = @now,
+    state       = CASE WHEN taps + 1 >= 3 THEN 'alert' ELSE 'called_again' END,
+    reminded_at = coalesce(reminded_at, @now),
+    alert_at    = CASE WHEN taps + 1 >= 3 THEN coalesce(alert_at, @now) ELSE alert_at END
+WHERE id = @id
+RETURNING *;
+
+-- name: LockRequest :one
+SELECT * FROM requests WHERE id = $1 FOR UPDATE;
+
+-- name: EndRequest :one
+UPDATE requests
+SET state = 'ended', ended_at = @now::timestamptz, end_reason = @end_reason::text, ended_by = sqlc.narg(ended_by)
+WHERE id = @id AND state <> 'ended'
+RETURNING *;
+
+-- name: AskForBill :one
+-- The visit moves to the bill stage. Asking again changes nothing.
+UPDATE table_visits
+SET state = 'bill', bill_asked_at = coalesce(bill_asked_at, @now::timestamptz)
+WHERE id = @id AND state IN ('open', 'bill')
+RETURNING *;
