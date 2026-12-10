@@ -226,6 +226,51 @@ func (q *Queries) ListAreas(ctx context.Context, branchID uuid.UUID) ([]ListArea
 	return items, nil
 }
 
+const listStickers = `-- name: ListStickers :many
+SELECT id, branch_id, area_id, number, active, sticker_code
+FROM tables
+WHERE branch_id = $1 AND active
+ORDER BY number
+`
+
+type ListStickersRow struct {
+	ID          uuid.UUID
+	BranchID    uuid.UUID
+	AreaID      uuid.UUID
+	Number      int32
+	Active      bool
+	StickerCode string
+}
+
+// What to print: the tables of a branch that are switched on, by number,
+// with their codes.
+func (q *Queries) ListStickers(ctx context.Context, branchID uuid.UUID) ([]ListStickersRow, error) {
+	rows, err := q.db.Query(ctx, listStickers, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStickersRow{}
+	for rows.Next() {
+		var i ListStickersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.AreaID,
+			&i.Number,
+			&i.Active,
+			&i.StickerCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTables = `-- name: ListTables :many
 SELECT id, branch_id, area_id, number, active
 FROM tables

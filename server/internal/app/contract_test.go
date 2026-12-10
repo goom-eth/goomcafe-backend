@@ -29,8 +29,6 @@ var notBuiltYet = []string{
 	"POST /api/v1/devices/join",
 	"DELETE /api/v1/devices/{device_id}",
 	"POST /api/v1/staff/{staff_id}/join-codes",
-	// The list of stickers: GOO-125.
-	"GET /api/v1/branches/{branch_id}/stickers",
 	// Menus, part 1: GOO-127.
 	"GET /api/v1/branches/{branch_id}/menu",
 	"PATCH /api/v1/menu-categories/{category_id}",

@@ -8,12 +8,18 @@
 //	POST  /api/v1/branches/{branch_id}/tables   manager  add a table
 //	PATCH /api/v1/tables/{table_id}             manager  change a table, or switch it off
 //	POST  /api/v1/tables/{table_id}/sticker     manager  give a table a new sticker code
+//	GET   /api/v1/branches/{branch_id}/stickers manager  what to print on each table's sticker
 //
 // A table's sticker opens the cafe's address, "/t/" and the table's sticker
 // code. The server makes the code: random, and long enough that nobody
-// guesses one. It is never in a list of tables. A new code replaces the old
-// one in the same row, so the old one opens nothing from the moment it is
-// replaced (package guest reads the codes).
+// guesses one. It is in no list of tables, only in a sticker's answer, which
+// is for managers. A new code replaces the old one in the same row, so the
+// old one opens nothing from the moment it is replaced (package guest reads
+// the codes).
+//
+// The sticker sheet is drawn and printed by the manager's page, from the
+// list of stickers (point 10 of the backend plan, as the contract has it).
+// The server makes no PDF.
 //
 // What holds whatever the order of the requests:
 //
@@ -81,6 +87,7 @@ func Register(api *access.Router, database *db.DB, log *audit.Log, publicURL str
 	api.Post(access.Manager, "/branches/{branch_id}/tables", h.createTable)
 	api.Patch(access.Manager, "/tables/{table_id}", h.updateTable)
 	api.Post(access.Manager, "/tables/{table_id}/sticker", h.replaceSticker)
+	api.Get(access.Manager, "/branches/{branch_id}/stickers", h.listStickers)
 }
 
 type handlers struct {
@@ -585,6 +592,11 @@ type Sticker struct {
 	URL     string    `json:"url"`
 }
 
+// StickerList matches the StickerList schema in the contract.
+type StickerList struct {
+	Stickers []Sticker `json:"stickers"`
+}
+
 // newStickerCode returns 26 random letters and digits (128 bits). Two tables
 // never get the same one; if they did, tables_sticker_code_key would refuse
 // the second.
@@ -592,6 +604,26 @@ func newStickerCode() string { return rand.Text() }
 
 func (h *handlers) stickerOf(t tableRow, code string) Sticker {
 	return Sticker{TableID: t.ID, Number: t.Number, AreaID: t.AreaID, URL: h.publicURL + "/t/" + code}
+}
+
+// listStickers answers with the sticker of each table that is switched on,
+// by number: the sheet to print. A table that is switched off has none: its
+// code opens nothing.
+func (h *handlers) listStickers(w http.ResponseWriter, r *http.Request) error {
+	branch, err := h.branchFromPath(r)
+	if err != nil {
+		return err
+	}
+	rows, err := h.q.ListStickers(r.Context(), branch)
+	if err != nil {
+		return err
+	}
+	list := StickerList{Stickers: make([]Sticker, 0, len(rows))}
+	for _, t := range rows {
+		row := tableRow{ID: t.ID, BranchID: t.BranchID, AreaID: t.AreaID, Number: t.Number, Active: t.Active}
+		list.Stickers = append(list.Stickers, h.stickerOf(row, t.StickerCode))
+	}
+	return httpx.JSON(w, http.StatusOK, list)
 }
 
 // replaceSticker gives a table a new sticker code, for a sticker that was
