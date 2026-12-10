@@ -133,6 +133,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	}
 	a.banks = banks.New(a.db, a.audit, partner, a.log, a.clock)
 	a.payments = payments.New(a.db, a.audit, a.events, a.service, a.auth, partner, a.log, a.clock)
+	a.jobs.Add(jobs.Job{Name: "payments.forget_names", Every: payments.ForgetNamesEvery, Run: a.payments.ForgetNames})
 	if partner != nil {
 		a.jobs.Add(jobs.Job{Name: "banks.refresh", Every: banks.RefreshEvery, Run: a.banks.Refresh})
 		a.jobs.Add(jobs.Job{Name: "banks.send_accounts", Every: banks.SendEvery, Run: a.banks.SendAccounts})

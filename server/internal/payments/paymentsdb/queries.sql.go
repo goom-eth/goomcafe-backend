@@ -300,6 +300,21 @@ func (q *Queries) FirstTry(ctx context.Context, arg FirstTryParams) (FirstTryRow
 	return i, err
 }
 
+const forgetPayerNames = `-- name: ForgetPayerNames :execrows
+
+UPDATE payments SET payer_name = NULL
+WHERE payer_name IS NOT NULL AND taken_at < $1::timestamptz
+`
+
+// --- Payers' names ------------------------------------------------------------
+func (q *Queries) ForgetPayerNames(ctx context.Context, before time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, forgetPayerNames, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getGroup = `-- name: GetGroup :one
 
 SELECT id, branch_id, state, made_by, made_at, undone_by, undone_at FROM pay_groups WHERE id = $1
