@@ -225,3 +225,9 @@ SELECT count(*)::int AS payments,
 FROM payments
 WHERE taken_by = @taken_by AND branch_id = @branch_id AND taken_at >= @since::timestamptz
   AND (sqlc.narg(until)::timestamptz IS NULL OR taken_at <= sqlc.narg(until)::timestamptz);
+
+-- --- Payers' names ------------------------------------------------------------
+
+-- name: ForgetPayerNames :execrows
+UPDATE payments SET payer_name = NULL
+WHERE payer_name IS NOT NULL AND taken_at < @before::timestamptz;
