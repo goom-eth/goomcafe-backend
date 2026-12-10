@@ -2,7 +2,6 @@ package auth
 
 import (
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -50,17 +49,6 @@ func loginToken(r *http.Request) (token string, ok, byCookie bool) {
 		return "", false, false
 	}
 	return c.Value, true, true
-}
-
-// crossSite reports a request that another site made the browser send. A
-// browser marks every request with Sec-Fetch-Site; the staff pages' own are
-// "same-origin". SameSite=Strict already keeps the cookie off such
-// requests; this refuses them a second time, for a browser that ignores it.
-// A request with no Sec-Fetch-Site (an old browser, a program) is let
-// through: SameSite is the guard there.
-func crossSite(r *http.Request) bool {
-	site := strings.ToLower(r.Header.Get("Sec-Fetch-Site"))
-	return site != "" && site != "same-origin"
 }
 
 // logout ends a staff page's login cookie. It needs no login, so that a page

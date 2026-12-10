@@ -128,6 +128,18 @@ sql:
 
   - engine: "postgresql"
     schema: "migrations"
+    queries: "internal/service/queries.sql"
+    gen:
+      go:
+        package: "servicedb"
+        out: "internal/service/servicedb"
+        sql_package: "pgx/v5"
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+
+  - engine: "postgresql"
+    schema: "migrations"
     queries: "internal/setup/queries.sql"
     gen:
       go:

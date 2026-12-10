@@ -47,6 +47,7 @@ server/
 │   ├── menus/             shared menus, each branch's copy, categories, items, sizes, options, photos; giving a menu
 │   ├── shifts/            each branch's shifts, opened and closed by a manager; which waiter has which tables
 │   ├── guest/             what a guest's phone reads with no login: the table a sticker opens, and its menu
+│   ├── service/           live service: guests' phones and their guard, visits, orders, their requests
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited
@@ -71,7 +72,7 @@ only, so they can be shared with the relay as they are.
 
 | Piece | Package | Comes with |
 |---|---|---|
-| Tables, menus, shifts, orders, requests, payments, stock, ratings, reports | one package each under `internal/` | their own tasks |
+| Payments, stock, ratings, reports | one package each under `internal/` | their own tasks |
 | Money in cents, the VAT part | `internal/platform/money` | payments |
 | The Goom Verify client, and its fake for tests | `internal/goomverify` | Sprint 10 |
 | The buzz relay client | `internal/buzz` | Sprint 7 |
@@ -222,7 +223,7 @@ place that enforces them. The database is the one place every request goes throu
   | Level | Who passes |
   |---|---|
   | `access.Public` | Anyone. No token is read |
-  | `access.Guest` | A guest's phone, for its own visit. Built in phase B3 |
+  | `access.Guest` | A guest's phone, with its code, for its own visit |
   | `access.Staff` | Anyone logged in: a waiter, a manager or the owner |
   | `access.Manager` | A manager, or the owner |
   | `access.Owner` | The owner |
@@ -231,8 +232,11 @@ place that enforces them. The database is the one place every request goes throu
   (`auth.Service.Guard`) loads the person, and refuses the token when they are switched
   off, or when their role, branch or token version is not what the token says. Switching
   someone off, moving them or resetting their PIN works on their next request.
-- **A handler reads the caller with `actor.Must(r.Context())`.** It holds IDs only. A name
-  never travels in the context.
+- **A guest's phone is guarded by live service** (`service.Service.Guard`): its code, a
+  cookie, must hold, and its table must still have the sticker it opened. The app's guard
+  sends the guest level there and the others to `auth`.
+- **A handler reads the caller with `actor.Must(r.Context())`**, or a guest's phone with
+  `actor.MustGuest`. Both hold IDs only. A name never travels in the context.
 - **The branch comes from the login, never from the request.** A handler loads the thing,
   takes the branch from the row, and calls `access.RequireBranch(ctx, row.BranchID)`. A
   thing in another branch answers `not_found`, as if it did not exist.

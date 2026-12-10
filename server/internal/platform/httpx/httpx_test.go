@@ -475,3 +475,22 @@ func TestRequestIDOutsideARequestIsEmpty(t *testing.T) {
 	AddLogAttrs(context.Background(), slog.String("a", "b"))
 	QuietLog(context.Background())
 }
+
+func TestCrossSite(t *testing.T) {
+	for site, want := range map[string]bool{
+		"":            false, // an old browser, or a program
+		"same-origin": false,
+		"Same-Origin": false,
+		"same-site":   true,
+		"cross-site":  true,
+		"none":        true, // typed into the address bar: not a page's own request
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		if site != "" {
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+		if got := CrossSite(r); got != want {
+			t.Errorf("Sec-Fetch-Site %q: CrossSite = %v, want %v", site, got, want)
+		}
+	}
+}

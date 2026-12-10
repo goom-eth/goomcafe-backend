@@ -85,3 +85,28 @@ func TestLogValueHoldsIDsOnly(t *testing.T) {
 		t.Errorf("the owner has no branch to log: %s", buf.String())
 	}
 }
+
+func TestGuestContext(t *testing.T) {
+	g := Guest{PhoneID: uuid.New(), BranchID: uuid.New(), TableID: uuid.New()}
+	ctx := WithGuest(context.Background(), g)
+	if got, ok := GuestFrom(ctx); !ok || got != g {
+		t.Errorf("GuestFrom = %+v, %v", got, ok)
+	}
+	// A guest's phone is not a person of staff, and the other way round.
+	if _, ok := From(ctx); ok {
+		t.Error("a guest's phone counts as staff")
+	}
+	staff := With(context.Background(), Actor{StaffID: uuid.New(), Role: RoleOwner})
+	if _, ok := GuestFrom(staff); ok {
+		t.Error("the owner counts as a guest's phone")
+	}
+	if MustGuest(ctx) != g {
+		t.Error("MustGuest did not return the phone")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("MustGuest without a phone should panic")
+		}
+	}()
+	MustGuest(staff)
+}
