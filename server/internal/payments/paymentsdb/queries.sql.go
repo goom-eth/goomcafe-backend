@@ -118,6 +118,29 @@ func (q *Queries) AddTry(ctx context.Context, arg AddTryParams) error {
 	return err
 }
 
+const countedShift = `-- name: CountedShift :one
+
+SELECT id, opened_at, closed_at FROM shifts
+WHERE branch_id = $1 AND opened_at IS NOT NULL
+ORDER BY state = 'open' DESC, opened_at DESC
+LIMIT 1
+`
+
+type CountedShiftRow struct {
+	ID       uuid.UUID
+	OpenedAt *time.Time
+	ClosedAt *time.Time
+}
+
+// --- My day ------------------------------------------------------------------
+// The branch's open shift, or else the last one that opened.
+func (q *Queries) CountedShift(ctx context.Context, branchID uuid.UUID) (CountedShiftRow, error) {
+	row := q.db.QueryRow(ctx, countedShift, branchID)
+	var i CountedShiftRow
+	err := row.Scan(&i.ID, &i.OpenedAt, &i.ClosedAt)
+	return i, err
+}
+
 const firstTry = `-- name: FirstTry :one
 SELECT first_try_at, query_ref FROM check_tries
 WHERE staff_id = $1 AND client_id = $2
@@ -232,6 +255,55 @@ func (q *Queries) LockTable(ctx context.Context, id uuid.UUID) (uuid.UUID, error
 	var id_2 uuid.UUID
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const myDay = `-- name: MyDay :one
+SELECT count(*)::int AS payments,
+       coalesce(sum(amount_cents) FILTER (WHERE kind = 'bank_checked'), 0)::bigint AS bank_checked_cents,
+       coalesce(sum(amount_cents) FILTER (WHERE kind = 'cash'), 0)::bigint AS cash_cents,
+       coalesce(sum(amount_cents) FILTER (WHERE kind = 'not_checked'), 0)::bigint AS not_checked_cents,
+       coalesce(sum(sales_cents + rounding_cents), 0)::bigint AS sales_cents,
+       coalesce(sum(tip_cents), 0)::bigint AS tips_cents
+FROM payments
+WHERE taken_by = $1 AND branch_id = $2 AND taken_at >= $3::timestamptz
+  AND ($4::timestamptz IS NULL OR taken_at <= $4::timestamptz)
+`
+
+type MyDayParams struct {
+	TakenBy  uuid.UUID
+	BranchID uuid.UUID
+	Since    time.Time
+	Until    *time.Time
+}
+
+type MyDayRow struct {
+	Payments         int32
+	BankCheckedCents int64
+	CashCents        int64
+	NotCheckedCents  int64
+	SalesCents       int64
+	TipsCents        int64
+}
+
+// The payments a person took in a branch in a time. Rounding is the cafe's,
+// and counts with the sales.
+func (q *Queries) MyDay(ctx context.Context, arg MyDayParams) (MyDayRow, error) {
+	row := q.db.QueryRow(ctx, myDay,
+		arg.TakenBy,
+		arg.BranchID,
+		arg.Since,
+		arg.Until,
+	)
+	var i MyDayRow
+	err := row.Scan(
+		&i.Payments,
+		&i.BankCheckedCents,
+		&i.CashCents,
+		&i.NotCheckedCents,
+		&i.SalesCents,
+		&i.TipsCents,
+	)
+	return i, err
 }
 
 const paymentByClient = `-- name: PaymentByClient :one
