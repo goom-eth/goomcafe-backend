@@ -15,6 +15,7 @@
 #   server            the Go core
 #   caddy             HTTPS in front of the server
 #   fake-goomverify   the fake partner API, for payment checks (from B4)
+#   relay             the buzz relay, with the stand-in sender: buzzes are logged, not sent
 
 name: goomcafe-test
 
@@ -35,6 +36,11 @@ x-server: &server
     GOOMCAFE_TRUSTED_PROXY: 172.29.68.10
     # The menu's photos, on the server-data volume (below).
     GOOMCAFE_DATA_DIR: /data
+    # The relay below, as its development cafe: the server reaches it over
+    # this project's private network. relay/README.md says how to send to a
+    # real phone.
+    GOOMCAFE_BUZZ_URL: http://relay:8091
+    GOOMCAFE_BUZZ_KEY: ${GOOMCAFE_TEST_BUZZ_KEY:-dev-buzz-key-for-this-machine-only}
 
 services:
   db:
@@ -99,6 +105,13 @@ services:
     ports:
       # Its switches (/_fake/...) are for testers on this machine only.
       - "127.0.0.1:${GOOMCAFE_TEST_FAKEGV_PORT:-8090}:8090"
+    restart: unless-stopped
+
+  relay:
+    build: ../../relay
+    image: goomcafe-relay:test
+    environment:
+      RELAY_SENDER: ${GOOMCAFE_TEST_RELAY_SENDER:-log}
     restart: unless-stopped
 
 # A fixed range, so that Caddy has a fixed address the server can trust.
