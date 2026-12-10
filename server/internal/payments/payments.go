@@ -8,7 +8,13 @@
 //	POST /api/v1/visits/{visit_id}/discounts         staff     a manager's discount, approved on a waiter's screen
 //	POST /api/v1/visits/{visit_id}/close-unpaid      manager   the guests left without paying
 //	POST /api/v1/payments/{payment_id}/move          manager   a payment taken on the wrong table
+//	POST /api/v1/pay-groups                          staff     tables that pay together
+//	GET  /api/v1/pay-groups/{pay_group_id}           staff     what they owe together
+//	POST /api/v1/pay-groups/{pay_group_id}/undo      staff     they pay alone again
+//	POST /api/v1/pay-groups/{pay_group_id}/checks    staff     pay a group with a bank receipt
+//	POST /api/v1/pay-groups/{pay_group_id}/payments  staff     pay a group in cash, or as "paid, not checked"
 //	GET  /api/v1/me/day                              staff     my sales and my tips in the shift
+//	GET  /api/v1/guest/bill                          guest     the bill, on the guest's phone
 //
 // What holds, whatever the order of the requests:
 //
@@ -23,8 +29,10 @@
 //   - At 0 the visit is settled, in the transaction of the payment that
 //     brought it there, by that payment's taker (Service.Settle).
 //   - The same client_id from the same person is one payment.
-//   - A payment moves once, by two rows that point at it; a move locks both
-//     tables, in the order of their IDs.
+//   - A payment moves once, by two rows that point at it.
+//   - A payment pays a visit alone or a pay group (payee.go). A visit in an
+//     open group is paid only through the group. Several tables are locked
+//     in the order of their IDs.
 //
 // A check answers 200 with what Goom Verify found, and only `verified`
 // changes anything (point 20). Goom Verify is asked outside any
@@ -54,6 +62,11 @@ import (
 const (
 	CodeVisitAlreadySettled      apierr.Code = "visit_already_settled"
 	CodeReceiptNumberAlreadyUsed apierr.Code = "receipt_number_already_used"
+	CodeVisitInPayGroup          apierr.Code = "visit_in_pay_group"
+	CodePayGroupAlreadyPaid      apierr.Code = "pay_group_already_paid"
+	// CodeVisitNotOpen answers a guest's phone that sees no visit. Package
+	// service answers it too: the contract has one list of codes.
+	CodeVisitNotOpen apierr.Code = "visit_not_open"
 )
 
 // The kinds of events of this package, as the contract lists them.
@@ -69,10 +82,13 @@ const (
 	actionDiscount     = "discount.given"
 	actionUnpaid       = "visit.closed_unpaid"
 	actionMoved        = "payment.moved"
+	actionGroupMade    = "pay_group.made"
+	actionGroupUndone  = "pay_group.undone"
 
 	thingVisit    = "visit"
 	thingDiscount = "discount"
 	thingPayment  = "payment"
+	thingPayGroup = "pay_group"
 )
 
 // maxReason is the longest reason of a discount, a move or a visit closed
@@ -96,6 +112,11 @@ const (
 	visitOpen    = "open"
 	visitBill    = "bill"
 	visitSettled = "settled"
+
+	groupOpen         = "open"
+	groupSettled      = "settled"
+	groupClosedUnpaid = "closed_unpaid"
+	groupUndone       = "undone"
 )
 
 // A waiter's checks are limited, so that one phone cannot use up the
@@ -160,12 +181,18 @@ func New(database *db.DB, log *audit.Log, ev *events.Log, svc Service, approver 
 // Register adds the routes.
 func (p *Payments) Register(api *access.Router) {
 	api.Get(access.Staff, "/visits/{visit_id}/bill", p.getBill)
-	api.Post(access.Staff, "/visits/{visit_id}/checks", p.check)
-	api.Post(access.Staff, "/visits/{visit_id}/payments", p.payByHand)
+	api.Post(access.Staff, "/visits/{visit_id}/checks", p.check(visitPayee))
+	api.Post(access.Staff, "/visits/{visit_id}/payments", p.payByHand(visitPayee))
 	api.Put(access.Staff, "/visits/{visit_id}/printed-receipt", p.savePrintedReceipt)
 	api.Post(access.Staff, "/visits/{visit_id}/discounts", p.giveDiscount)
 	api.Post(access.Manager, "/visits/{visit_id}/close-unpaid", p.closeUnpaid)
 	api.Post(access.Manager, "/payments/{payment_id}/move", p.movePayment)
+	api.Post(access.Staff, "/pay-groups", p.makePayGroup)
+	api.Get(access.Staff, "/pay-groups/{pay_group_id}", p.getPayGroup)
+	api.Post(access.Staff, "/pay-groups/{pay_group_id}/undo", p.undoPayGroup)
+	api.Post(access.Staff, "/pay-groups/{pay_group_id}/checks", p.check(groupPayee))
+	api.Post(access.Staff, "/pay-groups/{pay_group_id}/payments", p.payByHand(groupPayee))
+	api.Get(access.Guest, "/guest/bill", p.guestBill)
 	api.Get(access.Staff, "/me/day", p.myDay)
 }
 
@@ -202,7 +229,7 @@ type MoveInfo struct {
 
 func payment(row paymentsdb.Payment) Payment {
 	out := Payment{
-		ID: row.ID, VisitID: &row.VisitID, Kind: row.Kind,
+		ID: row.ID, VisitID: row.VisitID, PayGroupID: row.PayGroupID, Kind: row.Kind,
 		AmountCents: row.AmountCents, SalesCents: row.SalesCents, RoundingCents: row.RoundingCents, TipCents: row.TipCents,
 		Bank: row.Bank, Reference: row.Reference, PaidAt: row.PaidAt, PayerName: row.PayerName,
 		TakenBy: row.TakenBy, TakenAt: row.TakenAt,

@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.5.3
+  version: 0.5.4
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -3035,7 +3035,7 @@ paths:
         |---|---|---|
         | 409 | `conflict` | The payment was already moved, is itself a row of a move, or belongs to a pay group; or the visit it leaves was settled, would owe again, and its table opened another visit since |
         | 409 | `visit_already_settled` | `to_visit_id` is already paid, or closed unpaid |
-        | 409 | `visit_in_pay_group` | `to_visit_id` pays with its group |
+        | 409 | `visit_in_pay_group` | `to_visit_id`, or the visit the payment is on, pays with its group |
       requestBody:
         required: true
         content:
@@ -3487,7 +3487,9 @@ paths:
         | `printed_receipt.saved` | `visit` | A visit's printed receipt was saved, or replaced. `details` holds its number, total and difference from the order, before and after |
         | `discount.given` | `discount` | A manager or the owner gave a discount, written in their name; on a waiter's screen `details.asked_by` is the waiter. `details` holds the visit, the item, the amount, the percent and the reason |
         | `payment.moved` | `payment` | A manager moved a payment. `details` holds the two visits, the amount and the reason |
-        | `visit.closed_unpaid` | `visit` | A manager closed a visit whose guests left without paying. `details` holds the reason and what it still owed |
+        | `visit.closed_unpaid` | `visit` | A manager closed a visit whose guests left without paying. `details` holds the reason and what it still owed; in a pay group, one entry for each of its visits, with `details.pay_group_id` |
+        | `pay_group.made` | `pay_group` | A waiter merged tables to pay together. `details` holds the visits and the tables' numbers |
+        | `pay_group.undone` | `pay_group` | The tables went back to paying alone |
       parameters:
         - $ref: "#/components/parameters/AuditLimit"
         - $ref: "#/components/parameters/AuditBefore"
@@ -6237,7 +6239,10 @@ components:
           type: string
           format: uuid
           nullable: true
-          description: The open pay group it is in. Its payments then go through the group
+          description: |
+            The pay group it pays with, open or closed; `null` when it is in none, or its
+            group was undone. While the group is open, its payments go through the group.
+            Once the group is settled, `due_cents` is 0.
         items_cents:
           type: integer
           format: int64
@@ -6699,8 +6704,10 @@ components:
 
     PayGroupState:
       type: string
-      enum: [open, settled, undone]
-      description: "`settled` at 0, when its visits are; `undone` when the tables went back to paying alone"
+      enum: [open, settled, closed_unpaid, undone]
+      description: |
+        `settled` at 0, when its visits are; `closed_unpaid` when a manager closed its
+        tables unpaid; `undone` when the tables went back to paying alone.
 
     PayGroup:
       type: object

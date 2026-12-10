@@ -15,7 +15,6 @@ import (
 	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/goomverify"
 	"goomcafe.et/server/internal/payments/paymentsdb"
-	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/actor"
 	"goomcafe.et/server/internal/platform/apierr"
 	"goomcafe.et/server/internal/platform/db"
@@ -115,28 +114,32 @@ func (c aCheck) firstTry(ctx context.Context, q *paymentsdb.Queries, by uuid.UUI
 	return row.FirstTryAt, true, nil
 }
 
-// check is POST /visits/{visit_id}/checks.
-func (p *Payments) check(w http.ResponseWriter, r *http.Request) error {
+// check is POST /visits/{visit_id}/checks, and the same for a pay group:
+// find reads the payee.
+func (p *Payments) check(find finder) httpx.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		ctx := r.Context()
+		var body receiptCheck
+		if err := httpx.DecodeJSON(w, r, &body); err != nil {
+			return err
+		}
+		c, err := body.read()
+		if err != nil {
+			return err
+		}
+		pe, err := find(ctx, paymentsdb.New(p.db), r)
+		if err != nil {
+			return err
+		}
+		return p.checkFor(w, r, pe, c)
+	}
+}
+
+// checkFor checks a receipt, for the payee.
+func (p *Payments) checkFor(w http.ResponseWriter, r *http.Request, pe payee, c aCheck) error {
 	ctx := r.Context()
 	by := actor.Must(ctx).StaffID
-	id, err := access.PathID(r, "visit_id")
-	if err != nil {
-		return err
-	}
-	var body receiptCheck
-	if err := httpx.DecodeJSON(w, r, &body); err != nil {
-		return err
-	}
-	c, err := body.read()
-	if err != nil {
-		return err
-	}
-
 	q := paymentsdb.New(p.db)
-	v, err := findVisit(ctx, q, id)
-	if err != nil {
-		return err
-	}
 	// The same receipt again, once it paid: its payment.
 	switch pay, err := q.PaymentByClient(ctx, paymentsdb.PaymentByClientParams{TakenBy: by, ClientID: c.clientID}); {
 	case err == nil:
@@ -144,10 +147,10 @@ func (p *Payments) check(w http.ResponseWriter, r *http.Request) error {
 	case !db.IsNoRows(err):
 		return err
 	}
-	if !payable(v.State) {
-		return alreadySettled()
+	if err := pe.refusal(ctx, q); err != nil {
+		return err
 	}
-	if err := c.checkBanks(ctx, q, v.BranchID); err != nil {
+	if err := c.checkBanks(ctx, q, pe.branchID); err != nil {
 		return err
 	}
 	now := p.now()
@@ -163,28 +166,28 @@ func (p *Payments) check(w http.ResponseWriter, r *http.Request) error {
 	if again && now.Sub(first) < firstTryLasts {
 		scanned = &first
 	}
-	answer, found := p.ask(ctx, v.BranchID, c, scanned)
+	answer, found := p.ask(ctx, pe.branchID, c, scanned)
 	try := paymentsdb.AddTryParams{
-		BranchID: v.BranchID, VisitID: v.ID, StaffID: by, ClientID: c.clientID, Bank: c.bank,
-		FromBank: orNil(c.fromBank), Channel: c.channel, QueryRef: c.queryRef, Result: answer.Result,
+		BranchID: pe.branchID, VisitID: pe.visitID(), PayGroupID: pe.groupID(), StaffID: by, ClientID: c.clientID,
+		Bank: c.bank, FromBank: orNil(c.fromBank), Channel: c.channel, QueryRef: c.queryRef, Result: answer.Result,
 		FirstTryAt: first, At: p.now(),
 	}
 	if answer.Result != string(goomverify.Verified) {
 		if err := q.AddTry(ctx, try); err != nil {
 			return err
 		}
-		return p.answerFound(ctx, w, v.ID, answer)
+		return p.answerFound(ctx, w, pe, answer)
 	}
 
-	out, err := p.pay(ctx, v, c, found, try)
+	out, err := p.pay(ctx, pe, c, found, try)
 	switch {
 	case err != nil:
 		return err
-	case out.closed:
-		return alreadySettled()
+	case out.refused != nil:
+		return out.refused
 	case out.used != nil:
 		answer.Result, answer.AlreadyUsed = resultAlreadyUsed, out.used
-		return p.answerFound(ctx, w, v.ID, answer)
+		return p.answerFound(ctx, w, pe, answer)
 	}
 	return p.answerPaid(ctx, w, out.payment)
 }
@@ -247,21 +250,21 @@ func whenOld(found goomverify.CheckResult) *time.Time {
 type paid struct {
 	payment paymentsdb.Payment // the payment it made, or made before
 	used    *AlreadyUsed       // or where it already paid
-	closed  bool               // or the visit closed while Goom Verify was asked
+	refused error              // or why the payee could no longer be paid, once Goom Verify answered
 }
 
-// pay saves a verified receipt's payment, with the table locked: the
+// pay saves a verified receipt's payment, with the tables locked: the
 // receipt is taken, then the payment, and the try with it.
-func (p *Payments) pay(ctx context.Context, v visit, c aCheck, found goomverify.CheckResult, try paymentsdb.AddTryParams) (paid, error) {
+func (p *Payments) pay(ctx context.Context, pe payee, c aCheck, found goomverify.CheckResult, try paymentsdb.AddTryParams) (paid, error) {
 	var out paid
 	err := p.db.InTx(ctx, func(tx db.Tx) error {
 		q := paymentsdb.New(tx)
-		ok, err := lockPayable(ctx, q, v)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			out.closed = true
+		if err := lockPayable(ctx, q, pe); err != nil {
+			var refused *apierr.Error
+			if !errors.As(err, &refused) {
+				return err
+			}
+			out.refused = err
 			return q.AddTry(ctx, try)
 		}
 
@@ -274,8 +277,8 @@ func (p *Payments) pay(ctx context.Context, v visit, c aCheck, found goomverify.
 			return p.used(ctx, q, c, found, try, &out)
 		}
 		var made []events.Event
-		out.payment, made, err = p.take(ctx, tx, v, paymentsdb.AddPaymentParams{
-			ID: id, BranchID: v.BranchID, VisitID: v.ID, Kind: kindBankChecked, ClientID: &c.clientID,
+		out.payment, made, err = p.take(ctx, tx, pe, paymentsdb.AddPaymentParams{
+			ID: id, BranchID: pe.branchID, Kind: kindBankChecked, ClientID: &c.clientID,
 			AmountCents: found.AmountCents, Bank: &c.bank, Reference: &found.Reference, PaidAt: found.PaidAt,
 			PayerName: orNil(found.PayerName), TakenBy: try.StaffID, TakenAt: try.At,
 		}, eventPaymentMade)
@@ -311,26 +314,25 @@ func (p *Payments) used(ctx context.Context, q *paymentsdb.Queries, c aCheck, fo
 	return q.AddTry(ctx, try)
 }
 
-// answerPaid answers a receipt's payment: verified, and what its visit
-// owes now.
+// answerPaid answers a receipt's payment: verified, and what its visit or
+// group owes now.
 func (p *Payments) answerPaid(ctx context.Context, w http.ResponseWriter, pay paymentsdb.Payment) error {
-	b, err := p.readBill(ctx, pay.VisitID)
+	due, settled, err := p.left(ctx, pay.VisitID, pay.PayGroupID)
 	if err != nil {
 		return err
 	}
 	out := payment(pay)
-	return httpx.JSON(w, http.StatusOK, CheckAnswer{
-		Result: string(goomverify.Verified), Payment: &out, DueCents: b.DueCents, Settled: b.State == visitSettled,
-	})
+	return httpx.JSON(w, http.StatusOK, CheckAnswer{Result: string(goomverify.Verified), Payment: &out, DueCents: due, Settled: settled})
 }
 
-// answerFound answers a check that saved nothing, with what the visit owes.
-func (p *Payments) answerFound(ctx context.Context, w http.ResponseWriter, visit uuid.UUID, answer CheckAnswer) error {
-	b, err := p.readBill(ctx, visit)
+// answerFound answers a check that saved nothing, with what the payee
+// owes.
+func (p *Payments) answerFound(ctx context.Context, w http.ResponseWriter, pe payee, answer CheckAnswer) error {
+	due, _, err := p.left(ctx, pe.visitID(), pe.groupID())
 	if err != nil {
 		return err
 	}
-	answer.DueCents = b.DueCents
+	answer.DueCents = due
 	return httpx.JSON(w, http.StatusOK, answer)
 }
 

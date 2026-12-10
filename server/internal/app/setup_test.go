@@ -487,6 +487,17 @@ func TestSettingUpACafe(t *testing.T) {
 	if discounted.DueCents != 6000 {
 		t.Errorf("after the discount, %d owed", discounted.DueCents)
 	}
+	// The guest's page shows the bill, and where to pay.
+	var guestBill struct {
+		DueCents int `json:"due_cents"`
+		Accounts []struct {
+			Bank string `json:"bank"`
+		} `json:"accounts"`
+	}
+	api.ok(guest, "GET", "/guest/bill", nil, 200).decode(&guestBill)
+	if guestBill.DueCents != 6000 || len(guestBill.Accounts) == 0 {
+		t.Errorf("the guest's bill: %+v", guestBill)
+	}
 	// 100 paid with telebirr: a tip of 40, Dawit's. The visit closes, and
 	// the guest's page says so.
 	partner.Answer(partnertest.Verified(10000, "telebirr", "CK11SETUP1"))
@@ -566,6 +577,23 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("closing table 5 unpaid: %+v", unpaid)
 	}
 
+	// --- Tables 9 and 10 pay together (GOO-5) ---------------------------------
+	var together struct {
+		ID          string `json:"id"`
+		BilledCents int    `json:"billed_cents"`
+	}
+	api.ok(dawitIn, "POST", "/pay-groups", map[string]any{"visit_ids": []string{byMouth(table[9]), byMouth(table[10])}}, 201).
+		decode(&together)
+	var paidTogether struct {
+		Settled bool `json:"settled"`
+	}
+	api.ok(dawitIn, "POST", "/pay-groups/"+together.ID+"/payments", map[string]any{
+		"client_id": uuid.NewString(), "kind": "cash", "amount_cents": 6400,
+	}, 201).decode(&paidTogether)
+	if together.BilledCents != 6400 || !paidTogether.Settled {
+		t.Errorf("paying together: %+v, then %+v", together, paidTogether)
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -609,7 +637,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"shift.created", "shift.assignments_set", "shift.opened",
 		"menu_item.sold_out", "order_item.cancelled", "request.cleared",
 		"bank_accounts.replaced",
-		"discount.given", "payment.moved", "visit.closed_unpaid",
+		"discount.given", "payment.moved", "visit.closed_unpaid", "pay_group.made",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -635,14 +663,14 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (9), its areas and tables (19), its menu (5), its
-	// shifts (9), its service (3) and its payments (3). The shared menu
+	// shifts (9), its service (3) and its payments (4). The shared menu
 	// belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 57 {
-		t.Errorf("Bole's log has %d entries, want 57: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 58 {
+		t.Errorf("Bole's log has %d entries, want 58: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

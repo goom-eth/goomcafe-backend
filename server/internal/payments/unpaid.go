@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"goomcafe.et/server/internal/audit"
+	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/payments/paymentsdb"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/actor"
@@ -19,8 +20,9 @@ type closeUnpaidBody struct {
 
 // closeUnpaid is POST /visits/{visit_id}/close-unpaid: the guests left
 // without paying. The visit is kept as closed_unpaid, with what it still
-// owed, and is never counted as paid; its call and "bill please" end. It is
-// audited with the reason.
+// owed, and is never counted as paid; its call and "bill please" end. A
+// visit in an open pay group closes with the whole group, whose payments
+// stay. Each visit closed is audited with the reason.
 func (p *Payments) closeUnpaid(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	by := actor.Must(ctx).StaffID
@@ -46,27 +48,36 @@ func (p *Payments) closeUnpaid(w http.ResponseWriter, r *http.Request) error {
 	}
 	err = p.db.InTx(ctx, func(tx db.Tx) error {
 		q := paymentsdb.New(tx)
-		ok, err := lockPayable(ctx, q, visit)
+		pe, err := lockOwn(ctx, q, visit)
 		if err != nil {
 			return err
 		}
-		if !ok {
-			return alreadySettled()
+		var made []events.Event
+		for _, v := range pe.visits {
+			b, err := ownBill(ctx, q, v)
+			if err != nil {
+				return err
+			}
+			closed, err := p.service.CloseUnpaid(ctx, tx, v.ID, by)
+			if err != nil {
+				return err
+			}
+			made = append(made, closed...)
+			details := audit.Details{"reason": reason, "due_cents": b.DueCents}
+			if pe.group != nil {
+				details["pay_group_id"] = pe.group.ID
+			}
+			err = p.audit.Record(ctx, tx, audit.Entry{
+				Action: actionUnpaid, ThingType: thingVisit, ThingID: v.ID, BranchID: v.BranchID, Details: details,
+			})
+			if err != nil {
+				return err
+			}
 		}
-		b, err := workOut(ctx, q, visit)
-		if err != nil {
-			return err
-		}
-		made, err := p.service.CloseUnpaid(ctx, tx, visit.ID, by)
-		if err != nil {
-			return err
-		}
-		err = p.audit.Record(ctx, tx, audit.Entry{
-			Action: actionUnpaid, ThingType: thingVisit, ThingID: visit.ID, BranchID: visit.BranchID,
-			Details: audit.Details{"reason": reason, "due_cents": b.DueCents},
-		})
-		if err != nil {
-			return err
+		if pe.group != nil {
+			if err := q.CloseGroup(ctx, paymentsdb.CloseGroupParams{State: groupClosedUnpaid, ID: pe.group.ID}); err != nil {
+				return err
+			}
 		}
 		return p.record(ctx, tx, made)
 	})

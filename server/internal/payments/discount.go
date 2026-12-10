@@ -101,12 +101,9 @@ func (p *Payments) giveDiscount(w http.ResponseWriter, r *http.Request) error {
 
 	err = p.db.InTx(ctx, func(tx db.Tx) error {
 		q := paymentsdb.New(tx)
-		ok, err := lockPayable(ctx, q, visit)
+		pe, err := lockOwn(ctx, q, visit)
 		if err != nil {
 			return err
-		}
-		if !ok {
-			return alreadySettled()
 		}
 		switch _, err := q.PrintedReceipt(ctx, visit.ID); {
 		case err == nil:
@@ -140,7 +137,7 @@ func (p *Payments) giveDiscount(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		made, err := p.billChanged(ctx, tx, visit, givenBy)
+		made, err := p.billChanged(ctx, tx, pe, givenBy)
 		if err != nil {
 			return err
 		}

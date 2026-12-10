@@ -1,13 +1,11 @@
 package payments
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/google/uuid"
 
 	"goomcafe.et/server/internal/payments/paymentsdb"
-	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/actor"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/httpx"
@@ -39,18 +37,35 @@ type PaymentAnswer struct {
 	Settled  bool    `json:"settled"`
 }
 
-// payByHand is POST /visits/{visit_id}/payments.
-func (p *Payments) payByHand(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	by := actor.Must(ctx).StaffID
-	id, err := access.PathID(r, "visit_id")
-	if err != nil {
-		return err
+// payByHand is POST /visits/{visit_id}/payments, and the same for a pay
+// group: find reads the payee.
+func (p *Payments) payByHand(find finder) httpx.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		var body paymentCreate
+		if err := httpx.DecodeJSON(w, r, &body); err != nil {
+			return err
+		}
+		client, err := body.read()
+		if err != nil {
+			return err
+		}
+		ctx := r.Context()
+		q := paymentsdb.New(p.db)
+		pe, err := find(ctx, q, r)
+		if err != nil {
+			return err
+		}
+		if body.Kind == kindNotChecked {
+			if err := (aCheck{bank: body.Bank}).checkBanks(ctx, q, pe.branchID); err != nil {
+				return err
+			}
+		}
+		return p.byHandFor(w, r, pe, body, client)
 	}
-	var body paymentCreate
-	if err := httpx.DecodeJSON(w, r, &body); err != nil {
-		return err
-	}
+}
+
+// read checks a payment by hand, and returns its client_id.
+func (body paymentCreate) read() (uuid.UUID, error) {
 	var v valid.Fields
 	client := v.ID("client_id", body.ClientID, "the payment, made by the phone")
 	switch body.Kind {
@@ -68,31 +83,23 @@ func (p *Payments) payByHand(w http.ResponseWriter, r *http.Request) error {
 	if body.AmountCents < 1 {
 		v.Add("amount_cents", "out_of_range", "What was received, in cents: at least 1.")
 	}
-	if err := v.Err(); err != nil {
-		return err
-	}
+	return client, v.Err()
+}
 
-	q := paymentsdb.New(p.db)
-	visit, err := findVisit(ctx, q, id)
-	if err != nil {
-		return err
-	}
-	if body.Kind == kindNotChecked {
-		if err := (aCheck{bank: body.Bank}).checkBanks(ctx, q, visit.BranchID); err != nil {
-			return err
-		}
-	}
-
+// byHandFor takes a payment by hand, for the payee.
+func (p *Payments) byHandFor(w http.ResponseWriter, r *http.Request, pe payee, body paymentCreate, client uuid.UUID) error {
+	ctx := r.Context()
+	by := actor.Must(ctx).StaffID
 	var row paymentsdb.Payment
 	again := false
-	err = p.db.InTx(ctx, func(tx db.Tx) error {
+	err := p.db.InTx(ctx, func(tx db.Tx) error {
 		q := paymentsdb.New(tx)
-		ok, err := lockPayable(ctx, q, visit)
-		if err != nil {
+		if err := pe.lock(ctx, q); err != nil {
 			return err
 		}
 		// The same payment again: the first one. It is looked for with the
-		// table locked, so that two sends of one payment cannot both save.
+		// tables locked, so that two sends of one payment cannot both save.
+		var err error
 		switch row, err = q.PaymentByClient(ctx, paymentsdb.PaymentByClientParams{TakenBy: by, ClientID: client}); {
 		case err == nil:
 			again = true
@@ -100,11 +107,11 @@ func (p *Payments) payByHand(w http.ResponseWriter, r *http.Request) error {
 		case !db.IsNoRows(err):
 			return err
 		}
-		if !ok {
-			return alreadySettled()
+		if err := pe.refusal(ctx, q); err != nil {
+			return err
 		}
-		pay, made, err := p.take(ctx, tx, visit, paymentsdb.AddPaymentParams{
-			ID: uuid.New(), BranchID: visit.BranchID, VisitID: visit.ID, Kind: body.Kind, ClientID: &client,
+		pay, made, err := p.take(ctx, tx, pe, paymentsdb.AddPaymentParams{
+			ID: uuid.New(), BranchID: pe.branchID, Kind: body.Kind, ClientID: &client,
 			AmountCents: body.AmountCents, Bank: orNil(body.Bank), TakenBy: by, TakenAt: p.now(),
 		}, eventPaymentMade)
 		if err != nil {
@@ -120,14 +127,9 @@ func (p *Payments) payByHand(w http.ResponseWriter, r *http.Request) error {
 	if again {
 		status = http.StatusOK
 	}
-	return p.answerPayment(ctx, w, status, row)
-}
-
-// answerPayment answers a payment by hand, and what its visit owes now.
-func (p *Payments) answerPayment(ctx context.Context, w http.ResponseWriter, status int, row paymentsdb.Payment) error {
-	b, err := p.readBill(ctx, row.VisitID)
+	due, settled, err := p.left(ctx, row.VisitID, row.PayGroupID)
 	if err != nil {
 		return err
 	}
-	return httpx.JSON(w, status, PaymentAnswer{Payment: payment(row), DueCents: b.DueCents, Settled: b.State == visitSettled})
+	return httpx.JSON(w, status, PaymentAnswer{Payment: payment(row), DueCents: due, Settled: settled})
 }
