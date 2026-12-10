@@ -98,6 +98,7 @@ const (
 	eventRequestEnded   = "request.ended"
 	eventTablesChanged  = "tables.changed"
 	eventMenuChanged    = "menu.changed"
+	eventVisitSettled   = "visit.settled"
 )
 
 // The states, as the database and the contract name them.

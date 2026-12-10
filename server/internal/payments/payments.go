@@ -1,0 +1,217 @@
+// Package payments is paying for a visit: its bill, worked out and never
+// stored, and the payments that settle it (phase B4).
+//
+//	GET  /api/v1/visits/{visit_id}/bill     staff   what the table owes, and how
+//	POST /api/v1/visits/{visit_id}/checks   staff   pay with a bank receipt, checked through Goom Verify
+//
+// What holds, whatever the order of the requests:
+//
+//   - A payment's amount is its sales part, its rounding and its tip
+//     (package money, and a constraint). A payment is never changed.
+//   - A receipt pays once in the whole cafe (used_receipts). Of two checks
+//     of one receipt at the same moment, one pays; the other is told it is
+//     already used.
+//   - A payment locks its table first, as every change of live service
+//     does, so that the payments and the orders of a table follow each
+//     other, and what is due is worked out from what is there.
+//   - At 0 the visit is settled, in the transaction of the payment that
+//     brought it there, by that payment's taker (Service.Settle).
+//   - The same client_id from the same person is one payment.
+//
+// A check answers 200 with what Goom Verify found, and only `verified`
+// changes anything (point 20). Goom Verify is asked outside any
+// transaction, so that no lock waits on a bank.
+package payments
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+
+	"goomcafe.et/server/internal/events"
+	"goomcafe.et/server/internal/goomverify"
+	"goomcafe.et/server/internal/payments/paymentsdb"
+	"goomcafe.et/server/internal/platform/access"
+	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/clock"
+	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/platform/ratelimit"
+)
+
+// The error codes of this package. They are in the API contract.
+const CodeVisitAlreadySettled apierr.Code = "visit_already_settled"
+
+// The kind of event of this package, as the contract lists it.
+const eventPaymentMade = "payment.made"
+
+// The results of a check that are the cafe's own; the others are Goom
+// Verify's (goomverify.Result).
+const (
+	resultAlreadyUsed = "already_used"
+	resultChecksOff   = "checks_off"
+	resultOverLimit   = "over_limit"
+	resultUnreachable = "unreachable"
+)
+
+// The kinds of payment, and the visit's states, as the database and the
+// contract name them.
+const (
+	kindBankChecked = "bank_checked"
+
+	visitOpen    = "open"
+	visitBill    = "bill"
+	visitSettled = "settled"
+)
+
+// A waiter's checks are limited, so that one phone cannot use up the
+// cafe's hourly allowance at Goom Verify: a few in a row, after "try
+// again", then four a minute.
+const (
+	checksPerMinute = 4
+	checksBurst     = 6
+)
+
+// Service is what paying needs of live service, which owns the tables'
+// visits and their requests. app gives it *service.Service.
+type Service interface {
+	// Audience is who is told of a change of the visit at the table.
+	Audience(ctx context.Context, tx db.Tx, table, visit uuid.UUID) (events.Audience, error)
+	// Settle closes a visit that owes nothing, paid by by, and returns its
+	// events, for the caller to record last.
+	Settle(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error)
+}
+
+// Payments serves paying.
+type Payments struct {
+	db      *db.DB
+	events  *events.Log
+	service Service
+	gv      *goomverify.Client
+	log     *slog.Logger
+	clock   clock.Clock
+	// perWaiter limits each person's checks.
+	perWaiter *ratelimit.Limiter
+}
+
+// New returns paying. gv is Goom Verify, or nil when the server has no
+// address for it: every check then answers checks_off. c may be nil for
+// the system clock.
+func New(database *db.DB, ev *events.Log, svc Service, gv *goomverify.Client, logger *slog.Logger, c clock.Clock) *Payments {
+	if c == nil {
+		c = clock.System()
+	}
+	return &Payments{
+		db: database, events: ev, service: svc, gv: gv, log: logger, clock: c,
+		perWaiter: ratelimit.NewLimiter(c, checksPerMinute, checksBurst),
+	}
+}
+
+// Register adds the routes.
+func (p *Payments) Register(api *access.Router) {
+	api.Get(access.Staff, "/visits/{visit_id}/bill", p.getBill)
+	api.Post(access.Staff, "/visits/{visit_id}/checks", p.check)
+}
+
+// now is the clock's time, as the database keeps it: to the microsecond, so
+// that what is answered and what is read back later are the same.
+func (p *Payments) now() time.Time { return p.clock.Now().Truncate(time.Microsecond) }
+
+// Payment matches the Payment schema in contract/openapi.yaml.
+type Payment struct {
+	ID            uuid.UUID  `json:"id"`
+	VisitID       *uuid.UUID `json:"visit_id"`
+	PayGroupID    *uuid.UUID `json:"pay_group_id"`
+	Kind          string     `json:"kind"`
+	AmountCents   int64      `json:"amount_cents"`
+	SalesCents    int64      `json:"sales_cents"`
+	RoundingCents int64      `json:"rounding_cents"`
+	TipCents      int64      `json:"tip_cents"`
+	Bank          *string    `json:"bank"`
+	Reference     *string    `json:"reference"`
+	PaidAt        *time.Time `json:"paid_at"`
+	PayerName     *string    `json:"payer_name"`
+	TakenBy       uuid.UUID  `json:"taken_by"`
+	TakenAt       time.Time  `json:"taken_at"`
+	Move          *MoveInfo  `json:"move"`
+}
+
+// MoveInfo matches the PaymentMoveInfo schema: on the two rows of a move.
+type MoveInfo struct {
+	PaymentID uuid.UUID `json:"payment_id"`
+	By        uuid.UUID `json:"by"`
+	At        time.Time `json:"at"`
+	Reason    string    `json:"reason"`
+}
+
+func payment(row paymentsdb.Payment) Payment {
+	return Payment{
+		ID: row.ID, VisitID: &row.VisitID, Kind: row.Kind,
+		AmountCents: row.AmountCents, SalesCents: row.SalesCents, RoundingCents: row.RoundingCents, TipCents: row.TipCents,
+		Bank: row.Bank, Reference: row.Reference, PaidAt: row.PaidAt, PayerName: row.PayerName,
+		TakenBy: row.TakenBy, TakenAt: row.TakenAt,
+	}
+}
+
+// Bill matches the Bill schema.
+type Bill struct {
+	VisitID           uuid.UUID       `json:"visit_id"`
+	TableID           uuid.UUID       `json:"table_id"`
+	TableNumber       int32           `json:"table_number"`
+	State             string          `json:"state"`
+	PayGroupID        *uuid.UUID      `json:"pay_group_id"`
+	ItemsCents        int64           `json:"items_cents"`
+	Discounts         []Discount      `json:"discounts"`
+	DiscountCents     int64           `json:"discount_cents"`
+	PrintedReceipt    *PrintedReceipt `json:"printed_receipt"`
+	AfterReceiptCents int64           `json:"after_receipt_cents"`
+	BilledCents       int64           `json:"billed_cents"`
+	VATCents          int64           `json:"vat_cents"`
+	Payments          []Payment       `json:"payments"`
+	PaidCents         int64           `json:"paid_cents"`
+	DueCents          int64           `json:"due_cents"`
+}
+
+// Discount matches the Discount schema. Discounts come with GOO-146.
+type Discount struct {
+	ID          uuid.UUID  `json:"id"`
+	OrderItemID *uuid.UUID `json:"order_item_id"`
+	AmountCents int64      `json:"amount_cents"`
+	Percent     *int32     `json:"percent"`
+	Reason      string     `json:"reason"`
+	GivenBy     uuid.UUID  `json:"given_by"`
+	GivenAt     time.Time  `json:"given_at"`
+}
+
+// PrintedReceipt matches the PrintedReceipt schema. It comes with GOO-145.
+type PrintedReceipt struct {
+	Number          string    `json:"number"`
+	TotalCents      int64     `json:"total_cents"`
+	ReadTotalCents  *int64    `json:"read_total_cents"`
+	Edited          bool      `json:"edited"`
+	OrderCents      int64     `json:"order_cents"`
+	DifferenceCents int64     `json:"difference_cents"`
+	SavedBy         uuid.UUID `json:"saved_by"`
+	SavedAt         time.Time `json:"saved_at"`
+}
+
+// CheckAnswer matches the CheckAnswer schema.
+type CheckAnswer struct {
+	Result            string       `json:"result"`
+	Payment           *Payment     `json:"payment"`
+	DueCents          int64        `json:"due_cents"`
+	Settled           bool         `json:"settled"`
+	AlreadyUsed       *AlreadyUsed `json:"already_used"`
+	PaidAt            *time.Time   `json:"paid_at"`
+	LandedBank        *string      `json:"landed_bank"`
+	Message           *string      `json:"message"`
+	RetryAfterSeconds *int         `json:"retry_after_seconds"`
+}
+
+// AlreadyUsed matches the AlreadyUsed schema: where a receipt paid.
+type AlreadyUsed struct {
+	At          time.Time `json:"at"`
+	TableNumber int32     `json:"table_number"`
+	BranchName  string    `json:"branch_name"`
+}

@@ -385,3 +385,19 @@ UPDATE table_visits
 SET state = 'bill', bill_asked_at = coalesce(bill_asked_at, @now::timestamptz)
 WHERE id = @id AND state IN ('open', 'bill')
 RETURNING *;
+
+-- --- Paying (package payments, through Settle) ---------------------------------
+
+-- name: SettleVisit :one
+UPDATE table_visits
+SET state = 'settled', closed_at = @now::timestamptz
+WHERE id = @id AND state IN ('open', 'bill')
+RETURNING *;
+
+-- name: EndVisitRequests :many
+-- A settled visit's call and "bill please" end. Its orders that wait keep
+-- their requests: confirming one opens the table's next visit.
+UPDATE requests
+SET state = 'ended', ended_at = @now::timestamptz, end_reason = 'settled', ended_by = @ended_by::uuid
+WHERE visit_id = @visit_id::uuid AND kind IN ('call', 'bill') AND state <> 'ended'
+RETURNING id;

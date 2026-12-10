@@ -90,8 +90,9 @@ These are the decisions that are expensive to change later. Each has its reason.
   declares a small interface for what it needs, and `app` passes the other feature in.
   Today: `tables` and `staff` ask `shifts` to take a table or a person off
   (`tables.Shifts`, `staff.Shifts`), and `shifts` tells `service` when who serves which
-  table changed, so that open requests follow (`shifts.Service`). Each call is the last
-  step of the caller's transaction.
+  table changed, so that open requests follow (`shifts.Service`); `payments` asks `service`
+  who is told about a visit, and to settle a visit that owes nothing (`payments.Service`).
+  Each call is the last step of the caller's transaction.
 - A feature may also follow another through the events, after the fact: `buzz` reads the
   events in order, from a cursor of its own, and decides the buzzes from them. Nothing
   waits for a buzz.

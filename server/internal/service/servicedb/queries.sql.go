@@ -733,6 +733,41 @@ func (q *Queries) EndRequest(ctx context.Context, arg EndRequestParams) (Request
 	return i, err
 }
 
+const endVisitRequests = `-- name: EndVisitRequests :many
+UPDATE requests
+SET state = 'ended', ended_at = $1::timestamptz, end_reason = 'settled', ended_by = $2::uuid
+WHERE visit_id = $3::uuid AND kind IN ('call', 'bill') AND state <> 'ended'
+RETURNING id
+`
+
+type EndVisitRequestsParams struct {
+	Now     time.Time
+	EndedBy uuid.UUID
+	VisitID uuid.UUID
+}
+
+// A settled visit's call and "bill please" end. Its orders that wait keep
+// their requests: confirming one opens the table's next visit.
+func (q *Queries) EndVisitRequests(ctx context.Context, arg EndVisitRequestsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, endVisitRequests, arg.Now, arg.EndedBy, arg.VisitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getOrder = `-- name: GetOrder :one
 SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at FROM orders WHERE id = $1
 `
@@ -1620,6 +1655,36 @@ func (q *Queries) RouteRequests(ctx context.Context, branchID uuid.UUID) ([]uuid
 		return nil, err
 	}
 	return items, nil
+}
+
+const settleVisit = `-- name: SettleVisit :one
+
+UPDATE table_visits
+SET state = 'settled', closed_at = $1::timestamptz
+WHERE id = $2 AND state IN ('open', 'bill')
+RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at
+`
+
+type SettleVisitParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+// --- Paying (package payments, through Settle) ---------------------------------
+func (q *Queries) SettleVisit(ctx context.Context, arg SettleVisitParams) (TableVisit, error) {
+	row := q.db.QueryRow(ctx, settleVisit, arg.Now, arg.ID)
+	var i TableVisit
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.State,
+		&i.OpenedAt,
+		&i.OpenedBy,
+		&i.BillAskedAt,
+		&i.ClosedAt,
+	)
+	return i, err
 }
 
 const tableBySticker = `-- name: TableBySticker :one

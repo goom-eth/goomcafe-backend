@@ -79,6 +79,7 @@ func (a *App) routes() http.Handler {
 	a.hub.Register(stream, a.auth.Recheck)
 	guest.Register(api, a.db)
 	menus.Register(api, a.db, a.audit, a.photos)
+	a.payments.Register(api)
 	a.service.Register(api, stream)
 	// Switching a table or a person off takes it off the shifts.
 	rota := shifts.New(a.db, a.audit, a.clock, a.service)
