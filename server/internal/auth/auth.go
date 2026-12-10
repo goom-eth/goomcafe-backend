@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/auth/authdb"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/actor"
@@ -45,12 +46,17 @@ type Options struct {
 	TokenTTL time.Duration
 	// Clock tells the time. Nil means the real clock.
 	Clock clock.Clock
+	// Audit writes the audit entries of the owner's own changes. Nil means
+	// a log on Clock.
+	Audit *audit.Log
 }
 
 // Service logs people in and checks every request's token.
 type Service struct {
+	db     *db.DB
 	q      *authdb.Queries
 	tokens *tokens
+	audit  *audit.Log
 }
 
 // New returns the Service. It panics on options that config would have
@@ -65,20 +71,29 @@ func New(database *db.DB, opts Options) *Service {
 	if opts.Clock == nil {
 		opts.Clock = clock.System()
 	}
+	if opts.Audit == nil {
+		opts.Audit = audit.New(opts.Clock)
+	}
 	// Prepare the decoy now, so that the first failed login after a start
 	// takes as long as every later one.
 	go passhash.Decoy("")
 	return &Service{
+		db:     database,
 		q:      authdb.New(database),
 		tokens: newTokens(opts.Key, opts.TokenTTL, opts.Clock),
+		audit:  opts.Audit,
 	}
 }
 
-// Register adds the login routes, and "who am I?".
+// Register adds the login routes, "who am I?", and the owner's own.
 func (s *Service) Register(api *access.Router) {
 	api.Post(access.Public, "/auth/login/owner", s.loginOwner)
 	api.Post(access.Public, "/auth/login/staff", s.loginStaff)
 	api.Get(access.Staff, "/me", s.me)
+
+	api.Put(access.Owner, "/me/password", s.changePassword)
+	api.Get(access.Owner, "/me/settings", s.getSettings)
+	api.Patch(access.Owner, "/me/settings", s.updateSettings)
 }
 
 // --- Logging in -------------------------------------------------------------

@@ -3,10 +3,33 @@
 SELECT *
 FROM cafe;
 
+-- name: GetCafeForUpdate :one
+-- The cafe row, locked until the transaction ends, so that two owners'
+-- screens that save at once do not each undo the other's change.
+SELECT *
+FROM cafe
+FOR UPDATE;
+
+-- name: UpdateCafe :one
+UPDATE cafe
+SET name        = sqlc.arg(name),
+    address     = sqlc.arg(address),
+    languages   = sqlc.arg(languages),
+    calendar    = sqlc.arg(calendar),
+    vat_rate_bp = sqlc.arg(vat_rate_bp)
+RETURNING *;
+
 -- name: ListBranches :many
 -- Every branch, switched off or not, by name.
 SELECT *
 FROM branches
+ORDER BY lower(name);
+
+-- name: ListActiveBranchNames :many
+-- The branches that are switched on, by name: where a waiter can be moved.
+SELECT id, name
+FROM branches
+WHERE active
 ORDER BY lower(name);
 
 -- name: GetBranch :one
@@ -14,8 +37,23 @@ SELECT *
 FROM branches
 WHERE id = $1;
 
+-- name: GetBranchForUpdate :one
+SELECT *
+FROM branches
+WHERE id = $1
+FOR UPDATE;
+
 -- name: CreateBranch :one
 -- A name already taken is refused by the index branches_name_key.
 INSERT INTO branches (name, address)
 VALUES ($1, $2)
+RETURNING *;
+
+-- name: UpdateBranch :one
+-- A name already taken is refused by the index branches_name_key.
+UPDATE branches
+SET name    = sqlc.arg(name),
+    address = sqlc.arg(address),
+    active  = sqlc.arg(active)
+WHERE id = sqlc.arg(id)
 RETURNING *;

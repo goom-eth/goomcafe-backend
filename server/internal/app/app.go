@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"time"
 
+	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/auth"
 	"goomcafe.et/server/internal/config"
 	"goomcafe.et/server/internal/platform/access"
@@ -47,6 +48,7 @@ type App struct {
 	build   buildinfo.Info
 	db      *db.DB
 	clock   clock.Clock
+	audit   *audit.Log
 	auth    *auth.Service
 	health  *system.Health
 	api     *access.Router
@@ -70,10 +72,12 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		clock:  deps.Clock,
 		health: system.NewHealth(),
 	}
+	a.audit = audit.New(a.clock)
 	a.auth = auth.New(a.db, auth.Options{
 		Key:      []byte(cfg.AuthKey.Reveal()),
 		TokenTTL: cfg.AuthTokenTTL,
 		Clock:    a.clock,
+		Audit:    a.audit,
 	})
 	a.health.Add("db", a.db.Check)
 	a.handler = a.routes()

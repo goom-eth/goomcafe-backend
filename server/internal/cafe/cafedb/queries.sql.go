@@ -57,6 +57,27 @@ func (q *Queries) GetBranch(ctx context.Context, id uuid.UUID) (Branch, error) {
 	return i, err
 }
 
+const getBranchForUpdate = `-- name: GetBranchForUpdate :one
+SELECT id, name, address, active, created_at, updated_at
+FROM branches
+WHERE id = $1
+FOR UPDATE
+`
+
+func (q *Queries) GetBranchForUpdate(ctx context.Context, id uuid.UUID) (Branch, error) {
+	row := q.db.QueryRow(ctx, getBranchForUpdate, id)
+	var i Branch
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Address,
+		&i.Active,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getCafe = `-- name: GetCafe :one
 SELECT id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at
 FROM cafe
@@ -77,6 +98,63 @@ func (q *Queries) GetCafe(ctx context.Context) (Cafe, error) {
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getCafeForUpdate = `-- name: GetCafeForUpdate :one
+SELECT id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at
+FROM cafe
+FOR UPDATE
+`
+
+// The cafe row, locked until the transaction ends, so that two owners'
+// screens that save at once do not each undo the other's change.
+func (q *Queries) GetCafeForUpdate(ctx context.Context) (Cafe, error) {
+	row := q.db.QueryRow(ctx, getCafeForUpdate)
+	var i Cafe
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Address,
+		&i.Languages,
+		&i.Calendar,
+		&i.VatRateBp,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const listActiveBranchNames = `-- name: ListActiveBranchNames :many
+SELECT id, name
+FROM branches
+WHERE active
+ORDER BY lower(name)
+`
+
+type ListActiveBranchNamesRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// The branches that are switched on, by name: where a waiter can be moved.
+func (q *Queries) ListActiveBranchNames(ctx context.Context) ([]ListActiveBranchNamesRow, error) {
+	rows, err := q.db.Query(ctx, listActiveBranchNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveBranchNamesRow{}
+	for rows.Next() {
+		var i ListActiveBranchNamesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listBranches = `-- name: ListBranches :many
@@ -111,4 +189,80 @@ func (q *Queries) ListBranches(ctx context.Context) ([]Branch, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateBranch = `-- name: UpdateBranch :one
+UPDATE branches
+SET name    = $1,
+    address = $2,
+    active  = $3
+WHERE id = $4
+RETURNING id, name, address, active, created_at, updated_at
+`
+
+type UpdateBranchParams struct {
+	Name    string
+	Address string
+	Active  bool
+	ID      uuid.UUID
+}
+
+// A name already taken is refused by the index branches_name_key.
+func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Branch, error) {
+	row := q.db.QueryRow(ctx, updateBranch,
+		arg.Name,
+		arg.Address,
+		arg.Active,
+		arg.ID,
+	)
+	var i Branch
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Address,
+		&i.Active,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateCafe = `-- name: UpdateCafe :one
+UPDATE cafe
+SET name        = $1,
+    address     = $2,
+    languages   = $3,
+    calendar    = $4,
+    vat_rate_bp = $5
+RETURNING id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at
+`
+
+type UpdateCafeParams struct {
+	Name      string
+	Address   string
+	Languages []string
+	Calendar  string
+	VatRateBp int32
+}
+
+func (q *Queries) UpdateCafe(ctx context.Context, arg UpdateCafeParams) (Cafe, error) {
+	row := q.db.QueryRow(ctx, updateCafe,
+		arg.Name,
+		arg.Address,
+		arg.Languages,
+		arg.Calendar,
+		arg.VatRateBp,
+	)
+	var i Cafe
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Address,
+		&i.Languages,
+		&i.Calendar,
+		&i.VatRateBp,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

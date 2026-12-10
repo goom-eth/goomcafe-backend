@@ -93,6 +93,23 @@ func RequireBranch(ctx context.Context, branchID uuid.UUID) error {
 	return apierr.NotFound("There is no such thing in your branch.")
 }
 
+// PathID reads the ID named name from the request's path:
+// "/branches/{branch_id}". An ID that is not a UUID answers not_found,
+// exactly as an unknown one does (the contract's convention).
+func PathID(r *http.Request, name string) (uuid.UUID, error) {
+	raw := r.PathValue(name)
+	// uuid.Parse also takes "{…}" and "urn:uuid:…"; the API takes only the
+	// plain form, so that one thing has one address.
+	if len(raw) != 36 {
+		return uuid.Nil, apierr.NotFound("There is no such thing.")
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return uuid.Nil, apierr.NotFound("There is no such thing.")
+	}
+	return id, nil
+}
+
 // Guard returns the middleware that lets a request through when its caller
 // passes the level, and puts the caller into the request's context. The
 // login feature (internal/auth) provides it.

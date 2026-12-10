@@ -1,0 +1,370 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"goomcafe.et/server/internal/config"
+	"goomcafe.et/server/internal/platform/access"
+	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/setup"
+)
+
+// TestSettingUpACafe is phase B2's setup test (docs/BACKEND-PLAN.md,
+// section 5): through the API only, with the real server and real logins,
+// a cafe is set up the way its owner and a manager would set it up.
+//
+// It is kept, and it grows: each task of the phase adds its part (tables,
+// menus, shifts, phones), and its result becomes the starting data of the
+// tests of B3, B4 and B5.
+//
+// At the end it walks the route table, for guarantee 4: every route that
+// changes something at level manager or owner was called, and every call
+// that succeeded left an audit entry, by its caller. A new route of that
+// kind fails this test until the scenario calls it.
+func TestSettingUpACafe(t *testing.T) {
+	base, _, _, database := startServerWithDB(t)
+	api := newClient(t, base, database)
+
+	res, err := setup.Run(context.Background(), database, setup.Input{
+		CafeName: "Entoto Cafe", Calendar: "ethiopian", VATRateBP: 1500,
+		OwnerName: "Almaz Tesfaye", OwnerPhone: "0911234567",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := api.loginOwner("0911234567", res.Password)
+
+	// --- The owner: the cafe, its branches, his own settings (GOO-86) -------
+	api.ok(owner, "PATCH", "/cafe", map[string]any{"languages": []string{"am", "en"}, "address": "Bole road, Addis Ababa"}, 200)
+	bole := api.ok(owner, "POST", "/branches", map[string]any{"name": "Bole", "address": "Next to the stadium"}, 201).id()
+	piassa := api.ok(owner, "POST", "/branches", map[string]any{"name": "Piassa"}, 201).id()
+	api.ok(owner, "PATCH", "/branches/"+piassa, map[string]any{"address": "Opposite the cinema"}, 200)
+	api.ok(owner, "PATCH", "/me/settings", map[string]any{"show_setup_tools": true}, 200)
+	// A new password ends the owner's other logins and answers a new one.
+	owner = api.withToken(owner, api.ok(owner, "PUT", "/me/password",
+		map[string]any{"current_password": res.Password, "new_password": "ቡና is served at nine"}, 200))
+
+	// Only the owner adds a manager.
+	api.ok(owner, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Sara Haile", "role": "manager", "code": "M01", "pin": "2468"}, 201)
+	api.ok(owner, "POST", "/branches/"+piassa+"/staff", map[string]any{"name": "Meron Ayele", "role": "manager", "code": "M02", "pin": "1357"}, 201)
+	sara := api.loginStaff("M01", "2468")
+
+	// --- Bole's manager: her waiters (GOO-86) --------------------------------
+	dawit := api.ok(sara, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Dawit Bekele", "role": "waiter", "code": "1042", "pin": "1111"}, 201).id()
+	api.ok(sara, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Abel Tadesse", "role": "waiter", "code": "1043", "pin": "2222"}, 201)
+	// The third waiter gets a code from the server.
+	tigistCode := api.ok(sara, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Tigist Worku", "role": "waiter", "pin": "3333"}, 201).field("code")
+	tigist := api.loginStaff(tigistCode, "3333")
+	api.ok(sara, "PATCH", "/staff/"+dawit, map[string]any{"name": "Dawit B. Bekele"}, 200)
+	api.ok(sara, "PUT", "/staff/"+dawit+"/pin", map[string]any{"pin": "4444"}, 204)
+	api.loginStaff("1042", "4444")
+	api.ok(sara, "GET", "/branches/"+bole+"/staff", nil, 200)
+
+	// A manager may not touch a manager, nor another branch.
+	api.ok(sara, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Yonas", "role": "manager", "pin": "5555"}, 403)
+	api.ok(sara, "GET", "/branches/"+piassa+"/staff", nil, 404)
+
+	// --- A moved waiter sees only the new branch (GOO-86, "done when") ----
+	names := api.ok(sara, "GET", "/branch-names", nil, 200)
+	if !strings.Contains(string(names.body), piassa) {
+		t.Fatalf("Piassa is not among the branch names: %s", names.body)
+	}
+	api.ok(sara, "POST", "/staff/"+tigist.id+"/move", map[string]any{"branch_id": piassa}, 200)
+	// Her login of Bole stops at once.
+	api.ok(tigist, "GET", "/me", nil, 401)
+	// She logs in again, and Piassa is all she sees.
+	tigist = api.loginStaff(tigistCode, "3333")
+	if me := api.ok(tigist, "GET", "/me", nil, 200); me.field("branch_id") != piassa {
+		t.Errorf("after the move /me says branch %s, want Piassa", me.field("branch_id"))
+	}
+	var branches struct {
+		Branches []struct{ ID string } `json:"branches"`
+	}
+	api.ok(tigist, "GET", "/branches", nil, 200).decode(&branches)
+	if len(branches.Branches) != 1 || branches.Branches[0].ID != piassa {
+		t.Errorf("after the move she sees the branches %+v, want Piassa only", branches.Branches)
+	}
+	// Bole's manager no longer reaches her.
+	api.ok(sara, "PATCH", "/staff/"+tigist.id, map[string]any{"name": "x"}, 404)
+
+	// --- Switching a waiter off ends his login at once -----------------------
+	abel := api.loginStaff("1043", "2222")
+	api.ok(sara, "PATCH", "/staff/"+abel.id, map[string]any{"active": false}, 200)
+	api.ok(abel, "GET", "/me", nil, 401)
+	api.fails("1043", "2222")
+
+	// --- Every reader -----------------------------------------------------------
+	api.ok(tigist, "GET", "/cafe", nil, 200)
+	api.ok(owner, "GET", "/me/settings", nil, 200)
+
+	// --- What the log says --------------------------------------------------
+	want := []string{
+		"cafe.updated",
+		"branch.created", "branch.created", "branch.updated",
+		"owner.settings_updated", "owner.password_changed",
+		"staff.created", "staff.created",
+		"staff.created", "staff.created", "staff.created",
+		"staff.updated", "staff.pin_reset",
+		"staff.moved",
+		"staff.updated",
+	}
+	if got := api.actions(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
+	}
+
+	api.everyChangeLeftATrace()
+}
+
+// --- The client -----------------------------------------------------------------
+
+// client calls the running server and remembers every call, with the audit
+// entries it added.
+type client struct {
+	t      *testing.T
+	base   string
+	db     *db.DB
+	routes []access.Route
+	match  []*regexp.Regexp
+	calls  []call
+}
+
+type call struct {
+	route   access.Route
+	status  int
+	by      uuid.UUID
+	entries []uuid.UUID // who made each entry the call added
+}
+
+// person is somebody who is logged in.
+type person struct {
+	id    string
+	token string
+}
+
+type answer struct {
+	t      *testing.T
+	status int
+	body   []byte
+}
+
+func (a answer) decode(v any) {
+	a.t.Helper()
+	if err := json.Unmarshal(a.body, v); err != nil {
+		a.t.Fatalf("%v: %s", err, a.body)
+	}
+}
+
+func (a answer) field(name string) string {
+	a.t.Helper()
+	var m map[string]any
+	a.decode(&m)
+	s, _ := m[name].(string)
+	return s
+}
+
+func (a answer) id() string { return a.field("id") }
+
+func newClient(t *testing.T, base string, database *db.DB) *client {
+	t.Helper()
+	cfg, err := config.Load(func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same route table as the running server, read without serving.
+	routes := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Deps{DB: database}).Routes()
+	c := &client{t: t, base: base, db: database, routes: routes}
+	// "/api/v1/staff/{staff_id}/pin" matches "/api/v1/staff/<anything>/pin".
+	for _, r := range routes {
+		parts := strings.Split(r.Path, "/")
+		for i, p := range parts {
+			if strings.HasPrefix(p, "{") {
+				parts[i] = `[^/]+`
+			} else {
+				parts[i] = regexp.QuoteMeta(p)
+			}
+		}
+		c.match = append(c.match, regexp.MustCompile("^"+strings.Join(parts, "/")+"$"))
+	}
+	return c
+}
+
+func (c *client) route(method, path string) access.Route {
+	for i, r := range c.routes {
+		if r.Method == method && c.match[i].MatchString(path) {
+			return r
+		}
+	}
+	c.t.Fatalf("no route for %s %s", method, path)
+	return access.Route{}
+}
+
+func (c *client) lastSeq() int64 {
+	var seq int64
+	if err := c.db.QueryRow(context.Background(), `SELECT coalesce(max(seq), 0) FROM audit_log`).Scan(&seq); err != nil {
+		c.t.Fatal(err)
+	}
+	return seq
+}
+
+// send makes one request and records it.
+func (c *client) send(who person, method, path string, body any) answer {
+	c.t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	req, err := http.NewRequest(method, c.base+"/api/v1"+path, &buf)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if who.token != "" {
+		req.Header.Set("Authorization", "Bearer "+who.token)
+	}
+
+	before := c.lastSeq()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+
+	k := call{route: c.route(method, "/api/v1"+path), status: resp.StatusCode}
+	if who.id != "" {
+		k.by = uuid.MustParse(who.id)
+	}
+	rows, err := c.db.Query(context.Background(), `SELECT staff_id FROM audit_log WHERE seq > $1 ORDER BY seq`, before)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			c.t.Fatal(err)
+		}
+		k.entries = append(k.entries, id)
+	}
+	rows.Close()
+	c.calls = append(c.calls, k)
+	return answer{t: c.t, status: resp.StatusCode, body: raw}
+}
+
+// ok makes a request that must answer status.
+func (c *client) ok(who person, method, path string, body any, status int) answer {
+	c.t.Helper()
+	a := c.send(who, method, path, body)
+	if a.status != status {
+		c.t.Fatalf("%s %s: status %d, want %d: %s", method, path, a.status, status, a.body)
+	}
+	return a
+}
+
+func (c *client) login(path string, body any) person {
+	c.t.Helper()
+	a := c.ok(person{}, "POST", path, body, 200)
+	var res struct {
+		Token string `json:"token"`
+		Me    struct {
+			ID string `json:"id"`
+		} `json:"me"`
+	}
+	a.decode(&res)
+	return person{id: res.Me.ID, token: res.Token}
+}
+
+func (c *client) loginOwner(phone, password string) person {
+	c.t.Helper()
+	return c.login("/auth/login/owner", map[string]string{"phone": phone, "password": password})
+}
+
+func (c *client) loginStaff(code, pin string) person {
+	c.t.Helper()
+	return c.login("/auth/login/staff", map[string]string{"code": code, "pin": pin})
+}
+
+// fails checks that a login is refused.
+func (c *client) fails(code, pin string) {
+	c.t.Helper()
+	c.ok(person{}, "POST", "/auth/login/staff", map[string]string{"code": code, "pin": pin}, 401)
+}
+
+// withToken is who, with the token of a login answer.
+func (c *client) withToken(who person, a answer) person {
+	c.t.Helper()
+	var res struct {
+		Token string `json:"token"`
+	}
+	a.decode(&res)
+	who.token = res.Token
+	return who
+}
+
+func (c *client) actions() []string {
+	c.t.Helper()
+	rows, err := c.db.Query(context.Background(), `SELECT action FROM audit_log ORDER BY seq`)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			c.t.Fatal(err)
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// everyChangeLeftATrace is guarantee 4 (docs/BACKEND-PLAN.md, section 3.1).
+func (c *client) everyChangeLeftATrace() {
+	c.t.Helper()
+	succeeded := map[access.Route]bool{}
+	for _, k := range c.calls {
+		ok := k.status >= 200 && k.status < 300
+		changes := k.route.Method != http.MethodGet
+		guarded := k.route.Level == access.Manager || k.route.Level == access.Owner
+		switch {
+		case !ok || !changes:
+			// A refusal or a read leaves nothing.
+			if len(k.entries) != 0 {
+				c.t.Errorf("%s %s answered %d and wrote %d audit entries", k.route.Method, k.route.Path, k.status, len(k.entries))
+			}
+		case guarded:
+			succeeded[k.route] = true
+			if len(k.entries) == 0 {
+				c.t.Errorf("%s %s changed something and left no audit entry", k.route.Method, k.route.Path)
+			}
+			for _, by := range k.entries {
+				if by != k.by {
+					c.t.Errorf("%s %s: an entry names %s, not the caller %s", k.route.Method, k.route.Path, by, k.by)
+				}
+			}
+		}
+	}
+	for _, r := range c.routes {
+		if r.Method != http.MethodGet && (r.Level == access.Manager || r.Level == access.Owner) && !succeeded[r] {
+			c.t.Errorf("%s %s (%s) is never called with success by TestSettingUpACafe: add it to the scenario", r.Method, r.Path, r.Level)
+		}
+	}
+}

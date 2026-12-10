@@ -29,6 +29,7 @@ server/
 │   │   ├── dbtest/        gives each test a database of its own
 │   │   ├── actor/         the caller of a request: staff ID, role, branch. IDs only
 │   │   ├── access/        the five levels; the router that requires one for every route
+│   │   ├── valid/         field checks that gather every problem into one answer
 │   │   ├── clock/         the clock, which tests can set
 │   │   ├── passhash/      passwords and PINs as bcrypt hashes
 │   │   └── phone/         Ethiopian mobile numbers, in one form
@@ -36,6 +37,7 @@ server/
 │   ├── auth/              the two logins, the token, and the check on every request
 │   ├── setup/             creates the cafe and the first owner ("goomcafe setup")
 │   ├── audit/             the audit log: one entry per change, in the change's transaction
+│   ├── staff/             the managers and waiters of each branch; who may manage whom
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited
@@ -60,8 +62,6 @@ only, so they can be shared with the relay as they are.
 
 | Piece | Package | Comes with |
 |---|---|---|
-| Changing the cafe's settings and its branches | `internal/cafe` (the list of branches is there already) | GOO-86 |
-| Staff and roles | `internal/staff` | GOO-86 |
 | Reading the audit log (`GET /audit-log`) | `internal/audit` (writing it is there already) | GOO-87 |
 | Tables, menus, shifts, orders, requests, payments, stock, ratings, reports | one package each under `internal/` | their own tasks |
 | Events and the open lines (`/events`) | `internal/events` | Sprint 6 |
@@ -157,6 +157,13 @@ unknown field or has anything after the JSON value.
 - **The content type:** a browser must ask permission before it sends JSON to another
   site, and this server never grants it (it sends no CORS headers). That stops another
   website from sending orders or calls with a guest's cookie.
+- **A PATCH changes only what it sends.** Its fields are `httpx.Optional[T]` (may be left
+  out, never null) or `httpx.Nullable[T]` (null clears it), and `httpx.DecodePatch` reads
+  it: an empty PATCH, or null where it is not allowed, is `validation_failed`.
+- **Field checks gather every problem** into one `validation_failed`, so a screen marks
+  every wrong field at once: `var v valid.Fields; name := v.Name("name", req.Name); …;
+  return v.Err()`. Package `valid` holds the contract's limits (a name is 1 to 80
+  characters, counted as characters, not bytes).
 
 ### 2.7 The API is versioned in the path
 
@@ -221,6 +228,13 @@ place that enforces them. The database is the one place every request goes throu
 - **The branch comes from the login, never from the request.** A handler loads the thing,
   takes the branch from the row, and calls `access.RequireBranch(ctx, row.BranchID)`. A
   thing in another branch answers `not_found`, as if it did not exist.
+- **An ID in the path is read with `access.PathID(r, "table_id")`.** One that is not a
+  plain UUID answers `not_found`, exactly as an unknown one does.
+- **Every change at level `manager` or `owner` leaves an audit entry, and a test proves
+  it.** `app/setup_test.go` (`TestSettingUpACafe`) sets a cafe up through the real API,
+  then walks the route table: each such route must have been called, and each call that
+  succeeded must have added an entry by its caller. A new route of that kind fails the test
+  until the scenario calls it.
 - **The level is written in the contract too** (`x-access-level`), and a test compares the
   route table with it (`app/contract_test.go`). An endpoint that is built and not in the
   contract, or open to more people than the contract says, fails that test.
@@ -270,8 +284,8 @@ Caddy (HTTPS)
    ```go
    package tables
 
-   func Register(api *access.Router, store Store) {
-       h := &handlers{store: store}
+   func Register(api *access.Router, database *db.DB, log *audit.Log) {
+       h := &handlers{db: database, audit: log}
        api.Get(access.Staff, "/branches/{branch_id}/tables", h.list)
        api.Post(access.Manager, "/branches/{branch_id}/tables", h.create)
    }
@@ -281,12 +295,31 @@ Caddy (HTTPS)
        if err := httpx.DecodeJSON(w, r, &req); err != nil {
            return err
        }
-       if req.Number < 1 {
-           return apierr.Validation(apierr.Field{Field: "number", Code: "too_small", Message: "Table numbers start at 1."})
+       var v valid.Fields
+       v.Range("number", req.Number, 1, 999)
+       if err := v.Err(); err != nil {
+           return err
        }
-       table, err := h.store.Create(r.Context(), r.PathValue("branch_id"), req.Number)
+       branch, err := access.PathID(r, "branch_id")
        if err != nil {
-           return err // becomes internal_error, logged with the request ID
+           return err
+       }
+       if err := access.RequireBranch(r.Context(), branch); err != nil {
+           return err
+       }
+       var table Table
+       err = h.db.InTx(r.Context(), func(tx db.Tx) error {
+           row, err := tablesdb.New(tx).Create(r.Context(), …)
+           if err != nil {
+               return err // becomes internal_error, logged with the request ID
+           }
+           table = tableOf(row)
+           return h.audit.Record(r.Context(), tx, audit.Entry{
+               Action: "table.created", ThingType: "table", ThingID: row.ID, BranchID: branch,
+           })
+       })
+       if err != nil {
+           return err
        }
        return httpx.JSON(w, http.StatusCreated, table)
    }
@@ -294,9 +327,12 @@ Caddy (HTTPS)
 
 3. **Write its queries** in `internal/tables/queries.sql`, add an entry for it in
    `sqlc.yaml`, and run `go generate ./...`. `internal/cafe` is the example.
-4. **Add one line to `app/routes.go`:** `tables.Register(api, tableStore)`.
-5. **Test the handlers** with `httptest` and a chosen caller, as `cafe/cafe_test.go` does,
-   and the queries with `dbtest.New(t)`, as `cafe/queries_test.go` does.
+4. **Add one line to `app/routes.go`:** `tables.Register(api, a.db, a.audit)`.
+5. **Test the handlers** with `httptest`, a chosen caller and a database of their own
+   (`dbtest.New(t)`), as `staff/staff_test.go` does: every role, and another branch. Test
+   the queries alone with `dbtest.New(t)`, as `cafe/queries_test.go` does.
+6. **Add the new changing routes to `TestSettingUpACafe`** in `app/setup_test.go`. It fails
+   until every route that changes something at level `manager` or `owner` is called there.
 
 ## 6. Data conventions
 
