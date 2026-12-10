@@ -30,6 +30,7 @@ func TestDefaults(t *testing.T) {
 		Env:             EnvDev,
 		HTTPAddr:        ":8080",
 		PublicURL:       DevPublicURL,
+		DataDir:         DevDataDir,
 		LogLevel:        slog.LevelInfo,
 		LogFormat:       logx.FormatText,
 		RequestTimeout:  30 * time.Second,
@@ -45,11 +46,13 @@ func TestDefaults(t *testing.T) {
 }
 
 func TestOverrides(t *testing.T) {
+	dataDir := t.TempDir()
 	cfg, err := Load(env(map[string]string{
 		"GOOMCAFE_ENV":              "prod",
 		"GOOMCAFE_HTTP_ADDR":        "127.0.0.1:9090",
 		"GOOMCAFE_PUBLIC_URL":       "https://entoto.goomcafe.et/",
 		"GOOMCAFE_TRUSTED_PROXY":    "172.29.68.10",
+		"GOOMCAFE_DATA_DIR":         dataDir,
 		"GOOMCAFE_LOG_LEVEL":        "debug",
 		"GOOMCAFE_REQUEST_TIMEOUT":  "45s",
 		"GOOMCAFE_SHUTDOWN_TIMEOUT": " 1m ",
@@ -62,7 +65,7 @@ func TestOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Env != EnvProd || cfg.HTTPAddr != "127.0.0.1:9090" || cfg.PublicURL != "https://entoto.goomcafe.et" ||
-		cfg.LogLevel != slog.LevelDebug ||
+		cfg.DataDir != dataDir || cfg.LogLevel != slog.LevelDebug ||
 		cfg.RequestTimeout != 45*time.Second || cfg.ShutdownTimeout != time.Minute ||
 		cfg.DatabaseURL.Reveal() != "postgresql://cafe:pw@db:5432/cafe" || cfg.DBMaxConns != 25 ||
 		cfg.AuthKey.Reveal() != "0123456789abcdef0123456789abcdef" || cfg.AuthTokenTTL != 8*time.Hour {
@@ -92,6 +95,7 @@ func TestLogFormatCanBeChosen(t *testing.T) {
 		"GOOMCAFE_AUTH_KEY":      "0123456789abcdef0123456789abcdef",
 		"GOOMCAFE_PUBLIC_URL":    "https://entoto.goomcafe.et",
 		"GOOMCAFE_TRUSTED_PROXY": "none",
+		"GOOMCAFE_DATA_DIR":      t.TempDir(),
 	}))
 	if err != nil || cfg.LogFormat != logx.FormatText {
 		t.Errorf("LogFormat = %s, %v", cfg.LogFormat, err)
@@ -124,6 +128,9 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		t.Fatal("want an error")
 	}
 	for _, key := range Keys() {
+		if key == "DATA_DIR" {
+			continue // every path is a folder's path; only a missing one is wrong
+		}
 		if !strings.Contains(err.Error(), Prefix+key) {
 			t.Errorf("the error does not mention %s%s:\n%v", Prefix, key, err)
 		}
@@ -177,6 +184,17 @@ func TestPublicURL(t *testing.T) {
 	} {
 		if _, err := Load(env(map[string]string{"GOOMCAFE_PUBLIC_URL": bad})); err == nil {
 			t.Errorf("%q should be refused", bad)
+		}
+	}
+}
+
+// The photos must outlive the server: outside a developer's machine, their
+// folder is given (in Docker, a volume).
+func TestDataDir(t *testing.T) {
+	for _, e := range []string{"test", "prod"} {
+		_, err := Load(env(map[string]string{"GOOMCAFE_ENV": e}))
+		if err == nil || !strings.Contains(err.Error(), "GOOMCAFE_DATA_DIR") {
+			t.Errorf("env %s with no data folder: err = %v, want it required", e, err)
 		}
 	}
 }

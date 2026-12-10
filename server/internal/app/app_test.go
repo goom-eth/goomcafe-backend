@@ -20,6 +20,7 @@ import (
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/dbtest"
 	"goomcafe.et/server/internal/platform/logx"
+	"goomcafe.et/server/internal/platform/photos"
 	"goomcafe.et/server/internal/setup"
 )
 
@@ -49,6 +50,16 @@ func startServer(t *testing.T) (base string, logs *syncBuffer, stop func() error
 	return base, logs, stop
 }
 
+// emptyPhotos is a photo folder of the test's own, removed after it.
+func emptyPhotos(t *testing.T) *photos.Store {
+	t.Helper()
+	store, err := photos.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
 func startServerWithDB(t *testing.T) (base string, logs *syncBuffer, stop func() error, database *db.DB) {
 	t.Helper()
 	database = dbtest.New(t)
@@ -65,9 +76,10 @@ func startServerWithDB(t *testing.T) (base string, logs *syncBuffer, stop func()
 	if err != nil {
 		t.Fatal(err)
 	}
+	a := New(cfg, log, Deps{DB: database, Photos: emptyPhotos(t)})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- New(cfg, log, Deps{DB: database}).Serve(ctx, ln) }()
+	go func() { done <- a.Serve(ctx, ln) }()
 
 	var once sync.Once
 	var stopErr error
@@ -201,7 +213,7 @@ func TestShutdownLetsRequestsFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t)})
+	a := New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t), Photos: emptyPhotos(t)})
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -266,7 +278,7 @@ func TestRunFailsWhenThePortIsTaken(t *testing.T) {
 
 	cfg, _ := config.Load(func(string) (string, bool) { return "", false })
 	cfg.HTTPAddr = ln.Addr().String()
-	err = New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t)}).Run(context.Background())
+	err = New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t), Photos: emptyPhotos(t)}).Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "listen on") {
 		t.Errorf("Run = %v, want a listen error", err)
 	}
@@ -407,7 +419,7 @@ func TestRoutesWithNoLoginAreLimitedPerAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk := clock.NewFake(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))
-	h := New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t), Clock: clk}).Handler()
+	h := New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t), Photos: emptyPhotos(t), Clock: clk}).Handler()
 	get := func(path, from string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", path, nil)
 		r.RemoteAddr = from

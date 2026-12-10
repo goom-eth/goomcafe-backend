@@ -24,13 +24,6 @@ import (
 // endpoint to the contract, and remove it in the one that builds it. The
 // test below fails if a built endpoint is still listed here.
 var notBuiltYet = []string{
-	// Menus, part 2 (sizes, options, photos): GOO-152.
-	"PATCH /api/v1/item-options/{option_id}",
-	"PATCH /api/v1/item-sizes/{size_id}",
-	"POST /api/v1/menu-items/{item_id}/options",
-	"DELETE /api/v1/menu-items/{item_id}/photo",
-	"PUT /api/v1/menu-items/{item_id}/photo",
-	"POST /api/v1/menu-items/{item_id}/sizes",
 	// Shifts and table assignments: GOO-153.
 	"GET /api/v1/branches/{branch_id}/shifts",
 	"POST /api/v1/branches/{branch_id}/shifts",
@@ -113,7 +106,7 @@ func TestRoutesMatchTheContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t)})
+	a := New(cfg, logx.New(io.Discard, logx.Options{}), Deps{DB: dbtest.New(t), Photos: emptyPhotos(t)})
 	built := map[string]string{}
 	for _, r := range a.Routes() {
 		built[r.Method+" "+r.Path] = r.Level.String()

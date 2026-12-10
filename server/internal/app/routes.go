@@ -66,10 +66,11 @@ func (a *App) routes() http.Handler {
 	cafe.Register(api, a.db, a.audit)
 	devices.Register(api, a.db, a.audit, devices.Options{PublicURL: a.cfg.PublicURL, Proxies: a.cfg.TrustedProxies, Clock: a.clock})
 	guest.Register(api, a.db)
-	menus.Register(api, a.db, a.audit)
+	menus.Register(api, a.db, a.audit, a.photos)
 	staff.Register(api, a.db, a.audit)
 	system.Register(root, api, a.health, a.build)
 	tables.Register(api, a.db, a.audit, a.cfg.PublicURL)
+	a.photos.Register(root)
 
 	// Outermost first: every request is observed, a panic becomes a 500
 	// that is still logged, and every response gets the security headers.

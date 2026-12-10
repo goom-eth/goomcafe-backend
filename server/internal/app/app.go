@@ -24,6 +24,7 @@ import (
 	"goomcafe.et/server/internal/platform/buildinfo"
 	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/platform/photos"
 	"goomcafe.et/server/internal/system"
 )
 
@@ -36,6 +37,9 @@ import (
 type Deps struct {
 	// DB is the database, open and at the version this program needs.
 	DB *db.DB
+	// Photos is the folder of the menu's photos (photos.Open). A test
+	// passes an empty folder of its own.
+	Photos *photos.Store
 	// Clock tells the time. Nil means the real clock; a test passes one it
 	// can set.
 	Clock clock.Clock
@@ -47,6 +51,7 @@ type App struct {
 	log     *slog.Logger
 	build   buildinfo.Info
 	db      *db.DB
+	photos  *photos.Store
 	clock   clock.Clock
 	audit   *audit.Log
 	auth    *auth.Service
@@ -61,6 +66,9 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		// A mistake in the program, not something that can happen at run time.
 		panic("app.New: Deps.DB is required")
 	}
+	if deps.Photos == nil {
+		panic("app.New: Deps.Photos is required")
+	}
 	if deps.Clock == nil {
 		deps.Clock = clock.System()
 	}
@@ -69,6 +77,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		log:    log,
 		build:  buildinfo.Get(),
 		db:     deps.DB,
+		photos: deps.Photos,
 		clock:  deps.Clock,
 		health: system.NewHealth(),
 	}

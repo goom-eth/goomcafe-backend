@@ -161,6 +161,7 @@ has a default, so the server runs with none set.
 | `GOOMCAFE_ENV` | `dev` | Where it runs: `dev`, `test` or `prod` |
 | `GOOMCAFE_HTTP_ADDR` | `:8080` | The address it listens on |
 | `GOOMCAFE_PUBLIC_URL` | `http://localhost:8080` in dev; **required** in test and prod | The cafe's own address, as guests' phones reach it: `https://entoto.goomcafe.et`. Every table's sticker opens it, followed by `/t/` and the table's code |
+| `GOOMCAFE_DATA_DIR` | `data` (in the folder the server starts in) in dev; **required** in test and prod | The folder of the files the server keeps: the menu's photos, in its folder `photos`. It must outlive the server: in Docker, a volume on `/data`. Back it up with the database |
 | `GOOMCAFE_TRUSTED_PROXY` | none in dev; **required** in test and prod | Where Caddy is: addresses or ranges, separated by commas (`172.29.68.10`, `10.0.0.0/8`), or `none`. Only a request from one of them is believed when it names the client in `X-Real-IP`. The limits per address need it: behind Caddy without it, every client would share Caddy's address |
 | `GOOMCAFE_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `GOOMCAFE_LOG_FORMAT` | `text` in dev, `json` elsewhere | `text` or `json` |
@@ -209,13 +210,14 @@ go build -trimpath -ldflags "-s -w -X goomcafe.et/server/internal/platform/build
 docker build -t goomcafe-server --build-arg VERSION=0.1.0 .
 docker run --rm -e GOOMCAFE_DATABASE_URL=… goomcafe-server migrate up
 docker run --rm -e GOOMCAFE_DATABASE_URL=… goomcafe-server setup -cafe … -calendar … -vat … -owner … -phone …
-docker run --rm -e GOOMCAFE_DATABASE_URL=… -e GOOMCAFE_AUTH_KEY=… -e GOOMCAFE_PUBLIC_URL=… -e GOOMCAFE_TRUSTED_PROXY=… -p 8080:8080 goomcafe-server
+docker run --rm -e GOOMCAFE_DATABASE_URL=… -e GOOMCAFE_AUTH_KEY=… -e GOOMCAFE_PUBLIC_URL=… -e GOOMCAFE_TRUSTED_PROXY=… -e GOOMCAFE_DATA_DIR=/data -v goomcafe-data:/data -p 8080:8080 goomcafe-server
 ```
 
 The image holds only the program, with the migrations inside it. It has no shell and does
 not run as root. Its health check is the program's own `healthcheck` command. It runs as
 `prod`, so it does not start without `GOOMCAFE_DATABASE_URL`, `GOOMCAFE_AUTH_KEY`,
-`GOOMCAFE_PUBLIC_URL` and `GOOMCAFE_TRUSTED_PROXY`.
+`GOOMCAFE_PUBLIC_URL`, `GOOMCAFE_TRUSTED_PROXY` and `GOOMCAFE_DATA_DIR`. Its `/data` folder
+belongs to the user it runs as, so a volume mounted there can be written.
 
 To reach the development database from a container on your machine, use the host
 `host.docker.internal` in the address instead of `127.0.0.1`.

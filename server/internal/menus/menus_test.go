@@ -4,7 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,6 +26,7 @@ import (
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/dbtest"
 	"goomcafe.et/server/internal/platform/httpx"
+	"goomcafe.et/server/internal/platform/photos"
 )
 
 // cafe is a cafe of three branches:
@@ -29,8 +36,10 @@ import (
 //	Piassa     Meron (manager)
 //	Kazanchis  no staff
 type cafe struct {
-	t  *testing.T
-	db *db.DB
+	t        *testing.T
+	db       *db.DB
+	photos   *photos.Store
+	photoDir string
 
 	bole, piassa, kazanchis           uuid.UUID
 	owner, sara, dawit, meron         *actor.Actor
@@ -39,8 +48,13 @@ type cafe struct {
 
 func newCafe(t *testing.T) *cafe {
 	t.Helper()
+	dataDir := t.TempDir()
+	store, err := photos.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c := &cafe{
-		t: t, db: dbtest.New(t),
+		t: t, db: dbtest.New(t), photos: store, photoDir: filepath.Join(dataDir, "photos"),
 		bole: uuid.New(), piassa: uuid.New(), kazanchis: uuid.New(),
 		ownerID: uuid.New(), saraID: uuid.New(), dawitID: uuid.New(), meronID: uuid.New(),
 	}
@@ -97,19 +111,27 @@ func (a answer) decode(v any) {
 	}
 }
 
+// do sends a request as who. A []byte body is sent as it is, as a picture;
+// any other body as JSON.
 func (c *cafe) do(who *actor.Actor, method, path string, body any) answer {
 	c.t.Helper()
 	root := httpx.NewRouter()
-	menus.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), c.db, audit.New(clock.NewFake(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))))
+	menus.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), c.db, audit.New(clock.NewFake(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))), c.photos)
 	var buf bytes.Buffer
-	if body != nil {
+	contentType := "application/json"
+	switch b := body.(type) {
+	case nil:
+	case []byte:
+		buf.Write(b)
+		contentType = "image/png" // what a phone says; the server reads the content
+	default:
 		if err := json.NewEncoder(&buf).Encode(body); err != nil {
 			c.t.Fatal(err)
 		}
 	}
 	req := httptest.NewRequest(method, "/api/v1"+path, &buf)
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 	}
 	rr := httptest.NewRecorder()
 	root.ServeHTTP(rr, req)
@@ -443,5 +465,190 @@ func TestTheLog(t *testing.T) {
 	}
 	if o := got[4].outcome; o == nil || *o != "created" {
 		t.Errorf("the gift's outcome: %v", o)
+	}
+}
+
+// actions is the audit log of one branch, or of no branch (nil), oldest
+// first.
+func (c *cafe) actions(branch *uuid.UUID) []string {
+	c.t.Helper()
+	rows, err := c.db.Query(context.Background(), `SELECT action FROM audit_log WHERE branch_id IS NOT DISTINCT FROM $1 ORDER BY seq`, branch)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			c.t.Fatal(err)
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// GOO-152's "done when", first half: an item with 2 sizes and 3 options is
+// saved.
+func TestSizesAndOptions(t *testing.T) {
+	c := newCafe(t)
+	m := c.menu(c.sara, "Bole menu", &c.bole)
+	cat := c.category(c.sara, m.ID, "Hot drinks")
+	macchiato := c.item(c.sara, m.ID, cat.ID, "Macchiato", 2500)
+	itemPath := "/menu-items/" + macchiato.ID.String()
+
+	var small, large menus.ItemSize
+	c.must(c.sara, "POST", itemPath+"/sizes", map[string]any{"name": "Small", "price_cents": 2000}, 201).decode(&small)
+	c.must(c.sara, "POST", itemPath+"/sizes", map[string]any{"name": " Large ", "name_am": "ትልቅ", "price_cents": 3500}, 201).decode(&large)
+	if small.ItemID != macchiato.ID || small.SortOrder != 0 || large.SortOrder != 1 || large.Name != "Large" || !large.Active {
+		t.Errorf("sizes: %+v %+v", small, large)
+	}
+	var sugar menus.ItemOption
+	c.must(c.sara, "POST", itemPath+"/options", map[string]any{"name": "Extra shot", "extra_price_cents": 500}, 201)
+	c.must(c.sara, "POST", itemPath+"/options", map[string]any{"name": "No sugar"}, 201).decode(&sugar)
+	c.must(c.sara, "POST", itemPath+"/options", map[string]any{"name": "Oat milk", "extra_price_cents": 800, "sort_order": 0}, 201)
+	if sugar.ExtraPriceCents != 0 || sugar.SortOrder != 1 {
+		t.Errorf("an option with no extra price: %+v", sugar)
+	}
+
+	// The waiter app reads them in the order it shows.
+	got := c.read(c.dawit, "/branches/"+c.bole.String()+"/menu").Items[0]
+	var sizes, options []string
+	for _, s := range got.Sizes {
+		sizes = append(sizes, s.Name)
+	}
+	for _, o := range got.Options {
+		options = append(options, o.Name)
+	}
+	if !same(sizes, []string{"Small", "Large"}) || !same(options, []string{"Extra shot", "Oat milk", "No sugar"}) {
+		t.Errorf("the macchiato's sizes %v and options %v", sizes, options)
+	}
+
+	// Changed, cleared, switched off.
+	var changed menus.ItemSize
+	c.must(c.sara, "PATCH", "/item-sizes/"+large.ID.String(), map[string]any{"price_cents": 3800, "name_am": nil}, 200).decode(&changed)
+	if changed.PriceCents != 3800 || changed.NameAm != nil || changed.Name != "Large" {
+		t.Errorf("the changed size: %+v", changed)
+	}
+	var off menus.ItemOption
+	c.must(c.sara, "PATCH", "/item-options/"+sugar.ID.String(), map[string]any{"active": false, "extra_price_cents": 100}, 200).decode(&off)
+	if off.Active || off.ExtraPriceCents != 100 {
+		t.Errorf("the changed option: %+v", off)
+	}
+
+	// Wrong bodies.
+	for _, tc := range []struct {
+		method, path string
+		body         map[string]any
+		field        string
+	}{
+		{"POST", itemPath + "/sizes", map[string]any{"name": "Medium"}, "price_cents"},
+		{"POST", itemPath + "/sizes", map[string]any{"name": "Huge", "price_cents": 100_000_001}, "price_cents"},
+		{"POST", itemPath + "/options", map[string]any{"name": " "}, "name"},
+		{"POST", itemPath + "/options", map[string]any{"name": "Honey", "extra_price_cents": -1}, "extra_price_cents"},
+		{"PATCH", "/item-sizes/" + small.ID.String(), map[string]any{"sort_order": -1}, "sort_order"},
+		{"PATCH", "/item-options/" + sugar.ID.String(), map[string]any{"extra_price_cents": -5}, "extra_price_cents"},
+	} {
+		a := c.do(c.sara, tc.method, tc.path, tc.body)
+		if f, _ := a.field(); a.status != 422 || f != tc.field {
+			t.Errorf("%s %s %v: %d %s, want 422 on %s", tc.method, tc.path, tc.body, a.status, a.body, tc.field)
+		}
+	}
+
+	// Another branch reaches none of it; a waiter changes nothing.
+	c.must(c.meron, "POST", itemPath+"/sizes", map[string]any{"name": "x", "price_cents": 1}, 404)
+	c.must(c.meron, "POST", itemPath+"/options", map[string]any{"name": "x"}, 404)
+	c.must(c.meron, "PATCH", "/item-sizes/"+small.ID.String(), map[string]any{"name": "x"}, 404)
+	c.must(c.meron, "PATCH", "/item-options/"+sugar.ID.String(), map[string]any{"name": "x"}, 404)
+	c.must(c.sara, "PATCH", "/item-sizes/"+uuid.NewString(), map[string]any{"name": "x"}, 404)
+	c.must(c.dawit, "POST", itemPath+"/options", map[string]any{"name": "x"}, 403)
+
+	want := []string{
+		"menu.created", "menu_category.created", "menu_item.created",
+		"item_size.created", "item_size.created",
+		"item_option.created", "item_option.created", "item_option.created",
+		"item_size.updated", "item_option.updated",
+	}
+	if got := c.actions(&c.bole); !same(got, want) {
+		t.Errorf("Bole's log: %v", got)
+	}
+}
+
+func photo(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 6))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func (c *cafe) files() []string {
+	c.t.Helper()
+	entries, err := os.ReadDir(c.photoDir)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// GOO-152's "done when", second half: an oversized photo is refused. And a
+// branch's copy shows the shared photo until the branch sets its own.
+func TestPhotos(t *testing.T) {
+	c := newCafe(t)
+	shared := c.menu(c.owner, "Entoto menu", nil)
+	cat := c.category(c.owner, shared.ID, "Food")
+	tibs := c.item(c.owner, shared.ID, cat.ID, "Tibs", 18000)
+
+	var item menus.MenuItem
+	c.must(c.owner, "PUT", "/menu-items/"+tibs.ID.String()+"/photo", photo(t), 200).decode(&item)
+	if item.PhotoURL == nil || !regexp.MustCompile(`^/photos/[a-z2-7]{26}\.png$`).MatchString(*item.PhotoURL) {
+		t.Fatalf("photo_url: %v", item.PhotoURL)
+	}
+	sharedPhoto := *item.PhotoURL
+
+	c.must(c.owner, "POST", "/menus/"+shared.ID.String()+"/give", map[string]any{"branch_ids": []uuid.UUID{c.bole}}, 200)
+	boleTibs := c.read(c.sara, "/branches/"+c.bole.String()+"/menu").Items[0]
+	if boleTibs.PhotoURL == nil || *boleTibs.PhotoURL != sharedPhoto {
+		t.Errorf("Bole's copy shows %v, want the shared photo", boleTibs.PhotoURL)
+	}
+	bolePath := "/menu-items/" + boleTibs.ID.String() + "/photo"
+	c.must(c.sara, "PUT", bolePath, photo(t), 200).decode(&item)
+	if *item.PhotoURL == sharedPhoto {
+		t.Error("Bole's new photo has the shared photo's name")
+	}
+	c.must(c.sara, "DELETE", bolePath, nil, 204)
+	c.must(c.sara, "DELETE", bolePath, nil, 204) // no photo: the same answer
+	if got := c.read(c.sara, "/branches/"+c.bole.String()+"/menu").Items[0].PhotoURL; got != nil {
+		t.Errorf("Bole's photo after removing it: %v", *got)
+	}
+	if got := c.read(c.owner, "/menus/"+shared.ID.String()).Items[0].PhotoURL; got == nil || *got != sharedPhoto {
+		t.Errorf("the shared photo changed with Bole's: %v", got)
+	}
+
+	// Refused: none of these leaves a file, and none removed one.
+	before := c.files()
+	if a := c.do(c.sara, "PUT", bolePath, []byte("<svg>not a photo</svg>")); a.status != 422 || a.code() != menus.CodePhotoNotAllowed {
+		t.Errorf("not a picture: %d %s", a.status, a.body)
+	}
+	if a := c.do(c.sara, "PUT", bolePath, make([]byte, photos.MaxBytes+1)); a.status != 413 || a.code() != apierr.CodeBodyTooLarge {
+		t.Errorf("an oversized photo: %d %s", a.status, a.body)
+	}
+	c.must(c.meron, "PUT", bolePath, photo(t), 404)
+	c.must(c.meron, "DELETE", bolePath, nil, 404)
+	c.must(c.dawit, "PUT", bolePath, photo(t), 403)
+	if after := c.files(); len(before) != 2 || !slices.Equal(before, after) {
+		t.Errorf("the photos folder held %v, then %v", before, after)
+	}
+
+	if got := c.actions(nil); !same(got, []string{"menu.created", "menu_category.created", "menu_item.created", "menu_item.photo_set"}) {
+		t.Errorf("the shared menu's log: %v", got)
+	}
+	if got := c.actions(&c.bole); !same(got, []string{"menu.given", "menu_item.photo_set", "menu_item.photo_removed"}) {
+		t.Errorf("Bole's log: %v", got)
 	}
 }

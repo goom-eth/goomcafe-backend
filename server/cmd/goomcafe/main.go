@@ -31,6 +31,7 @@ import (
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/logx"
 	"goomcafe.et/server/internal/platform/migrate"
+	"goomcafe.et/server/internal/platform/photos"
 	"goomcafe.et/server/migrations"
 )
 
@@ -115,7 +116,13 @@ func serve(stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	if err := app.New(cfg, log, app.Deps{DB: database}).Run(ctx); err != nil {
+	store, err := photos.Open(cfg.DataDir)
+	if err != nil {
+		log.Error("cannot keep the photos", slog.Any("err", err))
+		return 1
+	}
+
+	if err := app.New(cfg, log, app.Deps{DB: database, Photos: store}).Run(ctx); err != nil {
 		log.Error("server failed", slog.Any("err", err))
 		return 1
 	}

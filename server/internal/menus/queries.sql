@@ -138,6 +138,62 @@ FROM item_options
 WHERE item_id = $1
 ORDER BY sort_order, name, id;
 
+-- name: SetItemPhoto :one
+UPDATE menu_items
+SET photo = $2
+WHERE id = $1
+RETURNING id, menu_id, category_id, name, name_am, price_cents, photo, sold_out, sort_order, active;
+
+-- --- Sizes and options -----------------------------------------------------------
+
+-- name: NextSizeSortOrder :one
+SELECT COALESCE(MAX(sort_order) + 1, 0)::integer
+FROM item_sizes
+WHERE item_id = $1;
+
+-- name: CreateSize :one
+INSERT INTO item_sizes (menu_id, item_id, name, name_am, price_cents, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, item_id, name, name_am, price_cents, sort_order, active;
+
+-- name: GetSizeForUpdate :one
+-- A size, locked, with the branch of its menu (none for a shared menu).
+SELECT s.id, s.item_id, s.name, s.name_am, s.price_cents, s.sort_order, s.active, m.branch_id
+FROM item_sizes s
+JOIN menus m ON m.id = s.menu_id
+WHERE s.id = $1
+FOR UPDATE OF s;
+
+-- name: UpdateSize :one
+UPDATE item_sizes
+SET name = $2, name_am = $3, price_cents = $4, sort_order = $5, active = $6
+WHERE id = $1
+RETURNING id, item_id, name, name_am, price_cents, sort_order, active;
+
+-- name: NextOptionSortOrder :one
+SELECT COALESCE(MAX(sort_order) + 1, 0)::integer
+FROM item_options
+WHERE item_id = $1;
+
+-- name: CreateOption :one
+INSERT INTO item_options (menu_id, item_id, name, name_am, extra_price_cents, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, item_id, name, name_am, extra_price_cents, sort_order, active;
+
+-- name: GetOptionForUpdate :one
+-- An option, locked, with the branch of its menu (none for a shared menu).
+SELECT o.id, o.item_id, o.name, o.name_am, o.extra_price_cents, o.sort_order, o.active, m.branch_id
+FROM item_options o
+JOIN menus m ON m.id = o.menu_id
+WHERE o.id = $1
+FOR UPDATE OF o;
+
+-- name: UpdateOption :one
+UPDATE item_options
+SET name = $2, name_am = $3, extra_price_cents = $4, sort_order = $5, active = $6
+WHERE id = $1
+RETURNING id, item_id, name, name_am, extra_price_cents, sort_order, active;
+
 -- --- Giving a shared menu to a branch --------------------------------------------
 
 -- name: GetBranchMenuForUpdate :one

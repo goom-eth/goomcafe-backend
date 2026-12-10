@@ -11,6 +11,9 @@ bin/
 *.test
 *.out
 
+# The photos kept on a developer's machine.
+data/
+
 # Only for development: the dev database, and the tools that generate code.
 compose.yaml
 tools/

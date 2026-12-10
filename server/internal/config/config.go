@@ -50,6 +50,10 @@ const DevAuthKey = "dev-only-signing-key-do-not-use-outside-dev"
 // DevPublicURL is the server's own address on a developer's machine.
 const DevPublicURL = "http://localhost:8080"
 
+// DevDataDir is the server's data folder on a developer's machine: "data" in
+// the folder the server is started from.
+const DevDataDir = "data"
+
 // MinAuthKeyLen is the shortest signing key accepted.
 const MinAuthKeyLen = 32
 
@@ -68,7 +72,10 @@ type Config struct {
 	// TrustedProxies are where Caddy is: the only senders believed when they
 	// name the client's address (in X-Real-IP). The limits per address need
 	// it; behind Caddy without it, every client would share Caddy's address.
-	TrustedProxies  []netip.Prefix
+	TrustedProxies []netip.Prefix
+	// DataDir is the folder of the files the server keeps: the menu's
+	// photos. It must outlive the server: in Docker, a volume.
+	DataDir         string
 	LogLevel        slog.Level
 	LogFormat       logx.Format
 	RequestTimeout  time.Duration
@@ -93,6 +100,7 @@ func Keys() []string {
 		"HTTP_ADDR",
 		"PUBLIC_URL",
 		"TRUSTED_PROXY",
+		"DATA_DIR",
 		"LOG_LEVEL",
 		"LOG_FORMAT",
 		"REQUEST_TIMEOUT",
@@ -196,6 +204,13 @@ func Load(lookup LookupFunc) (Config, error) {
 	// So is the proxy: forgotten, one client's wrong logins would lock out
 	// every client behind Caddy. "none" says that nothing is in front.
 	cfg.TrustedProxies = r.proxies("TRUSTED_PROXY", cfg.Env != EnvDev)
+	// And the data folder: in a container, a folder that is not a volume
+	// loses every photo with the next version of the program.
+	defaultDir := ""
+	if cfg.Env == EnvDev {
+		defaultDir = DevDataDir
+	}
+	cfg.DataDir = r.folder("DATA_DIR", defaultDir)
 
 	cfg.LogLevel = slog.LevelInfo
 	if v, ok := r.get("LOG_LEVEL"); ok {
@@ -232,6 +247,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("http_addr", c.HTTPAddr),
 		slog.String("public_url", c.PublicURL),
 		slog.String("trusted_proxy", proxiesText(c.TrustedProxies)),
+		slog.String("data_dir", c.DataDir),
 		slog.String("log_level", c.LogLevel.String()),
 		slog.String("log_format", string(c.LogFormat)),
 		slog.Duration("request_timeout", c.RequestTimeout),
@@ -407,6 +423,19 @@ func (r *reader) publicURL(key, def string) string {
 		return def
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+// folder reads the path of a folder. Whether the folder can be used is
+// checked when the server opens it.
+func (r *reader) folder(key, def string) string {
+	v, ok := r.get(key)
+	if !ok && def == "" {
+		r.fail(key, fmt.Errorf("is required outside dev; it looks like /data"))
+	}
+	if !ok {
+		return def
+	}
+	return v
 }
 
 // proxies reads addresses and ranges, separated by commas:

@@ -1,3 +1,6 @@
+# The photos the server keeps on a developer's machine (GOOMCAFE_DATA_DIR).
+/data/
+
 # Build output
 /bin/
 *.exe
