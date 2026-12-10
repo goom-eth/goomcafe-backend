@@ -89,7 +89,7 @@ jobs:
           password="$(/tmp/goomcafe setup -cafe "CI Cafe" -calendar ethiopian -vat 15 -owner "CI Owner" -phone 0911234567 | awk '$1 == "password" { print $2 }')"
           /tmp/goomcafe serve &
           server=$!
-          for i in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             if /tmp/goomcafe healthcheck 2>/dev/null; then break; fi
             sleep 0.5
           done
