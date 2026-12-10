@@ -54,7 +54,7 @@ token.
 ```
 
 - **A cafe's key** is at least 32 random characters (`openssl rand -base64 48`). It is
-  set on the cafe's server as `GOOMCAFE_BUZZ_KEY`.
+  stored on the cafe's server with `goomcafe keys set buzz`, sealed.
 - **The relay keeps only its SHA-256**: `printf %s "$KEY" | sha256sum`.
 - **`from`** is the cafe's server's public addresses. The key works from nowhere else.
 

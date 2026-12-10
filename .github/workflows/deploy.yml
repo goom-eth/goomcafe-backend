@@ -29,6 +29,7 @@ jobs:
           {
             echo "GOOMCAFE_TEST_DB_PASSWORD=$(openssl rand -hex 24)"
             echo "GOOMCAFE_TEST_AUTH_KEY=$(openssl rand -base64 48)"
+            echo "GOOMCAFE_TEST_SECRET_KEY=$(openssl rand -base64 48)"
           } > .env
 
       - name: Start it
@@ -39,6 +40,15 @@ jobs:
           password="$(docker compose run --rm --no-deps server setup -cafe "CI Cafe" -calendar ethiopian -vat 15 -owner "CI Owner" -phone 0911234567 | awk '$1 == "password" { print $2 }')"
           echo "::add-mask::$password"
           ./smoke.sh 0911234567 "$password"
+
+      - name: Its buzz key, stored sealed
+        run: |
+          echo dev-buzz-key-for-this-machine-only | docker compose exec -T server /goomcafe keys set buzz
+          docker compose exec -T server /goomcafe keys status | tee status.txt
+          grep -q "^buzz  *stored$" status.txt
+          if docker compose exec -T db psql -U goomcafe -d goomcafe -tAc "SELECT encode(buzz_key, 'escape') FROM cafe_keys" | grep -q dev-buzz-key; then
+            echo "the buzz key is in the database in plain text"; exit 1
+          fi
 
       - name: Its logs
         if: always()

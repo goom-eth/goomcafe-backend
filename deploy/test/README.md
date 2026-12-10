@@ -21,7 +21,7 @@ The staff pages and the guest page are not built yet. When they are, the core se
 Docker must be running. From this folder:
 
 ```
-cp .env.example .env               then fill in the two secrets it names
+cp .env.example .env               then fill in the three secrets it names
 docker compose up -d --build --wait
 ```
 
@@ -36,6 +36,15 @@ docker compose run --rm --no-deps server setup -cafe "Test Cafe" -calendar ethio
 
 It prints the owner's password once. Keep it (in `.env`, as a comment, is fine: git ignores the
 file).
+
+**The buzz key**, once: the relay's development cafe's, which works only inside this project.
+
+```
+echo dev-buzz-key-for-this-machine-only | docker compose exec -T server /goomcafe keys set buzz
+```
+
+The server stores it sealed with `GOOMCAFE_TEST_SECRET_KEY`. `docker compose exec server
+/goomcafe keys status` says which keys are stored.
 
 **Check it:** `./smoke.sh 0911234567 <password>` logs in over HTTPS and asks who it is. CI runs the
 same on every change to `deploy/`, `server/`, `fake-goomverify/` or `relay/`.

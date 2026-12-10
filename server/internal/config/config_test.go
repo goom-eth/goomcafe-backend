@@ -40,6 +40,7 @@ func TestDefaults(t *testing.T) {
 		DBMaxConns:      10,
 		AuthKey:         DevAuthKey,
 		AuthTokenTTL:    12 * time.Hour,
+		SecretKey:       DevSecretKey,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("defaults =\n%+v\nwant\n%+v", cfg, want)
@@ -61,6 +62,7 @@ func TestOverrides(t *testing.T) {
 		"GOOMCAFE_DB_MAX_CONNS":     "25",
 		"GOOMCAFE_AUTH_KEY":         "0123456789abcdef0123456789abcdef",
 		"GOOMCAFE_AUTH_TOKEN_TTL":   "8h",
+		"GOOMCAFE_SECRET_KEY":       "fedcba9876543210fedcba9876543210",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +71,8 @@ func TestOverrides(t *testing.T) {
 		cfg.DataDir != dataDir || cfg.LogLevel != slog.LevelDebug ||
 		cfg.RequestTimeout != 45*time.Second || cfg.ShutdownTimeout != time.Minute ||
 		cfg.DatabaseURL.Reveal() != "postgresql://cafe:pw@db:5432/cafe" || cfg.DBMaxConns != 25 ||
-		cfg.AuthKey.Reveal() != "0123456789abcdef0123456789abcdef" || cfg.AuthTokenTTL != 8*time.Hour {
+		cfg.AuthKey.Reveal() != "0123456789abcdef0123456789abcdef" || cfg.AuthTokenTTL != 8*time.Hour ||
+		cfg.SecretKey.Reveal() != "fedcba9876543210fedcba9876543210" {
 		t.Errorf("cfg = %+v", cfg)
 	}
 	if cfg.LogFormat != logx.FormatJSON {
@@ -94,6 +97,7 @@ func TestLogFormatCanBeChosen(t *testing.T) {
 		"GOOMCAFE_LOG_FORMAT":    "text",
 		"GOOMCAFE_DATABASE_URL":  "postgres://cafe:pw@db:5432/cafe",
 		"GOOMCAFE_AUTH_KEY":      "0123456789abcdef0123456789abcdef",
+		"GOOMCAFE_SECRET_KEY":    "fedcba9876543210fedcba9876543210",
 		"GOOMCAFE_PUBLIC_URL":    "https://entoto.goomcafe.et",
 		"GOOMCAFE_TRUSTED_PROXY": "none",
 		"GOOMCAFE_DATA_DIR":      t.TempDir(),
@@ -124,8 +128,8 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		"GOOMCAFE_DB_MAX_CONNS":     "plenty",
 		"GOOMCAFE_AUTH_KEY":         "short",
 		"GOOMCAFE_AUTH_TOKEN_TTL":   "1s",
+		"GOOMCAFE_SECRET_KEY":       "short",
 		"GOOMCAFE_BUZZ_URL":         "buzz.goomcafe.et",
-		"GOOMCAFE_BUZZ_KEY":         "short",
 	}))
 	if err == nil {
 		t.Fatal("want an error")
@@ -140,28 +144,68 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 	}
 }
 
-// Buzzes need the relay's address and the key together; with neither, they
-// are off.
+// Buzzes need the relay's address; without it, they are off. The cafe's
+// key there is stored (package keys): the setting that held it until phase 4
+// stops the server, with what to do instead.
 func TestBuzzSettings(t *testing.T) {
-	const key = "a-buzz-key-of-thirty-two-letters"
 	cfg, err := Load(env(map[string]string{}))
-	if err != nil || cfg.BuzzURL != "" || !cfg.BuzzKey.IsZero() {
-		t.Errorf("with neither: %q, %v", cfg.BuzzURL, err)
+	if err != nil || cfg.BuzzURL != "" {
+		t.Errorf("with no address: %q, %v", cfg.BuzzURL, err)
 	}
-	cfg, err = Load(env(map[string]string{"GOOMCAFE_BUZZ_URL": "https://buzz.goomcafe.et/", "GOOMCAFE_BUZZ_KEY": key}))
-	if err != nil || cfg.BuzzURL != "https://buzz.goomcafe.et" || cfg.BuzzKey.Reveal() != key {
-		t.Errorf("with both: %q, %v", cfg.BuzzURL, err)
+	cfg, err = Load(env(map[string]string{"GOOMCAFE_BUZZ_URL": "https://buzz.goomcafe.et/"}))
+	if err != nil || cfg.BuzzURL != "https://buzz.goomcafe.et" {
+		t.Errorf("with the address: %q, %v", cfg.BuzzURL, err)
 	}
-	for name, vars := range map[string]map[string]string{
-		"the address alone": {"GOOMCAFE_BUZZ_URL": "https://buzz.goomcafe.et"},
-		"the key alone":     {"GOOMCAFE_BUZZ_KEY": key},
-	} {
-		if _, err := Load(env(vars)); err == nil {
-			t.Errorf("%s loads", name)
+	const key = "S3CRETKEY-a-buzz-key-of-thirty-two"
+	_, err = Load(env(map[string]string{"GOOMCAFE_BUZZ_URL": "https://buzz.goomcafe.et", "GOOMCAFE_BUZZ_KEY": key}))
+	if err == nil || !strings.Contains(err.Error(), "goomcafe keys set buzz") || strings.Contains(err.Error(), "S3CRETKEY") {
+		t.Errorf("the old setting: err = %v, want it refused with what to do, without the key", err)
+	}
+}
+
+// The key that seals the stored keys: public in dev, required everywhere
+// else, long enough, and never printed.
+func TestSecretKey(t *testing.T) {
+	const db = "postgres://cafe:pw@db:5432/cafe"
+	for _, e := range []string{"test", "prod"} {
+		_, err := Load(env(map[string]string{"GOOMCAFE_ENV": e, "GOOMCAFE_DATABASE_URL": db}))
+		if err == nil || !strings.Contains(err.Error(), "GOOMCAFE_SECRET_KEY") {
+			t.Errorf("env %s with no key: err = %v, want it required", e, err)
 		}
 	}
-	if strings.Contains(fmt.Sprint(cfg), key) {
-		t.Error("the configuration prints the buzz key")
+	if cfg, err := Load(env(nil)); err != nil || cfg.SecretKey.Reveal() != DevSecretKey {
+		t.Errorf("dev: %v, want the public key", err)
+	}
+	_, err := Load(env(map[string]string{"GOOMCAFE_SECRET_KEY": "S3CRETKEY-too-short"}))
+	if err == nil || strings.Contains(err.Error(), "S3CRETKEY") {
+		t.Errorf("a short key: err = %v, want it refused without being repeated", err)
+	}
+	cfg, err := Load(env(map[string]string{"GOOMCAFE_SECRET_KEY": "S3CRETKEY-0123456789abcdef0123456789"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	logx.New(&buf, logx.Options{Format: logx.FormatJSON}).Info("settings", slog.Any("config", cfg))
+	if strings.Contains(buf.String(), "S3CRETKEY") || strings.Contains(fmt.Sprint(cfg), "S3CRETKEY") {
+		t.Errorf("the settings show the key: %s", buf.String())
+	}
+}
+
+// "goomcafe keys" reads the database and the secret key, and nothing else.
+func TestLoadSecrets(t *testing.T) {
+	const address = "postgres://cafe:pw@db:5432/cafe"
+	const key = "S3CRETKEY-0123456789abcdef0123456789"
+	got, err := LoadSecrets(env(map[string]string{"GOOMCAFE_ENV": "prod", "GOOMCAFE_DATABASE_URL": address, "GOOMCAFE_SECRET_KEY": key}))
+	if err != nil || got.Env != EnvProd || got.URL.Reveal() != address || got.SecretKey.Reveal() != key {
+		t.Errorf("prod: %v", err)
+	}
+	// A setting it does not read cannot stop it, however wrong.
+	if _, err := LoadSecrets(env(map[string]string{"GOOMCAFE_AUTH_KEY": "short", "GOOMCAFE_BUZZ_KEY": key})); err != nil {
+		t.Errorf("settings it does not use stopped it: %v", err)
+	}
+	_, err = LoadSecrets(env(map[string]string{"GOOMCAFE_ENV": "prod", "GOOMCAFE_DATABASE_URL": address}))
+	if err == nil || !strings.Contains(err.Error(), "GOOMCAFE_SECRET_KEY") {
+		t.Errorf("prod with no secret key: err = %v", err)
 	}
 }
 
