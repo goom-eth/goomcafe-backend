@@ -24,9 +24,9 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 	c := fakeClient(f)
 	ctx := context.Background()
 	branch := uuid.New()
-	check := func(provider, ref string, more ...func(*CheckRequest)) CheckResult {
+	check := func(bank, ref string, more ...func(*CheckRequest)) CheckResult {
 		t.Helper()
-		req := CheckRequest{BranchID: branch, Provider: provider, Channel: "typed", QueryRef: ref}
+		req := CheckRequest{BranchID: branch, FromBank: bank, Channel: "typed", QueryRef: ref}
 		for _, m := range more {
 			m(&req)
 		}
@@ -69,8 +69,8 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 	}
 	// Asked again as "Bank to bank", counting from the first try.
 	first := time.Now().Add(-5 * time.Minute).UTC().Truncate(time.Second)
-	got = check(*got.LandedBank, "OB24ABC123", func(r *CheckRequest) {
-		r.FromBank, r.ToBank, r.ScannedAt = "telebirr", "cbe", &first
+	got = check("telebirr", "OB24ABC123", func(r *CheckRequest) {
+		r.ToBank, r.ScannedAt = *got.LandedBank, &first
 	})
 	if got.Result != Verified || got.FromBank != "telebirr" || got.ReceivedInto.Bank != "cbe" {
 		t.Errorf("bank to bank: %+v", got)
@@ -81,8 +81,13 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 	if got := check("telebirr", "TRY4ABC123"); got.Result != BankSlow {
 		t.Errorf("slow: %+v", got)
 	}
-	if got := check("telebirr", "BAD4ABC123"); got.Result != Invalid || got.Message == nil {
+	if got := check("telebirr", "BAD4ABC123"); got.Result != Invalid || got.Reason == nil || *got.Reason != WrongShape || got.Message == nil {
 		t.Errorf("invalid: %+v", got)
+	}
+	// CBE Birr money into CBE: its twin is CBE's number.
+	if got := check("cbe_birr", "CB11ABC123", func(r *CheckRequest) { r.ToBank = "cbe" }); got.Twin == nil ||
+		*got.Twin != (Twin{Bank: "cbe", Reference: "FTCB11ABC123"}) {
+		t.Errorf("a twin: %+v", got)
 	}
 
 	// A bank that is down: in the list, and in a check there.
@@ -95,7 +100,7 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 	for _, b := range banks.Banks {
 		down[b.Code] = b.Status == "down"
 	}
-	if !down["dashen"] || down["cbe"] || len(banks.Banks) < 2 {
+	if !down["dashen"] || down["cbe"] || len(banks.Banks) != 6 {
 		t.Errorf("banks: %+v", banks)
 	}
 	if got := check("dashen", "FT24ABC123"); got.Result != BankDown {
@@ -107,13 +112,14 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 		Checks []struct {
 			ScannedAt *time.Time `json:"scanned_at"`
 			FromBank  string     `json:"from_bank"`
+			ToBank    string     `json:"to_bank"`
 		} `json:"checks"`
 	}
 	f.Do("GET", "/_fake/checks", nil, &sent)
-	if len(sent.Checks) != 9 {
-		t.Fatalf("the fake got %d checks, want 9", len(sent.Checks))
+	if len(sent.Checks) != 10 {
+		t.Fatalf("the fake got %d checks, want 10", len(sent.Checks))
 	}
-	if b2b := sent.Checks[4]; b2b.FromBank != "telebirr" || b2b.ScannedAt == nil || !b2b.ScannedAt.Equal(first) {
+	if b2b := sent.Checks[4]; b2b.FromBank != "telebirr" || b2b.ToBank != "cbe" || b2b.ScannedAt == nil || !b2b.ScannedAt.Equal(first) {
 		t.Errorf("bank to bank sent %+v", b2b)
 	}
 	if sent.Checks[0].ScannedAt != nil {
@@ -124,7 +130,7 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 func TestRefusalsAgainstTheFake(t *testing.T) {
 	f := faketest.Use(t)
 	ctx := context.Background()
-	req := CheckRequest{BranchID: uuid.New(), Provider: "telebirr", Channel: "qr", QueryRef: "FT24ABC123"}
+	req := CheckRequest{BranchID: uuid.New(), FromBank: "telebirr", Channel: "qr", QueryRef: "FT24ABC123"}
 
 	wrongKey := New(f.URL, func(context.Context) (logx.Secret, error) { return "not-the-partner-key", nil })
 	var r *Refused

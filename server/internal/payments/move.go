@@ -114,7 +114,7 @@ func (p *Payments) movePayment(w http.ResponseWriter, r *http.Request) error {
 
 		now := p.now()
 		move := paymentsdb.AddPaymentParams{
-			BranchID: pay.BranchID, Kind: pay.Kind, Bank: pay.Bank, Reference: pay.Reference, PaidAt: pay.PaidAt,
+			BranchID: pay.BranchID, Kind: pay.Kind, Bank: pay.Bank, IntoBank: pay.IntoBank, Reference: pay.Reference, PaidAt: pay.PaidAt,
 			TakenBy: pay.TakenBy, TakenAt: pay.TakenAt, MovedPaymentID: &pay.ID, MovedBy: &by, MovedAt: &now, MoveReason: &reason,
 		}
 		off := move

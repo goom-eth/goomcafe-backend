@@ -31,20 +31,25 @@ const firstTryLasts = 30 * time.Minute
 
 var channels = []string{"qr", "photo", "typed"}
 
+// errUsed is a receipt one of whose numbers already paid: the payment
+// about to be written is not.
+var errUsed = errors.New("payments: the receipt already paid")
+
 // receiptCheck matches the ReceiptCheck schema.
 type receiptCheck struct {
 	ClientID string `json:"client_id"`
 	Bank     string `json:"bank"`
+	IntoBank string `json:"into_bank"`
 	Channel  string `json:"channel"`
 	QueryRef string `json:"query_ref"`
-	OCRRef   string `json:"ocr_ref"`
-	FromBank string `json:"from_bank"`
 }
 
-// aCheck is a check as the waiter sent it, read.
+// aCheck is a check as the waiter sent it, read. bank is the receipt's,
+// where the payer paid from; intoBank, for "Bank to bank", the bank of the
+// cafe's account it went into.
 type aCheck struct {
-	clientID                                  uuid.UUID
-	bank, channel, queryRef, ocrRef, fromBank string
+	clientID                          uuid.UUID
+	bank, intoBank, channel, queryRef string
 }
 
 // read checks the body's shape. The receipt is kept as it was sent.
@@ -52,7 +57,7 @@ func (b receiptCheck) read() (aCheck, error) {
 	var v valid.Fields
 	c := aCheck{
 		clientID: v.ID("client_id", b.ClientID, "the receipt, made by the phone"),
-		bank:     b.Bank, channel: b.Channel, queryRef: b.QueryRef, ocrRef: b.OCRRef, fromBank: b.FromBank,
+		bank:     b.Bank, intoBank: b.IntoBank, channel: b.Channel, queryRef: b.QueryRef,
 	}
 	if b.Bank == "" {
 		v.Add("bank", "required", "This field is required.")
@@ -63,33 +68,31 @@ func (b receiptCheck) read() (aCheck, error) {
 	if n := utf8.RuneCountInString(b.QueryRef); n == 0 || n > maxRef {
 		v.Add("query_ref", "invalid", "What was scanned or typed, as it was: 1 to 512 characters.")
 	}
-	if utf8.RuneCountInString(b.OCRRef) > maxRef {
-		v.Add("ocr_ref", "too_long", "At most 512 characters.")
-	}
-	if b.FromBank != "" && b.FromBank == b.Bank {
-		v.Add("from_bank", "invalid", `"Bank to bank" names the bank paid from, which is not the bank paid into.`)
+	if b.IntoBank != "" && b.IntoBank == b.Bank {
+		v.Add("into_bank", "invalid", `"Bank to bank" names the bank it went into, which is not the bank paid from.`)
 	}
 	return c, v.Err()
 }
 
-// checkBanks refuses a bank where neither the branch nor the cafe has an
-// account, and a bank paid from that Goom Verify does not check.
+// checkBanks refuses a bank that Goom Verify does not check, and a bank
+// paid into where neither the branch nor the cafe has an account. Without
+// one, Goom Verify looks through the cafe's accounts itself.
 func (c aCheck) checkBanks(ctx context.Context, q *paymentsdb.Queries, branch uuid.UUID) error {
 	var v valid.Fields
-	ours, err := q.IsOurs(ctx, paymentsdb.IsOursParams{BranchID: branch, Bank: c.bank})
+	known, err := q.IsBank(ctx, c.bank)
 	if err != nil {
 		return err
 	}
-	if !ours {
-		v.Add("bank", "not_ours", "Not one of the branch's banks: a tile marked ours (GET /branches/{branch_id}/banks).")
+	if !known {
+		v.Add("bank", "unknown_bank", "Not one of the banks Goom Verify checks (GET /branches/{branch_id}/banks).")
 	}
-	if c.fromBank != "" {
-		known, err := q.IsBank(ctx, c.fromBank)
+	if c.intoBank != "" {
+		ours, err := q.IsOurs(ctx, paymentsdb.IsOursParams{BranchID: branch, Bank: c.intoBank})
 		if err != nil {
 			return err
 		}
-		if !known {
-			v.Add("from_bank", "unknown_bank", "Not one of the banks Goom Verify checks.")
+		if !ours {
+			v.Add("into_bank", "not_ours", "Not one of the branch's banks: a tile marked ours (GET /branches/{branch_id}/banks).")
 		}
 	}
 	return v.Err()
@@ -169,7 +172,7 @@ func (p *Payments) checkFor(w http.ResponseWriter, r *http.Request, pe payee, c 
 	answer, found := p.ask(ctx, pe.branchID, c, scanned)
 	try := paymentsdb.AddTryParams{
 		BranchID: pe.branchID, VisitID: pe.visitID(), PayGroupID: pe.groupID(), StaffID: by, ClientID: c.clientID,
-		Bank: c.bank, FromBank: orNil(c.fromBank), Channel: c.channel, QueryRef: c.queryRef, Result: answer.Result,
+		Bank: c.bank, IntoBank: orNil(c.intoBank), Channel: c.channel, QueryRef: c.queryRef, Result: answer.Result,
 		FirstTryAt: first, At: p.now(),
 	}
 	if answer.Result != string(goomverify.Verified) {
@@ -200,13 +203,9 @@ func (p *Payments) ask(ctx context.Context, branch uuid.UUID, c aCheck, scanned 
 	if p.gv == nil {
 		return CheckAnswer{Result: resultChecksOff}, goomverify.CheckResult{}
 	}
-	req := goomverify.CheckRequest{
-		BranchID: branch, Provider: c.bank, Channel: c.channel, QueryRef: c.queryRef, OCRRef: c.ocrRef, ScannedAt: scanned,
-	}
-	if c.fromBank != "" {
-		req.FromBank, req.ToBank = c.fromBank, c.bank
-	}
-	found, err := p.gv.Check(ctx, req)
+	found, err := p.gv.Check(ctx, goomverify.CheckRequest{
+		BranchID: branch, FromBank: c.bank, ToBank: c.intoBank, Channel: c.channel, QueryRef: c.queryRef, ScannedAt: scanned,
+	})
 	var refused *goomverify.Refused
 	switch {
 	case err == nil:
@@ -253,10 +252,22 @@ type paid struct {
 	refused error              // or why the payee could no longer be paid, once Goom Verify answered
 }
 
+// numbers are a receipt's numbers, by bank: its own, and its twin's.
+type numbers struct{ banks, refs []string }
+
+func numbersOf(c aCheck, found goomverify.CheckResult) numbers {
+	n := numbers{banks: []string{c.bank}, refs: []string{found.Reference}}
+	if found.Twin != nil {
+		n.banks, n.refs = append(n.banks, found.Twin.Bank), append(n.refs, found.Twin.Reference)
+	}
+	return n
+}
+
 // pay saves a verified receipt's payment, with the tables locked: the
 // receipt is taken, then the payment, and the try with it.
 func (p *Payments) pay(ctx context.Context, pe payee, c aCheck, found goomverify.CheckResult, try paymentsdb.AddTryParams) (paid, error) {
 	var out paid
+	n := numbersOf(c, found)
 	err := p.db.InTx(ctx, func(tx db.Tx) error {
 		q := paymentsdb.New(tx)
 		if err := lockPayable(ctx, q, pe); err != nil {
@@ -269,17 +280,22 @@ func (p *Payments) pay(ctx context.Context, pe payee, c aCheck, found goomverify
 		}
 
 		id := uuid.New()
-		took, err := q.UseReceipt(ctx, paymentsdb.UseReceiptParams{Bank: c.bank, Reference: found.Reference, PaymentID: id})
+		took, err := q.UseReceipt(ctx, paymentsdb.UseReceiptParams{Banks: n.banks, Refs: n.refs, PaymentID: id})
 		if err != nil {
 			return err
 		}
-		if took == 0 {
-			return p.used(ctx, q, c, found, try, &out)
+		if took < int64(len(n.refs)) {
+			// Nothing of this payment is kept, a number taken included.
+			return errUsed
+		}
+		var into *string
+		if found.ReceivedInto.Bank != c.bank {
+			into = &found.ReceivedInto.Bank
 		}
 		var made []events.Event
 		out.payment, made, err = p.take(ctx, tx, pe, paymentsdb.AddPaymentParams{
 			ID: id, BranchID: pe.branchID, Kind: kindBankChecked, ClientID: &c.clientID,
-			AmountCents: found.AmountCents, Bank: &c.bank, Reference: &found.Reference, PaidAt: found.PaidAt,
+			AmountCents: found.AmountCents, Bank: &c.bank, IntoBank: into, Reference: &found.Reference, PaidAt: found.PaidAt,
 			PayerName: orNil(found.PayerName), TakenBy: try.StaffID, TakenAt: try.At,
 		}, eventPaymentMade)
 		if err != nil {
@@ -291,14 +307,17 @@ func (p *Payments) pay(ctx context.Context, pe payee, c aCheck, found goomverify
 		}
 		return p.record(ctx, tx, made)
 	})
+	if errors.Is(err, errUsed) {
+		return out, p.used(ctx, paymentsdb.New(p.db), c, n, try, &out)
+	}
 	return out, err
 }
 
 // used answers a receipt that already paid: where. When it paid here, from
 // this phone, with this client_id, it is the same check again (two sends
 // that crossed), and its payment is the answer.
-func (p *Payments) used(ctx context.Context, q *paymentsdb.Queries, c aCheck, found goomverify.CheckResult, try paymentsdb.AddTryParams, out *paid) error {
-	where, err := q.WhereUsed(ctx, paymentsdb.WhereUsedParams{Bank: c.bank, Reference: found.Reference})
+func (p *Payments) used(ctx context.Context, q *paymentsdb.Queries, c aCheck, n numbers, try paymentsdb.AddTryParams, out *paid) error {
+	where, err := q.WhereUsed(ctx, paymentsdb.WhereUsedParams{Banks: n.banks, Refs: n.refs})
 	if err != nil {
 		return err
 	}

@@ -163,20 +163,23 @@ ORDER BY at
 LIMIT 1;
 
 -- name: AddTry :exec
-INSERT INTO check_tries (branch_id, visit_id, pay_group_id, staff_id, client_id, bank, from_bank, channel, query_ref,
+INSERT INTO check_tries (branch_id, visit_id, pay_group_id, staff_id, client_id, bank, into_bank, channel, query_ref,
                          result, first_try_at, at, payment_id)
-VALUES (@branch_id, sqlc.narg(visit_id), sqlc.narg(pay_group_id), @staff_id, @client_id, @bank, sqlc.narg(from_bank),
+VALUES (@branch_id, sqlc.narg(visit_id), sqlc.narg(pay_group_id), @staff_id, @client_id, @bank, sqlc.narg(into_bank),
         @channel, @query_ref, @result, @first_try_at, @at, sqlc.narg(payment_id));
 
 -- name: UseReceipt :execrows
--- Takes the receipt for a payment about to be written. Of two at the same
--- moment, the second waits for the first, then takes nothing.
-INSERT INTO used_receipts (bank, reference, payment_id) VALUES ($1, $2, $3)
+-- Takes the receipt for a payment about to be written: each of its numbers,
+-- by bank (its own, and a twin's). Of two at the same moment, the second
+-- waits for the first, then takes nothing. Fewer rows than numbers: one was
+-- used already.
+INSERT INTO used_receipts (bank, reference, payment_id)
+SELECT unnest(@banks::text[]), unnest(@refs::text[]), @payment_id::uuid
 ON CONFLICT DO NOTHING;
 
 -- name: WhereUsed :one
--- Where a receipt paid: when, at which table of which branch (a group's
--- first), and by whom.
+-- Where a receipt paid, by any of its numbers: when, at which table of which
+-- branch (a group's first), and by whom.
 SELECT p.id, p.taken_by, p.client_id, p.taken_at, t.number AS table_number, b.name AS branch_name
 FROM used_receipts u
 JOIN payments p ON p.id = u.payment_id
@@ -184,14 +187,15 @@ JOIN table_visits v ON v.id = coalesce(p.visit_id, (
     SELECT gv.visit_id FROM pay_group_visits gv WHERE gv.pay_group_id = p.pay_group_id ORDER BY gv.position LIMIT 1))
 JOIN tables t ON t.id = v.table_id
 JOIN branches b ON b.id = p.branch_id
-WHERE u.bank = $1 AND u.reference = $2;
+WHERE (u.bank, u.reference) IN (SELECT unnest(@banks::text[]), unnest(@refs::text[]))
+LIMIT 1;
 
 -- name: AddPayment :one
 INSERT INTO payments (id, branch_id, visit_id, pay_group_id, kind, client_id, amount_cents, sales_cents, rounding_cents,
-                      tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at,
+                      tip_cents, bank, into_bank, reference, paid_at, payer_name, taken_by, taken_at,
                       moved_payment_id, moved_by, moved_at, move_reason)
 VALUES (@id, @branch_id, sqlc.narg(visit_id), sqlc.narg(pay_group_id), @kind, sqlc.narg(client_id), @amount_cents, @sales_cents, @rounding_cents,
-        @tip_cents, sqlc.narg(bank), sqlc.narg(reference), sqlc.narg(paid_at), sqlc.narg(payer_name),
+        @tip_cents, sqlc.narg(bank), sqlc.narg(into_bank), sqlc.narg(reference), sqlc.narg(paid_at), sqlc.narg(payer_name),
         @taken_by, @taken_at, sqlc.narg(moved_payment_id), sqlc.narg(moved_by), sqlc.narg(moved_at),
         sqlc.narg(move_reason))
 RETURNING *;

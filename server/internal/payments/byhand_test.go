@@ -142,7 +142,7 @@ func TestWhatAPaymentRefuses(t *testing.T) {
 		{"nothing", map[string]any{}, map[string]string{"client_id": "required", "kind": "invalid", "amount_cents": "out_of_range"}},
 		{"cash with a bank", byHand("cash", 1000, "telebirr"), map[string]string{"bank": "invalid"}},
 		{"not checked with no bank", byHand("not_checked", 1000, ""), map[string]string{"bank": "required"}},
-		{"not checked at a bank with no account", byHand("not_checked", 1000, "dashen"), map[string]string{"bank": "not_ours"}},
+		{"not checked from a bank Goom Verify does not check", byHand("not_checked", 1000, "nib"), map[string]string{"bank": "unknown_bank"}},
 		{"a bank check by hand", byHand("bank_checked", 1000, "telebirr"), map[string]string{"kind": "invalid"}},
 		{"nothing paid", byHand("cash", 0, ""), map[string]string{"amount_cents": "out_of_range"}},
 	} {

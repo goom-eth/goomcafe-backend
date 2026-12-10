@@ -80,7 +80,7 @@ func newCafe(t *testing.T) *cafe {
 
 	c.exec(`INSERT INTO banks (code, name, kind, down, position) VALUES
 		('cbe', 'Commercial Bank of Ethiopia', 'bank', false, 0), ('telebirr', 'telebirr', 'wallet', false, 1),
-		('dashen', 'Dashen Bank', 'bank', false, 2)`)
+		('dashen', 'Dashen Bank', 'bank', false, 2), ('cbe_birr', 'CBE Birr', 'wallet', false, 3)`)
 	c.exec(`INSERT INTO bank_accounts (position, branch_id, bank, number) VALUES (0, NULL, 'telebirr', '0911234567'), (1, $1, 'cbe', '1000123456789')`, c.bole)
 	return c
 }

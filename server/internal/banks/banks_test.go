@@ -176,10 +176,10 @@ func TestTheTilesAreGoomVerifysBanks(t *testing.T) {
 	}
 	c.refresh()
 	got := c.tiles(c.dawit, c.bole)
-	if want := []string{"cbe", "telebirr", "dashen", "awash"}; !reflect.DeepEqual(summary(got), want) {
+	if want := []string{"cbe", "telebirr", "cbe_birr", "dashen"}; !reflect.DeepEqual(summary(got), want) {
 		t.Errorf("tiles = %v, want %v", summary(got), want)
 	}
-	if got.CheckedAt == nil || !got.CheckedAt.Equal(c.clock.Now()) || got.Banks[1] != (banks.BankTile{Code: "telebirr", Name: "telebirr", Kind: "wallet"}) {
+	if got.CheckedAt == nil || !got.CheckedAt.Equal(c.clock.Now()) || got.Banks[1] != (banks.BankTile{Code: "telebirr", Name: "Telebirr", Kind: "wallet"}) {
 		t.Errorf("tiles = %+v", got)
 	}
 
@@ -187,19 +187,20 @@ func TestTheTilesAreGoomVerifysBanks(t *testing.T) {
 	// for Bole only.
 	bole := c.bole
 	c.setAccounts([]banks.BankAccount{{Bank: "cbe", Number: "1000123456789"}, {BranchID: &bole, Bank: "telebirr", Number: "0911234567"}})
-	if got, want := summary(c.tiles(c.dawit, c.bole)), []string{"cbe ours", "telebirr ours", "dashen", "awash"}; !reflect.DeepEqual(got, want) {
+	if got, want := summary(c.tiles(c.dawit, c.bole)), []string{"cbe ours", "telebirr ours", "cbe_birr", "dashen"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Bole = %v, want %v", got, want)
 	}
-	if got, want := summary(c.tiles(c.hana, c.piassa)), []string{"cbe ours", "telebirr", "dashen", "awash"}; !reflect.DeepEqual(got, want) {
+	if got, want := summary(c.tiles(c.hana, c.piassa)), []string{"cbe ours", "telebirr", "cbe_birr", "dashen"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Piassa = %v, want %v", got, want)
 	}
 
 	// GOO-7's done-when: a bank that is down shows as down, at the next
-	// refresh (every minute).
-	c.partner.SetDown("dashen", true)
+	// refresh (every minute). So does one Goom Verify no longer checks.
+	c.partner.SetStatus("dashen", "down")
+	c.partner.SetStatus("cbe_birr", "off")
 	c.clock.Advance(banks.RefreshEvery)
 	c.refresh()
-	if got, want := summary(c.tiles(c.dawit, c.bole)), []string{"cbe ours", "telebirr ours", "dashen down", "awash"}; !reflect.DeepEqual(got, want) {
+	if got, want := summary(c.tiles(c.dawit, c.bole)), []string{"cbe ours", "telebirr ours", "cbe_birr down", "dashen down"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after dashen went down = %v, want %v", got, want)
 	}
 
@@ -321,11 +322,16 @@ func TestBadAccountLists(t *testing.T) {
 			{Bank: "telebirr", Number: "0911 234 567"},
 			{BranchID: &nowhere, Bank: "telebirr", Number: "0911234567"},
 			{BranchID: &bole, Bank: "cbe", Number: "1000123456789"},
+			{BranchID: &bole, Bank: "dashen", Number: "111"},
+			{BranchID: &bole, Bank: "dashen", Number: "222"},
+			{Bank: "cbe", Number: "2000"},
 		}}, map[string]string{
 			"accounts.1.bank":      "unknown_bank",
 			"accounts.2.number":    "invalid",
 			"accounts.3.branch_id": "unknown_branch",
 			"accounts.4.number":    "duplicate",
+			"accounts.6.bank":      "duplicate_bank",
+			"accounts.7.bank":      "duplicate_bank",
 		}},
 	} {
 		a := c.do(c.owner, "PUT", "/bank-accounts", tc.body)

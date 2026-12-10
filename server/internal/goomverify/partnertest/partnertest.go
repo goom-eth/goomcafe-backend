@@ -25,12 +25,13 @@ import (
 // Key is the partner key the stand-in accepts.
 const Key = "partner-key-of-the-tests"
 
-// Banks are the banks the stand-in starts with, all working.
+// Banks are the banks the stand-in starts with, all working, with Goom
+// Verify's names.
 var Banks = []goomverify.Bank{
-	{Code: "cbe", Name: "Commercial Bank of Ethiopia", Kind: "bank", Status: "working"},
-	{Code: "telebirr", Name: "telebirr", Kind: "wallet", Status: "working"},
+	{Code: "cbe", Name: "CBE", Kind: "bank", Status: "working"},
+	{Code: "telebirr", Name: "Telebirr", Kind: "wallet", Status: "working"},
+	{Code: "cbe_birr", Name: "CBE Birr", Kind: "wallet", Status: "working"},
 	{Code: "dashen", Name: "Dashen Bank", Kind: "bank", Status: "working"},
-	{Code: "awash", Name: "Awash Bank", Kind: "bank", Status: "working"},
 }
 
 // Partner is the stand-in.
@@ -69,7 +70,8 @@ func (p *Partner) Answer(results ...goomverify.CheckResult) {
 	p.answers = append(p.answers, results...)
 }
 
-// Verified is a verified answer: amount cents, paid two minutes ago.
+// Verified is a verified answer: amount cents from the bank, into the
+// cafe's account there, paid two minutes ago.
 func Verified(amount int64, bank, reference string) goomverify.CheckResult {
 	paid := time.Now().Add(-2 * time.Minute).UTC().Truncate(time.Second)
 	return goomverify.CheckResult{
@@ -79,16 +81,13 @@ func Verified(amount int64, bank, reference string) goomverify.CheckResult {
 	}
 }
 
-// SetDown marks a bank down, or working again.
-func (p *Partner) SetDown(code string, down bool) {
+// SetStatus sets a bank working, down or off.
+func (p *Partner) SetStatus(code, status string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for i := range p.banks {
 		if p.banks[i].Code == code {
-			p.banks[i].Status = "working"
-			if down {
-				p.banks[i].Status = "down"
-			}
+			p.banks[i].Status = status
 		}
 	}
 }

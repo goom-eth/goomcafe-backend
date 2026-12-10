@@ -56,12 +56,13 @@ const (
 	OldReceipt   Result = "old_receipt"
 	BankSlow     Result = "bank_slow"
 	BankDown     Result = "bank_down"
+	BankOff      Result = "bank_off"
 	Invalid      Result = "invalid"
 )
 
 func (r Result) known() bool {
 	switch r {
-	case Verified, NotFound, WrongAccount, OldReceipt, BankSlow, BankDown, Invalid:
+	case Verified, NotFound, WrongAccount, OldReceipt, BankSlow, BankDown, BankOff, Invalid:
 		return true
 	}
 	return false
@@ -119,16 +120,16 @@ func New(base string, key func(context.Context) (logx.Secret, error)) *Client {
 // CheckRequest is one receipt to check, for one branch.
 type CheckRequest struct {
 	BranchID uuid.UUID `json:"branch_id"`
-	// Provider is the bank the money was paid into: a Bank's Code. For
-	// "Bank to bank", the bank it went into.
-	Provider string `json:"provider"`
+	// FromBank is the receipt's bank, where the payer paid from: a Bank's
+	// Code. Goom Verify asks it.
+	FromBank string `json:"from_bank"`
+	// ToBank is "Bank to bank": the bank of the cafe's account the money
+	// went into, when the waiter says so. Without it, Goom Verify looks
+	// through the cafe's accounts.
+	ToBank string `json:"to_bank,omitempty"`
 	// Channel is qr, photo or typed.
 	Channel  string `json:"channel"`
 	QueryRef string `json:"query_ref"`
-	OCRRef   string `json:"ocr_ref,omitempty"`
-	// FromBank and ToBank are "Bank to bank", together.
-	FromBank string `json:"from_bank,omitempty"`
-	ToBank   string `json:"to_bank,omitempty"`
 	// ScannedAt is the time of the receipt's first try, when this is not
 	// it. The 2-hour rule counts from it.
 	ScannedAt *time.Time `json:"scanned_at,omitempty"`
@@ -139,12 +140,14 @@ type CheckRequest struct {
 type CheckResult struct {
 	Result Result `json:"result"`
 	// Verified: what was paid, the payer's bank, the cafe's account it
-	// reached, the payer's name and the bank's reference.
+	// reached, the payer's name and the bank's reference, and the same
+	// payment's number at another bank when it has two.
 	AmountCents  int64    `json:"amount_cents"`
 	FromBank     string   `json:"from_bank"`
 	ReceivedInto *Account `json:"received_into"`
 	PayerName    string   `json:"payer_name"`
 	Reference    string   `json:"reference"`
+	Twin         *Twin    `json:"twin"`
 	Source       string   `json:"source"`
 	// PaidAt is set for Verified and OldReceipt.
 	PaidAt *time.Time `json:"paid_at"`
@@ -152,9 +155,30 @@ type CheckResult struct {
 	// cafe's account the money reached instead; nil when it went to
 	// someone else.
 	LandedBank *string `json:"landed_bank"`
-	// Message is, for Invalid, what is wrong, in plain words.
+	// Reason and Message are, for Invalid, why (an InvalidReason) and what
+	// is wrong, in plain words.
+	Reason  *string `json:"reason"`
 	Message *string `json:"message"`
 }
+
+// Twin is the same payment's number at another bank: a CBE Birr payment
+// into CBE also has CBE's.
+type Twin struct {
+	Bank      string `json:"bank"`
+	Reference string `json:"reference"`
+}
+
+// The reasons of an Invalid check, as the partner contract lists them.
+const (
+	WrongShape        = "wrong_shape"
+	Unreadable        = "unreadable"
+	OtherBanksReceipt = "other_banks_receipt"
+	PhoneNeeded       = "phone_needed"
+	QRNeeded          = "qr_needed"
+	PairNotSupported  = "pair_not_supported"
+	TimeUnknown       = "time_unknown"
+	NoAccount         = "no_account"
+)
 
 // Account is one of the cafe's bank accounts.
 type Account struct {
@@ -171,7 +195,8 @@ type Bank struct {
 	Name string `json:"name"`
 	// Kind is bank or wallet.
 	Kind string `json:"kind"`
-	// Status is working or down.
+	// Status is working, down (not answering Goom Verify now) or off (its
+	// receipts are no longer checked).
 	Status string `json:"status"`
 }
 
@@ -190,8 +215,9 @@ func (c *Client) Check(ctx context.Context, req CheckRequest) (CheckResult, erro
 	if !out.Result.known() {
 		return CheckResult{}, fmt.Errorf("%w: a check answered an unknown result", ErrUnreachable)
 	}
-	if out.Result == Verified && (out.AmountCents <= 0 || out.Reference == "" || out.PaidAt == nil) {
-		return CheckResult{}, fmt.Errorf("%w: a verified check without its amount, reference or time", ErrUnreachable)
+	if out.Result == Verified && (out.AmountCents <= 0 || out.Reference == "" || out.PaidAt == nil || out.ReceivedInto == nil ||
+		(out.Twin != nil && (out.Twin.Bank == "" || out.Twin.Reference == ""))) {
+		return CheckResult{}, fmt.Errorf("%w: a verified check without its amount, reference, time or account", ErrUnreachable)
 	}
 	return out, nil
 }

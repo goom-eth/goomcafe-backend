@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"goomcafe.et/server/internal/goomverify"
+	"goomcafe.et/server/internal/goomverify/partnertest"
 	"goomcafe.et/server/internal/payments"
 	"goomcafe.et/server/internal/platform/apierr"
 )
@@ -103,28 +104,81 @@ func TestTheFirstTryCounts(t *testing.T) {
 	if len(sent) != 3 || sent[0].ScannedAt != nil || sent[1].ScannedAt == nil || !sent[1].ScannedAt.Equal(first) || sent[2].ScannedAt != nil {
 		t.Errorf("scanned_at sent: %v, %v, %v", sent[0].ScannedAt, sent[1].ScannedAt, sent[2].ScannedAt)
 	}
-	if sent[0].BranchID != c.bole || sent[0].Provider != "telebirr" || sent[0].Channel != "qr" || sent[0].QueryRef != "CK11FIRST1" {
+	if sent[0].BranchID != c.bole || sent[0].FromBank != "telebirr" || sent[0].ToBank != "" || sent[0].Channel != "qr" ||
+		sent[0].QueryRef != "CK11FIRST1" {
 		t.Errorf("check sent: %+v", sent[0])
 	}
 }
 
-// "Bank to bank": the money went into the branch's account at another
-// bank; the same receipt is sent again, naming both.
+// "Bank to bank": the money came from one bank (the tile) into the
+// branch's account at another, which the waiter names.
 func TestBankToBank(t *testing.T) {
 	c := newCafe(t)
 	v := c.visit(c.bole, 7, 86000)
 	body := receipt("CK11B2B001")
-	body["bank"], body["from_bank"] = "cbe", "dashen"
+	body["bank"], body["into_bank"] = "dashen", "cbe"
 	paid := c.clock.Now().Add(-5 * time.Minute)
 	c.partner.Answer(goomverify.CheckResult{Result: goomverify.Verified, AmountCents: 86000, FromBank: "dashen",
-		PaidAt: &paid, Reference: "FT26B2B001", PayerName: "Abebe Kebede", Source: "bank"})
+		ReceivedInto: &goomverify.Account{Bank: "cbe", Number: "1000123456789"},
+		PaidAt:       &paid, Reference: "CK11B2B001", PayerName: "Abebe Kebede", Source: "bank"})
 	got := c.check(c.dawit, v, body)
 	sent := c.partner.Checks()
-	if got.Result != "verified" || *got.Payment.Bank != "cbe" || !got.Settled {
+	if got.Result != "verified" || *got.Payment.Bank != "dashen" || got.Payment.IntoBank == nil || *got.Payment.IntoBank != "cbe" || !got.Settled {
 		t.Errorf("answer = %+v", got)
 	}
-	if sent[0].Provider != "cbe" || sent[0].FromBank != "dashen" || sent[0].ToBank != "cbe" {
+	if sent[0].FromBank != "dashen" || sent[0].ToBank != "cbe" {
 		t.Errorf("check sent: %+v", sent[0])
+	}
+}
+
+// A payment with two numbers (CBE Birr into CBE also has CBE's) pays once:
+// by either number, it is already used.
+func TestATwinPaysOnce(t *testing.T) {
+	c := newCafe(t)
+	seven, eight := c.visit(c.bole, 7, 86000), c.visit(c.bole, 8, 86000)
+	paid := c.clock.Now().Add(-5 * time.Minute)
+	birr := goomverify.CheckResult{Result: goomverify.Verified, AmountCents: 86000, FromBank: "cbe_birr",
+		ReceivedInto: &goomverify.Account{Bank: "cbe", Number: "1000123456789"},
+		PaidAt:       &paid, Reference: "CB11TWIN01", Twin: &goomverify.Twin{Bank: "cbe", Reference: "FT26TWIN01"}, Source: "bank"}
+	c.partner.Answer(birr)
+	body := receipt("CB11TWIN01")
+	body["bank"] = "cbe_birr"
+	if got := c.check(c.dawit, seven, body); got.Result != "verified" {
+		t.Fatalf("CBE Birr into CBE: %+v", got)
+	}
+
+	// The same payment, by CBE's number.
+	c.partner.Answer(partnertest.Verified(86000, "cbe", "FT26TWIN01"))
+	body = receipt("FT26TWIN01")
+	body["bank"] = "cbe"
+	if got := c.check(c.dawit, eight, body); got.Result != "already_used" || got.AlreadyUsed == nil || got.AlreadyUsed.TableNumber != 7 {
+		t.Errorf("by its twin: %+v", got)
+	}
+	// A receipt whose twin is used keeps nothing of its own number either.
+	other := birr
+	other.Reference = "CB11TWIN02"
+	c.partner.Answer(other)
+	body = receipt("CB11TWIN02")
+	body["bank"] = "cbe_birr"
+	if got := c.check(c.dawit, eight, body); got.Result != "already_used" {
+		t.Errorf("a new number with a used twin: %+v", got)
+	}
+	if n := c.count(`SELECT count(*) FROM used_receipts`); n != 2 {
+		t.Errorf("%d numbers used, want 2", n)
+	}
+	if n := c.count(`SELECT count(*) FROM payments`); n != 1 {
+		t.Errorf("%d payments, want 1", n)
+	}
+}
+
+// Goom Verify answers bank_off for a bank it no longer checks: nothing is
+// saved, as for a bank that is down.
+func TestABankThatIsOff(t *testing.T) {
+	c := newCafe(t)
+	v := c.visit(c.bole, 7, 86000)
+	c.partner.Answer(goomverify.CheckResult{Result: goomverify.BankOff})
+	if got := c.check(c.dawit, v, receipt("CK11OFF001")); got.Result != "bank_off" || got.Payment != nil || got.DueCents != 86000 {
+		t.Errorf("a bank that is off: %+v", got)
 	}
 }
 
@@ -152,10 +206,9 @@ func TestWhatACheckRefuses(t *testing.T) {
 		{"a bad client_id", with(map[string]any{"client_id": "7"}), map[string]string{"client_id": "invalid"}},
 		{"a bad channel", with(map[string]any{"channel": "nfc"}), map[string]string{"channel": "invalid"}},
 		{"a long receipt", with(map[string]any{"query_ref": string(make([]byte, 513))}), map[string]string{"query_ref": "invalid"}},
-		{"from the bank it went into", with(map[string]any{"from_bank": "telebirr"}), map[string]string{"from_bank": "invalid"}},
-		{"a bank with no account", with(map[string]any{"bank": "dashen"}), map[string]string{"bank": "not_ours"}},
-		{"a bank Goom Verify does not check", with(map[string]any{"bank": "nib"}), map[string]string{"bank": "not_ours"}},
-		{"from a bank Goom Verify does not check", with(map[string]any{"from_bank": "nib"}), map[string]string{"from_bank": "unknown_bank"}},
+		{"into the bank it came from", with(map[string]any{"into_bank": "telebirr"}), map[string]string{"into_bank": "invalid"}},
+		{"into a bank with no account", with(map[string]any{"into_bank": "dashen"}), map[string]string{"into_bank": "not_ours"}},
+		{"a bank Goom Verify does not check", with(map[string]any{"bank": "nib"}), map[string]string{"bank": "unknown_bank"}},
 	} {
 		a := c.do(c.dawit, "POST", path, tc.body)
 		if a.status != 422 || a.code() != apierr.CodeValidationFailed || !equal(a.fields(), tc.want) {
@@ -163,7 +216,7 @@ func TestWhatACheckRefuses(t *testing.T) {
 		}
 	}
 	// CBE is Bole's account, not Piassa's.
-	if a := c.do(c.hana, "POST", "/visits/"+piassa.String()+"/checks", with(map[string]any{"bank": "cbe"})); a.fields()["bank"] != "not_ours" {
+	if a := c.do(c.hana, "POST", "/visits/"+piassa.String()+"/checks", with(map[string]any{"bank": "dashen", "into_bank": "cbe"})); a.fields()["into_bank"] != "not_ours" {
 		t.Errorf("Piassa at CBE: %d %s", a.status, a.body)
 	}
 	if a := c.do(c.hana, "POST", path, receipt("CK11REFUSE")); a.status != 404 {
