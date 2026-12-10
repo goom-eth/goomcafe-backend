@@ -908,7 +908,7 @@ paths:
   /my-tables:
     get:
       tags: [waiter-app]
-      operationId: listMyTables
+      operationId: listMyWaiterTables
       summary: The waiter's tables in the open shift, and those they help at
       x-access-level: staff
       description: |
@@ -1041,7 +1041,7 @@ paths:
   /stock-warnings:
     get:
       tags: [waiter-app]
-      operationId: listStockWarnings
+      operationId: listWaiterStockWarnings
       summary: Items running low or out in the branch's stock
       x-access-level: staff
       description: The lowest first. The stock is not kept until phase 5, so the list is empty.
@@ -7020,9 +7020,10 @@ components:
           items:
             $ref: "#/components/schemas/WaiterPayment"
         printed:
+          type: object
+          nullable: true
           allOf:
             - $ref: "#/components/schemas/WaiterPrintedReceipt"
-          nullable: true
         parts:
           type: array
           description: Paying together, what each table owes on its own bill. Empty for a table paying alone
