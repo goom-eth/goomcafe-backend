@@ -686,7 +686,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-70 | Print helper for kitchen and bar (only if printers are chosen) | H | 8 | Abreham | GOO-81 (the kitchen decision) | A confirmed order prints on the right printer. |
 | GOO-96 | **Write the phase 3 API contract** | I | 9 | Bethe | — | Approved by all four; mocks regenerated. |
 | GOO-97 | Fix what the load and real-phone tests find (server) | I | 9 | Bethe | — | No open server bugs from those tests. |
-| GOO-99 | **Load test of open lines** | I | 9 | Abreham | — | 300 open connections without slowing down. |
+| GOO-99 | **Load test of open lines** *(built: `server/internal/app/load_test.go`, in every CI run: 300 lines through the real server, 100 events from four writers; every line gets every event in order, 99% within a second. On a developer's machine: 99% within 43 ms)* | I | 9 | Abreham | — | 300 open connections without slowing down. |
 
 ### Exit
 
