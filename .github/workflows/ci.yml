@@ -80,8 +80,9 @@ jobs:
             echo "$name=$hit" >> "$GITHUB_OUTPUT"
             echo "$name: $hit"
           }
-          # The server's tests compare its routes with the contract.
-          part server server contract
+          # The server's tests compare its routes with the contract, and run
+          # the Goom Verify client against the fake.
+          part server server contract fake-goomverify
           part contract contract
           # The fake is tested against contract/partner-v1.yaml.
           part fake fake-goomverify contract

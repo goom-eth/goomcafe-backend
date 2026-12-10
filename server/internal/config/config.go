@@ -134,6 +134,7 @@ func Keys() []string {
 // other than the server: the tests and compose.yaml. They are not mistakes.
 var notSettings = []string{
 	"TEST_DATABASE_URL",
+	"TEST_GOOMVERIFY_URL",
 	"DEV_DB_PORT",
 }
 
