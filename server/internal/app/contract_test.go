@@ -37,9 +37,6 @@ var notBuiltYet = []string{
 	"POST /api/v1/pay-groups/{pay_group_id}/undo",
 	"POST /api/v1/pay-groups/{pay_group_id}/checks",
 	"POST /api/v1/pay-groups/{pay_group_id}/payments",
-	"GET /api/v1/branches/{branch_id}/banks",
-	"GET /api/v1/bank-accounts",
-	"PUT /api/v1/bank-accounts",
 	"GET /api/v1/me/day",
 	"GET /api/v1/guest/bill",
 }

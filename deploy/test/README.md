@@ -37,14 +37,18 @@ docker compose run --rm --no-deps server setup -cafe "Test Cafe" -calendar ethio
 It prints the owner's password once. Keep it (in `.env`, as a comment, is fine: git ignores the
 file).
 
-**The buzz key**, once: the relay's development cafe's, which works only inside this project.
+**The two keys**, once: the relay's development cafe's, which works only inside this project,
+and the fake Goom Verify's partner key (`GOOMCAFE_TEST_PARTNER_KEY`, `fake-partner-key` unless
+you changed it).
 
 ```
 echo dev-buzz-key-for-this-machine-only | docker compose exec -T server /goomcafe keys set buzz
+echo fake-partner-key | docker compose exec -T server /goomcafe keys set goomverify
 ```
 
-The server stores it sealed with `GOOMCAFE_TEST_SECRET_KEY`. `docker compose exec server
-/goomcafe keys status` says which keys are stored.
+The server stores them sealed with `GOOMCAFE_TEST_SECRET_KEY`. `docker compose exec server
+/goomcafe keys status` says which keys are stored. Within a minute the bank tiles
+(`GET /api/v1/branches/{branch_id}/banks`) show the fake's banks.
 
 **Check it:** `./smoke.sh 0911234567 <password>` logs in over HTTPS and asks who it is. CI runs the
 same on every change to `deploy/`, `server/`, `fake-goomverify/` or `relay/`.

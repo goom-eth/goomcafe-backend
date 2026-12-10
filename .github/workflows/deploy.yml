@@ -41,11 +41,13 @@ jobs:
           echo "::add-mask::$password"
           ./smoke.sh 0911234567 "$password"
 
-      - name: Its buzz key, stored sealed
+      - name: Its two keys, stored sealed
         run: |
           echo dev-buzz-key-for-this-machine-only | docker compose exec -T server /goomcafe keys set buzz
+          echo fake-partner-key | docker compose exec -T server /goomcafe keys set goomverify
           docker compose exec -T server /goomcafe keys status | tee status.txt
           grep -q "^buzz  *stored$" status.txt
+          grep -q "^goomverify  *stored$" status.txt
           if docker compose exec -T db psql -U goomcafe -d goomcafe -tAc "SELECT encode(buzz_key, 'escape') FROM cafe_keys" | grep -q dev-buzz-key; then
             echo "the buzz key is in the database in plain text"; exit 1
           fi

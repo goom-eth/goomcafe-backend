@@ -14,6 +14,7 @@ import (
 
 	"goomcafe.et/server/internal/config"
 	"goomcafe.et/server/internal/keys"
+	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/logx"
 	"goomcafe.et/server/internal/platform/secretbox"
 )
@@ -36,7 +37,7 @@ func TestABuzzThroughTheServer(t *testing.T) {
 	}))
 	defer relay.Close()
 	var secret logx.Secret
-	base, _, _, database := startServerWith(t, func(c *config.Config) {
+	base, _, _, database := startServerWith(t, func(c *config.Config, _ *db.DB) {
 		c.BuzzURL, secret = relay.URL, c.SecretKey
 	})
 	ctx := context.Background()

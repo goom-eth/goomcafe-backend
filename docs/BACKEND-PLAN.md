@@ -920,7 +920,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-147 | **Payment integration tests against Goom Verify staging** | I | 11 | Abreham | GOO-130 (the fake's scenarios), GOO-67 | The tests run against staging and pass. |
 | GOO-5 | Pay together | E | 12 | Bethe | — | Tables 7 (860) and 8 (540): 1,000 telebirr + 400 cash closes both, and the merge is logged with the waiter’s name. |
 | GOO-13 | Write the phase 4 API contract | I | 12 | Bethe | — | Approved by all four; mocks regenerated. |
-| GOO-7 | Bank accounts and bank status | E | 12 | Abreham | — | A change reaches Goom Verify; a bank that is down shows as down. |
+| GOO-7 | Bank accounts and bank status *(built: `server/internal/banks`, migration 00014; `GET /branches/{branch_id}/banks`, `GET`/`PUT /bank-accounts`; the jobs `banks.refresh` and `banks.send_accounts`, every minute; the setting `GOOMCAFE_GOOMVERIFY_URL`)* | E | 12 | Abreham | — | A change reaches Goom Verify; a bank that is down shows as down. |
 | GOO-10 | The 30-day payer-name purge | E | 12 | Abreham | — | A test proves names older than 30 days are gone. |
 | GOO-17 | Prepare the partner API’s Goom Verify production release *(in the Goom Verify repositories)* | H | 12 | Abreham | — | A release checklist is written and reviewed. |
 

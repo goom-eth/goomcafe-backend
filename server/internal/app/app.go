@@ -20,9 +20,11 @@ import (
 
 	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/auth"
+	"goomcafe.et/server/internal/banks"
 	"goomcafe.et/server/internal/buzz"
 	"goomcafe.et/server/internal/config"
 	"goomcafe.et/server/internal/events"
+	"goomcafe.et/server/internal/goomverify"
 	"goomcafe.et/server/internal/keys"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/buildinfo"
@@ -39,8 +41,8 @@ import (
 // real ones and closes them after the server has stopped; a test passes its
 // own (dbtest.New for the database).
 //
-// The next ones belong here too, so that tests can replace them: the Goom
-// Verify client, the buzz relay client.
+// Goom Verify is not one of them: a test names its stand-in's address in
+// the settings (GoomVerifyURL), as an installation does.
 type Deps struct {
 	// DB is the database, open and at the version this program needs.
 	DB *db.DB
@@ -70,6 +72,7 @@ type App struct {
 	hub     *events.Hub
 	service *service.Service
 	buzz    *buzz.Buzzes
+	banks   *banks.Banks
 	jobs    *jobs.Runner
 	health  *system.Health
 	api     *access.Router
@@ -119,6 +122,17 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	a.buzz = buzz.New(a.db, sender, a.log, a.clock)
 	if sender != nil {
 		a.jobs.Add(jobs.Job{Name: "buzz.send", Every: buzz.RunEvery, Run: a.buzz.Run})
+	}
+	// Goom Verify, when the settings name it. Without it, payment checks are
+	// off.
+	var partner *goomverify.Client
+	if cfg.GoomVerifyURL != "" {
+		partner = goomverify.New(cfg.GoomVerifyURL, a.keys.Func(keys.GoomVerify))
+	}
+	a.banks = banks.New(a.db, a.audit, partner, a.log, a.clock)
+	if partner != nil {
+		a.jobs.Add(jobs.Job{Name: "banks.refresh", Every: banks.RefreshEvery, Run: a.banks.Refresh})
+		a.jobs.Add(jobs.Job{Name: "banks.send_accounts", Every: banks.SendEvery, Run: a.banks.SendAccounts})
 	}
 	a.health.Add("db", a.db.Check)
 	a.handler = a.routes()

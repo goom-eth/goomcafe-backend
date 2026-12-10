@@ -183,6 +183,7 @@ has a default, so the server runs with none set.
 | `GOOMCAFE_AUTH_TOKEN_TTL` | `12h` | How long a login lasts by itself, from `5m` to `720h` |
 | `GOOMCAFE_SECRET_KEY` | a public key in dev; **required** in test and prod | Seals the keys the server stores (below); at least 32 characters. A secret. Changing it makes them unreadable: store them again. Make one with `openssl rand -base64 48` |
 | `GOOMCAFE_BUZZ_URL` | none: buzzes are off | The buzz relay's address, such as `https://buzz.goomcafe.et`. The cafe's key there is stored, below |
+| `GOOMCAFE_GOOMVERIFY_URL` | none: payment checks are off | Goom Verify's address, such as `https://api.goomverify.et`; on your machine the fake's, `http://localhost:8090`. The cafe's partner key there is stored, below. Without it there are no bank tiles, and the bank accounts are kept but not sent |
 
 - **On your machine:** copy `.env.example` to `.env` and edit it. The server reads `.env`
   at start. A variable set in your shell wins over the file. `.env` is ignored by git.

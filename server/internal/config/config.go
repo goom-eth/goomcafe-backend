@@ -107,6 +107,12 @@ type Config struct {
 	// waiters' settings and phones' tokens are still kept. The cafe's key
 	// there is stored with "goomcafe keys set buzz".
 	BuzzURL string
+
+	// GoomVerifyURL is Goom Verify's address, before /partner/v1. Empty,
+	// payment checks are off: there are no bank tiles, and the accounts are
+	// kept but not sent. The cafe's partner key there is stored with
+	// "goomcafe keys set goomverify".
+	GoomVerifyURL string
 }
 
 // Keys lists every variable Load reads, without the prefix.
@@ -127,6 +133,7 @@ func Keys() []string {
 		"AUTH_TOKEN_TTL",
 		"SECRET_KEY",
 		"BUZZ_URL",
+		"GOOMVERIFY_URL",
 	}
 }
 
@@ -271,6 +278,9 @@ func Load(lookup LookupFunc) (Config, error) {
 	if _, ok := r.get("BUZZ_URL"); ok {
 		cfg.BuzzURL = r.siteURL("BUZZ_URL", "", "https://buzz.goomcafe.et")
 	}
+	if _, ok := r.get("GOOMVERIFY_URL"); ok {
+		cfg.GoomVerifyURL = r.siteURL("GOOMVERIFY_URL", "", "https://api.goomverify.et")
+	}
 	// The buzz key was a setting until phase 4. Still set, it would be
 	// ignored while buzzes fail for want of a stored key.
 	if _, ok := r.get("BUZZ_KEY"); ok {
@@ -320,6 +330,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("db_max_conns", c.DBMaxConns),
 		slog.Duration("auth_token_ttl", c.AuthTokenTTL),
 		slog.String("buzz_url", c.BuzzURL),
+		slog.String("goomverify_url", c.GoomVerifyURL),
 	)
 }
 
