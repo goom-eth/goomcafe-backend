@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.7.0
+  version: 0.8.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -86,8 +86,6 @@ info:
     | Status | Code | Meaning |
     |---|---|---|
     | 400 | `invalid_credentials` | A login, or the owner's current password, is wrong |
-    | 400 | `join_code_invalid` | A phone's one-time code is wrong, used or too old |
-    | 400 | `device_removed` | A login from a waiter phone that was removed, or never joined. It must join again |
     | 409 | `login_taken` | Somebody already has this login code |
     | 409 | `name_taken` | A branch, an area of the branch, or an ingredient of the branch already has this name |
     | 409 | `number_taken` | A table of the branch already has this number |
@@ -155,16 +153,15 @@ info:
 
     ## Waiter phones
 
-    - **A waiter logs in only from a phone that joined.** A manager makes a one-time code
-      for one waiter (`POST /staff/{staff_id}/join-codes`) and shows it as a QR. The app
-      scans it and joins (`POST /devices/join`).
-    - Joining answers with the phone's own secret, once. The app keeps it and sends it
-      with every login (`device_secret` in `POST /auth/login/staff`). The token of that
-      login belongs to that phone.
-    - A manager can remove a phone (`DELETE /devices/{device_id}`). Its next request gets
-      401 `signed_out`, whatever token it holds; logging in from it again answers
-      `device_removed`, and the app shows the joining screen.
-    - Managers and the owner use the staff pages, which need no joining.
+    - **A waiter signs in with their staff code and PIN** (`POST /sessions`), as in the
+      Goom Verify app (0.8.0, GOO-163; Bisrat Beriso, 10 Dec 2026: no join code). The app
+      sends the phone's own random `device_id`, made once and kept on the phone. The
+      token belongs to that phone; the app signs out with `DELETE /sessions/current`.
+    - A second phone signing in for the same waiter leaves the first one signed in.
+    - The manager lists the phones (`GET /branches/{branch_id}/devices`) and signs a lost
+      one out (`DELETE /devices/{device_id}`). Its next request gets 401 `signed_out`;
+      signing in from it again needs the PIN.
+    - Managers and the owner use the staff pages, which need no phone.
 
     ## Who may call what
 
@@ -487,7 +484,7 @@ tags:
   - name: staff
     description: The managers and waiters of a branch
   - name: phones
-    description: "Waiter phones: joining, listing and removing them, and their buzzes"
+    description: "Waiter phones: signing in, listing and signing them out, and their buzzes"
   - name: tables
     description: Areas, tables and their stickers
   - name: menus
@@ -588,24 +585,20 @@ paths:
     post:
       tags: [auth]
       operationId: loginStaff
-      summary: Log in as a manager or a waiter
+      summary: Log in as a manager
       x-access-level: public
       description: |
-        A manager or a waiter logs in with the code a manager gave them, and their PIN.
-
-        **A waiter's phone must have joined** (see "Waiter phones" above): the app sends
-        the phone's `device_secret` with the code and the PIN. A manager sends none.
+        A manager logs in on the staff pages with the code the owner gave them, and their
+        PIN. A waiter signs in on the waiter app instead (`POST /sessions`).
 
         Own error codes:
 
         | Status | Code | Meaning |
         |---|---|---|
         | 400 | `invalid_credentials` | The code or the PIN is wrong |
-        | 400 | `device_removed` | The code and the PIN are right, and this phone was removed or its secret is not known. The app shows the joining screen |
 
-        The answer is the same whether the code is unknown, the PIN is wrong or the person
-        is switched off. A waiter who sends no `device_secret` also gets
-        `invalid_credentials`.
+        The answer is the same whether the code is unknown, the PIN is wrong, the person
+        is switched off, or the code is a waiter's.
       security: []
       requestBody:
         required: true
@@ -614,7 +607,7 @@ paths:
             schema:
               $ref: "#/components/schemas/StaffLoginRequest"
             example:
-              code: "1042"
+              code: M01
               pin: "4821"
       responses:
         "200":
@@ -628,8 +621,8 @@ paths:
                 expires_at: "2026-12-08T22:49:04Z"
                 me:
                   id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
-                  name: Dawit Bekele
-                  role: waiter
+                  name: Sara Haile
+                  role: manager
                   branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
         default:
           $ref: "#/components/responses/Error"
@@ -642,11 +635,78 @@ paths:
       x-access-level: public
       description: |
         Ends a staff page's login cookie (`"cookie": true` at login). It answers 204
-        whether or not a cookie was sent. The waiter app logs out by forgetting its token.
+        whether or not a cookie was sent. The waiter app signs out with
+        `DELETE /sessions/current`.
       security: []
       responses:
         "204":
           description: The cookie is cleared
+        default:
+          $ref: "#/components/responses/Error"
+
+  /sessions:
+    post:
+      tags: [auth]
+      operationId: signIn
+      summary: The waiter app signs in with the staff code and PIN
+      x-access-level: public
+      description: |
+        As in the Goom Verify app (see "Waiter phones" above). The phone's `device_id`
+        records which phones the waiter uses; the token belongs to that phone.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `unknown_staff` | No waiter of the cafe has this code, or they are switched off |
+        | 400 | `wrong_pin` | The PIN is wrong |
+        | 400 | `bad_request` | A field is missing or not as the schema says |
+
+        An unknown code and a wrong PIN take the same time, and both count as wrong tries
+        (429 `too_many`).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionRequest"
+            example:
+              staff_code: "1042"
+              pin: "4821"
+              device_id: 6f1c2e0a9b8d4c3e
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignIn"
+              example:
+                token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI…
+                waiter:
+                  id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                  name: Dawit Bekele
+                  staff_code: "1042"
+                  branch: Bole
+                  buzz: important
+                  on_shift: false
+        default:
+          $ref: "#/components/responses/Error"
+
+  /sessions/current:
+    delete:
+      tags: [auth]
+      operationId: signOut
+      summary: The waiter app signs this phone out
+      x-access-level: public
+      description: |
+        The token stops working. It answers 204 whatever the token, even one that has
+        already ended: the phone signs out on its side anyway.
+      security: []
+      responses:
+        "204":
+          description: Signed out
         default:
           $ref: "#/components/responses/Error"
 
@@ -895,12 +955,65 @@ paths:
             example:
               setting: all
       responses:
-        "200":
-          description: The setting, changed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/BuzzSetting"
+        "204":
+          description: Saved with the waiter; it follows them to another phone
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me/shift:
+    put:
+      tags: [phones]
+      operationId: setMyShift
+      summary: '"Ready for my shift", on or off'
+      x-access-level: staff
+      description: |
+        Kept with the waiter (Bisrat Beriso, 10 Dec 2026). Off, nothing buzzes their phone;
+        their screens still update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShiftChange"
+            example:
+              on_shift: true
+      responses:
+        "204":
+          description: Saved
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me/pin:
+    put:
+      tags: [auth]
+      operationId: changeMyPin
+      summary: A waiter changes their own PIN
+      x-access-level: staff
+      description: |
+        On the waiter app. This phone stays signed in; the waiter's other phones are signed
+        out. A wrong current PIN counts as a wrong try (429 `too_many`). Written to the
+        audit log as `staff.pin_changed`, without the PIN.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `wrong_pin` | `current_pin` is wrong |
+        | 400 | `weak_pin` | The new PIN is one digit four times, or 1234 |
+        | 400 | `bad_request` | A PIN is not 4 digits |
+        | 403 | `forbidden` | Not a waiter signed in on their phone |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PinChange"
+            example:
+              current_pin: "4821"
+              new_pin: "7305"
+      responses:
+        "204":
+          description: Changed
         default:
           $ref: "#/components/responses/Error"
 
@@ -915,8 +1028,9 @@ paths:
         after each login, and again whenever Firebase gives it a new one. Buzzes go to the
         last token given. The server passes it to the buzz relay only, and never shows it.
 
-        Only a login from a phone that joined has a phone: a manager or the owner gets 403
-        `forbidden`.
+        Reserved: the waiter app's first version does not send it; its buzzes come over the
+        open line. Only a waiter signed in on their phone has a phone: a manager or the
+        owner gets 403 `forbidden`.
       requestBody:
         required: true
         content:
@@ -1147,8 +1261,8 @@ paths:
       summary: Give a person a new PIN
       x-access-level: manager
       description: |
-        Every login the person holds stops working, at once. Their phone stays joined: they
-        log in again with the new PIN.
+        Every login the person holds stops working, at once: they sign in again with the new
+        PIN.
 
         A manager does this for the waiters of their branch. **Only the owner does it for a
         manager.**
@@ -1176,7 +1290,7 @@ paths:
       x-access-level: manager
       description: |
         The person belongs to the new branch from this moment. Every login they hold stops
-        working; they log in again and see only the new branch. Their phone stays joined.
+        working; they sign in again and see only the new branch.
         They are taken off the tables of every shift of the old branch that is not closed.
 
         A manager moves a waiter of their branch, to any branch that is switched on
@@ -1206,94 +1320,17 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
-  /staff/{staff_id}/join-codes:
-    parameters:
-      - $ref: "#/components/parameters/StaffID"
-    post:
-      tags: [phones]
-      operationId: createJoinCode
-      summary: Make a one-time code for a waiter's phone
-      x-access-level: manager
-      description: |
-        The manager's page shows `url` as a QR. The waiter scans it in the app, and the
-        phone joins as theirs (`POST /devices/join`).
-
-        - The code works **once**, and only for a short time: `expires_at` says until when.
-        - A new code for the same waiter ends their earlier code that was not used.
-        - The code is shown in this answer only. The server keeps a hash of it.
-        - Only a waiter who is switched on gets a code. Managers and the owner use the
-          staff pages, which need no joining. Anyone else answers 409 `conflict`.
-      responses:
-        "201":
-          description: The code
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/JoinCode"
-              example:
-                code: Q7K2-M9PD-4XTN
-                url: https://entoto.goomcafe.et/join/Q7K2-M9PD-4XTN
-                expires_at: "2026-12-08T10:59:04Z"
-        default:
-          $ref: "#/components/responses/Error"
-
-  /devices/join:
-    post:
-      tags: [phones]
-      operationId: joinDevice
-      summary: Join a waiter's phone with a one-time code
-      x-access-level: public
-      description: |
-        The app sends the code it read from the manager's QR. The answer holds the phone's
-        own secret, **once**. The app keeps it in the phone's protected storage and sends
-        it with every login.
-
-        It needs no login, so it is limited: too many tries from one address get 429
-        `too_many`.
-
-        Own error codes:
-
-        | Status | Code | Meaning |
-        |---|---|---|
-        | 400 | `join_code_invalid` | The code is wrong, used or too old. One answer for all three |
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/JoinRequest"
-            example:
-              code: Q7K2-M9PD-4XTN
-              label: Samsung Galaxy A14
-      responses:
-        "201":
-          description: The phone joined
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/JoinResponse"
-              example:
-                device_id: 5c8e2f1a-7b3d-4a6c-9e0f-1d2b3c4a5e6f
-                device_secret: gD4mVt0q3yJ8bZk1Rw6nXc9sHf2aLp5uEi7oTyQm
-                staff:
-                  id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
-                  name: Dawit Bekele
-                  code: "1042"
-        default:
-          $ref: "#/components/responses/Error"
-
   /branches/{branch_id}/devices:
     parameters:
       - $ref: "#/components/parameters/BranchID"
     get:
       tags: [phones]
       operationId: listDevices
-      summary: The phones that joined, for a branch
+      summary: The phones waiters signed in on, for a branch
       x-access-level: manager
       description: |
-        The phones of the people who work in the branch now, newest first. A removed phone
-        is not listed.
+        The phones of the people who work in the branch now, newest first. A phone signed
+        out or removed is not listed.
       responses:
         "200":
           description: The phones
@@ -1310,11 +1347,11 @@ paths:
     delete:
       tags: [phones]
       operationId: removeDevice
-      summary: Remove a phone
+      summary: Sign a phone out
       x-access-level: manager
       description: |
         For a lost phone, or a waiter who left. The phone's next request gets 401
-        `signed_out`, whatever login it holds. To use it again it joins again.
+        `signed_out`, whatever login it holds. Signing in on it again needs the PIN.
 
         Removing a phone that is already removed answers `not_found`.
       responses:
@@ -3995,8 +4032,8 @@ paths:
         | `owner.password_changed`, `owner.settings_updated` | `staff` | The owner changed their password or their own settings |
         | `staff.created`, `staff.updated` | `staff` | A person was added, renamed, or switched off or on |
         | `staff.pin_reset`, `staff.moved` | `staff` | A person got a new PIN, or moved to another branch |
-        | `join_code.created` | `staff` | A one-time code was made for a waiter's phone |
-        | `device.joined`, `device.removed` | `device` | A phone joined, or was removed |
+        | `staff.pin_changed` | `staff` | A waiter changed their own PIN |
+        | `device.joined`, `device.removed` | `device` | A waiter signed in on a new phone, or a manager signed one out |
         | `area.created`, `area.updated` | `area` | |
         | `table.created`, `table.updated`, `table.sticker_replaced` | `table` | |
         | `menu.created`, `menu.updated`, `menu.given` | `menu` | |
@@ -4647,7 +4684,7 @@ components:
       name: device_id
       in: path
       required: true
-      description: A phone that joined
+      description: A phone a waiter signed in on
       schema:
         type: string
         format: uuid
@@ -4878,14 +4915,6 @@ components:
           format: password
           description: The PIN, as digits
           example: "4821"
-        device_secret:
-          type: string
-          format: password
-          maxLength: 128
-          description: |
-            The secret this phone got when it joined (`POST /devices/join`). The waiter app
-            always sends it; the staff pages never do. A manager needs none: one sent with
-            a manager's login is not used.
         cookie:
           type: boolean
           default: false
@@ -5212,72 +5241,80 @@ components:
 
     # --- Waiter phones -------------------------------------------------------
 
-    JoinCode:
+    SessionRequest:
       type: object
       additionalProperties: false
-      required: [code, url, expires_at]
+      required: [staff_code, pin, device_id]
       properties:
-        code:
+        staff_code:
           type: string
-          description: The one-time code
-        url:
-          type: string
-          format: uri
-          description: |
-            What the QR holds: the cafe's address with the code at its end. The app takes
-            the code from it.
-        expires_at:
-          type: string
-          format: date-time
-          description: When the code stops working, used or not
-
-    JoinRequest:
-      type: object
-      additionalProperties: false
-      required: [code]
-      properties:
-        code:
-          type: string
-          minLength: 8
-          maxLength: 64
-          description: The code from the manager's QR. Dashes and small letters are accepted.
-        label:
-          type: string
-          maxLength: 60
-          description: What the phone calls itself ("Samsung Galaxy A14"), for the manager's list
-
-    JoinResponse:
-      type: object
-      additionalProperties: false
-      required: [device_id, device_secret, staff]
-      properties:
-        device_id:
-          type: string
-          format: uuid
-        device_secret:
+          description: The code the manager gave. Capital and small letters are the same.
+          example: "1042"
+        pin:
           type: string
           format: password
-          description: |
-            The phone's own secret. It is in this answer only; the server keeps a hash.
-            The app keeps it in the phone's protected storage, sends it with every login,
-            and never shows it.
-        staff:
-          $ref: "#/components/schemas/JoinedStaff"
+          pattern: "^[0-9]{4}$"
+        device_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The phone's own random id, made once by the app and kept on the phone
 
-    JoinedStaff:
+    SignIn:
       type: object
       additionalProperties: false
-      required: [id, name, code]
-      description: Whose phone this is now. The app shows the name and asks for the PIN.
+      required: [token, waiter]
+      properties:
+        token:
+          type: string
+          description: "Sent as `Authorization: Bearer …` with every request"
+        waiter:
+          $ref: "#/components/schemas/Waiter"
+
+    Waiter:
+      type: object
+      additionalProperties: false
+      required: [id, name, staff_code, branch, buzz, on_shift]
       properties:
         id:
           type: string
           format: uuid
         name:
           type: string
-        code:
+        staff_code:
           type: string
-          description: The waiter's login code, so that they type only their PIN
+        branch:
+          type: string
+          description: The name of the waiter's branch
+        buzz:
+          type: string
+          enum: [all, important, silent]
+          description: The buzz setting (see `PUT /me/buzz`)
+        on_shift:
+          type: boolean
+          description: '"Ready for my shift" is on'
+
+    PinChange:
+      type: object
+      additionalProperties: false
+      required: [current_pin, new_pin]
+      properties:
+        current_pin:
+          type: string
+          format: password
+          pattern: "^[0-9]{4}$"
+        new_pin:
+          type: string
+          format: password
+          pattern: "^[0-9]{4}$"
+
+    ShiftChange:
+      type: object
+      additionalProperties: false
+      required: [on_shift]
+      properties:
+        on_shift:
+          type: boolean
 
     Device:
       type: object
@@ -5293,10 +5330,11 @@ components:
           description: Whose phone it is
         label:
           type: string
-          description: What the phone called itself when it joined. Empty when it said nothing.
+          description: What the phone called itself. Empty when it said nothing, as the waiter app does
         joined_at:
           type: string
           format: date-time
+          description: When a waiter first signed in on it
         last_seen_at:
           type: string
           format: date-time

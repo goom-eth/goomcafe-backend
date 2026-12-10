@@ -394,7 +394,7 @@ func TestUpdatedAtFollowsEveryChange(t *testing.T) {
 	}
 }
 
-func TestDeviceAndJoinCodeRules(t *testing.T) {
+func TestPhoneRules(t *testing.T) {
 	database := dbtest.New(t)
 	seedBranches(t, database)
 	const (
@@ -408,47 +408,15 @@ func TestDeviceAndJoinCodeRules(t *testing.T) {
 		  (%s, %s, 'manager', 'Sara', 'M01', 'h')`, dawit, bole, manager, bole)); err != nil {
 		t.Fatal(err)
 	}
-	code := func(hash, extra string) string {
-		return fmt.Sprintf(`INSERT INTO join_codes (branch_id, staff_id, code_hash, created_by, expires_at%s) VALUES (%s, %s, '%s', %s, now() + interval '5 minutes'%s)`,
-			extraCols(extra), bole, dawit, hash, manager, extraVals(extra))
-	}
 	runRules(t, database, []rule{
-		{"a phone joins", fmt.Sprintf(`INSERT INTO staff_devices (id, staff_id, secret_hash) VALUES (%s, %s, 'secret-1')`, phone, dawit), "", nil},
-		{"two phones with one secret", fmt.Sprintf(`INSERT INTO staff_devices (staff_id, secret_hash) VALUES (%s, 'secret-1')`, dawit), "staff_devices_secret_hash_key", db.IsUnique},
-		{"a phone of nobody", `INSERT INTO staff_devices (staff_id, secret_hash) VALUES (gen_random_uuid(), 'secret-2')`, "staff_devices_staff_id_fkey", db.IsForeignKey},
+		{"a waiter signs in on a phone", fmt.Sprintf(`INSERT INTO staff_devices (id, staff_id, phone_id) VALUES (%s, %s, 'phone-1')`, phone, dawit), "", nil},
+		{"the same phone twice for him", fmt.Sprintf(`INSERT INTO staff_devices (staff_id, phone_id) VALUES (%s, 'phone-1')`, dawit), "staff_devices_staff_phone_key", db.IsUnique},
+		{"the same phone for another", fmt.Sprintf(`INSERT INTO staff_devices (staff_id, phone_id) VALUES (%s, 'phone-1')`, manager), "", nil},
+		{"a phone with no id", fmt.Sprintf(`INSERT INTO staff_devices (staff_id, phone_id) VALUES (%s, '')`, dawit), "staff_devices_phone_id_check", db.IsCheck},
+		{"a phone of nobody", `INSERT INTO staff_devices (staff_id, phone_id) VALUES (gen_random_uuid(), 'phone-2')`, "staff_devices_staff_id_fkey", db.IsForeignKey},
 		{"removed, but by nobody", fmt.Sprintf(`UPDATE staff_devices SET removed_at = now() WHERE id = %s`, phone), "staff_devices_removed_together", db.IsCheck},
 		{"removed by the manager", fmt.Sprintf(`UPDATE staff_devices SET removed_at = now(), removed_by = %s WHERE id = %s`, manager, phone), "", nil},
-
-		{"a join code", code("code-1", ""), "", nil},
-		{"the same code twice", code("code-1", ""), "join_codes_code_hash_key", db.IsUnique},
-		{"a code that is already over", fmt.Sprintf(`INSERT INTO join_codes (branch_id, staff_id, code_hash, created_by, expires_at) VALUES (%s, %s, 'code-2', %s, now() - interval '1 minute')`, bole, dawit, manager), "join_codes_expire_after_creation", db.IsCheck},
-		{"used, but by no phone", `UPDATE join_codes SET used_at = now() WHERE code_hash = 'code-1'`, "join_codes_used_together", db.IsCheck},
-		{"used by the phone", fmt.Sprintf(`UPDATE join_codes SET used_at = now(), device_id = %s WHERE code_hash = 'code-1' AND used_at IS NULL`, phone), "", nil},
 	})
-
-	// "A code works once": the second request finds nothing left to take.
-	tag, err := database.Exec(ctx(t), fmt.Sprintf(
-		`UPDATE join_codes SET used_at = now(), device_id = %s WHERE code_hash = 'code-1' AND used_at IS NULL`, phone))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tag.RowsAffected() != 0 {
-		t.Errorf("a used code was taken again (%d rows)", tag.RowsAffected())
-	}
-}
-
-func extraCols(s string) string {
-	if s == "" {
-		return ""
-	}
-	return ", " + strings.SplitN(s, "=", 2)[0]
-}
-
-func extraVals(s string) string {
-	if s == "" {
-		return ""
-	}
-	return ", " + strings.SplitN(s, "=", 2)[1]
 }
 
 func TestAreaAndTableRules(t *testing.T) {

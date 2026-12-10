@@ -925,6 +925,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-17 | Prepare the partner API’s Goom Verify production release *(in the Goom Verify repositories)* | H | 12 | Abreham | — | A release checklist is written and reviewed. |
 | GOO-161 | Payment checks as Goom Verify really checks them *(built, after reading Goom Verify's backend: partner contract draft 2, the fake, the client, migration 00020. The bank tile is the bank paid from, and "Bank to bank" names the bank it went into, `into_bank`; a receipt is used by its bank and number, and a CBE Birr payment into CBE under its twin too; `invalid` carries a reason the waiter can act on; `bank_off`; Goom Verify's six banks, no Awash; one account per bank per branch. Our contract 0.6.1)* | H | 12 | Bethe | — | The partner contract, the fake, the client and the checks agree, and CI passes. |
 | GOO-162 | Refusals as one flat body, and 401 is always signed_out *(built: the waiter app's contract draft answers `{"code", "message"}` and ends the session on any 401; Bethe decided the server answers the app's draft exactly, and the flat body for every endpoint. A wrong password, PIN or join code, and a login from a removed phone, are 400s with their own codes. The 429 code is `too_many`, which the app words as "too many tries". Contract 0.7.0)* | I | 12 | Bethe | — | The server and the contract agree, and CI passes. |
+| GOO-163 | The waiter app's sign-in: staff code and PIN, no join code *(built: Bisrat Beriso decided on 10 Dec that a waiter signs in as in the Goom Verify app, which replaces GOO-88's join codes. `POST /sessions` with the phone's own `device_id`, `DELETE /sessions/current`, `PUT /me/pin` (weak PINs refused; this phone stays signed in, the others are signed out), `PUT /me/shift`, and `PUT /me/buzz` answering 204. The staff pages' login is the managers' only. Migration 00021. Contract 0.8.0)* | B | 12 | Bethe | — | The app's sign-in screens work against the server unchanged, and CI passes. |
 
 ### Exit
 
@@ -1277,7 +1278,7 @@ same issues by class (section 2) and phase.
 | Class | B1 | B2 | B3 | B4 | B5 | B6 | Tasks |
 |---|---|---|---|---|---|---|---|
 | **A · Platform** | GOO-11, GOO-14 | — | — | GOO-117 | GOO-98 | — | 4 |
-| **B · Identity and access** | GOO-44, GOO-60 | GOO-88 | — | — | — | — | 3 |
+| **B · Identity and access** | GOO-44, GOO-60 | GOO-88 | — | GOO-163 | — | — | 4 |
 | **C · Cafe setup** | — | GOO-86, GOO-123, GOO-127, GOO-125, GOO-152, GOO-153 | — | — | — | — | 6 |
 | **D · Live service** | — | — | GOO-6, GOO-8, GOO-32, GOO-36, GOO-63 | — | — | — | 5 |
 | **E · Money** | — | — | — | GOO-114, GOO-144, GOO-145, GOO-146, GOO-5, GOO-7, GOO-10 | — | — | 7 |
@@ -1286,9 +1287,9 @@ same issues by class (section 2) and phase.
 | **H · Connections** | GOO-18, GOO-71 | GOO-108, GOO-128, GOO-155 | GOO-12, GOO-15, GOO-39, GOO-67, GOO-70 | GOO-112, GOO-120, GOO-17, GOO-161 | — | GOO-46 | 15 |
 | **I · Contract and quality** | GOO-26, GOO-65 | GOO-154 | GOO-96, GOO-97, GOO-99 | GOO-147, GOO-13, GOO-162 | GOO-57 | GOO-9, GOO-41 | 12 |
 | **J · Delivery and operations** | GOO-24, GOO-68 | — | — | — | — | GOO-16, GOO-20, GOO-43, GOO-45, GOO-74, GOO-72, GOO-105, GOO-107, GOO-118, GOO-121 | 12 |
-| **Tasks** | 10 | 12 | 13 | 15 | 13 | 13 | **76** |
+| **Tasks** | 10 | 12 | 13 | 16 | 13 | 13 | **77** |
 
-**Per phase:** B1 10 · B2 12 · B3 13 · B4 15 · B5 13 · B6 13 · 76 in all.
+**Per phase:** B1 10 · B2 12 · B3 13 · B4 16 · B5 13 · B6 13 · 77 in all.
 
 **Per person:** Bethe does 35, Abreham does 35, Bisrat Beriso does 4. Abreham owns all of them.
 

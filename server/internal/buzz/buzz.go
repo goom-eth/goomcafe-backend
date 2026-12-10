@@ -4,6 +4,7 @@
 //
 //	GET /api/v1/me/buzz         staff  my buzz setting
 //	PUT /api/v1/me/buzz         staff  change it
+//	PUT /api/v1/me/shift        staff  "Ready for my shift", on or off
 //	PUT /api/v1/me/push-token   staff  the phone's notification token
 //
 // What buzzes (the contract, "Buzzes"). Buzzes.Run reads the events in
@@ -81,6 +82,7 @@ func New(database *db.DB, sender Sender, log *slog.Logger, c clock.Clock) *Buzze
 func (b *Buzzes) Register(api *access.Router) {
 	api.Get(access.Staff, "/me/buzz", b.getSetting)
 	api.Put(access.Staff, "/me/buzz", b.setSetting)
+	api.Put(access.Staff, "/me/shift", b.setShift)
 	api.Put(access.Staff, "/me/push-token", b.setPushToken)
 }
 
@@ -102,25 +104,44 @@ func (b *Buzzes) getSetting(w http.ResponseWriter, r *http.Request) error {
 }
 
 // setSetting changes the caller's setting. It counts from the next buzz
-// made.
+// made. It answers 204, as the waiter app's contract has it.
 func (b *Buzzes) setSetting(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var body Setting
-	if err := httpx.DecodeJSON(w, r, &body); err != nil {
+	if err := httpx.DecodeApp(w, r, &body); err != nil {
 		return err
 	}
 	switch body.Setting {
 	case settingAll, settingImportant, settingSilent:
 	default:
-		var v valid.Fields
-		v.Add("setting", "invalid", `Must be "all", "important" or "silent".`)
-		return v.Err()
+		return apierr.BadRequest(`The setting is "all", "important" or "silent".`)
 	}
 	err := b.q.SetSetting(ctx, buzzdb.SetSettingParams{StaffID: actor.Must(ctx).StaffID, Setting: body.Setting})
 	if err != nil {
 		return err
 	}
-	return httpx.JSON(w, http.StatusOK, body)
+	return httpx.NoContent(w)
+}
+
+type shift struct {
+	OnShift *bool `json:"on_shift"`
+}
+
+// setShift is the waiter's "Ready for my shift" (Bisrat Beriso, 10 Dec
+// 2026). Off, nothing buzzes their phone.
+func (b *Buzzes) setShift(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	var body shift
+	if err := httpx.DecodeApp(w, r, &body); err != nil {
+		return err
+	}
+	if body.OnShift == nil {
+		return apierr.BadRequest("Send on_shift, true or false.")
+	}
+	if err := b.q.SetOnShift(ctx, buzzdb.SetOnShiftParams{ID: actor.Must(ctx).StaffID, OnShift: *body.OnShift}); err != nil {
+		return err
+	}
+	return httpx.NoContent(w)
 }
 
 type pushToken struct {
@@ -133,7 +154,7 @@ func (b *Buzzes) setPushToken(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	a := actor.Must(ctx)
 	if a.DeviceID == uuid.Nil {
-		return apierr.Forbidden("Only a login from a phone that joined has a phone.")
+		return apierr.Forbidden("Only a waiter signed in on their phone has a phone.")
 	}
 	var body pushToken
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
@@ -157,7 +178,7 @@ func (b *Buzzes) setPushToken(w http.ResponseWriter, r *http.Request) error {
 		}
 		if n == 0 {
 			// Removed after the login was checked.
-			return apierr.Forbidden("This phone is no longer joined.")
+			return apierr.Forbidden("This phone is signed out.")
 		}
 		return q.ForgetPushToken(ctx, buzzdb.ForgetPushTokenParams{Token: body.Token, DeviceID: a.DeviceID})
 	})

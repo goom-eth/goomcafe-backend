@@ -1,9 +1,10 @@
 // Package auth is logging in, and knowing who calls.
 //
-// Two logins (technical design, section 10):
+// Three logins (technical design, section 10):
 //
 //   - the owner, with a phone number and a password;
-//   - a manager or a waiter, with a code and a PIN.
+//   - a manager, on the staff pages, with a code and a PIN;
+//   - a waiter, in the waiter app, with a code and a PIN (sessions.go).
 //
 // Both answer with a token. The token names the caller; the database
 // decides: on every request Guard loads the person and refuses the token
@@ -12,11 +13,9 @@
 // moving them or resetting their PIN therefore takes effect on their very
 // next request.
 //
-// A waiter logs in only from a phone that joined (package devices): the app
-// sends the phone's secret with the code and the PIN, and the token belongs
-// to that phone. Once the phone is removed, every request with that token
-// answers device_removed, at once. A manager and the owner need no phone; a
-// phone's secret sent with a manager's login is not used.
+// A waiter's token belongs to the phone they signed in on. Once the phone
+// signs out or is removed (package devices), every request with that token
+// is signed out, at once. A manager and the owner need no phone.
 //
 // Wrong logins are slowed down, per login and per address: after a few,
 // every further try must wait, longer each time (perLogin, perAddress).
@@ -46,12 +45,9 @@ import (
 
 // The error codes of this package, as the API contract lists them.
 const (
-	// CodeInvalidCredentials is the one answer to a login that fails,
-	// whatever the reason.
+	// CodeInvalidCredentials is the one answer to a login of the owner or a
+	// manager that fails, whatever the reason.
 	CodeInvalidCredentials apierr.Code = "invalid_credentials"
-	// CodeDeviceRemoved answers a waiter's phone that was removed, or whose
-	// secret is not known. The app then shows the joining screen.
-	CodeDeviceRemoved apierr.Code = "device_removed"
 	// CodeApprovalInvalid answers a manager's code and PIN, typed on a
 	// waiter's screen, that do not approve: wrong, or not a manager of the
 	// branch, whatever the reason.
@@ -66,9 +62,6 @@ var (
 	perLogin   = ratelimit.Rule{Free: 5, First: time.Second, Max: 15 * time.Minute, Forget: time.Hour}
 	perAddress = ratelimit.Rule{Free: 20, First: time.Second, Max: 15 * time.Minute, Forget: time.Hour}
 )
-
-// maxPhoneSecret is the longest device_secret the contract allows.
-const maxPhoneSecret = 128
 
 // Options configures the Service.
 type Options struct {
@@ -134,6 +127,7 @@ func (s *Service) Register(api *access.Router) {
 	api.Post(access.Public, "/auth/login/staff", s.loginStaff)
 	api.Post(access.Public, "/auth/logout", s.logout)
 	api.Get(access.Staff, "/me", s.me)
+	s.registerSessions(api)
 
 	api.Put(access.Owner, "/me/password", s.changePassword)
 	api.Get(access.Owner, "/me/settings", s.getSettings)
@@ -166,23 +160,21 @@ type ownerLoginRequest struct {
 }
 
 type staffLoginRequest struct {
-	Code         string `json:"code"`
-	PIN          string `json:"pin"`
-	DeviceSecret string `json:"device_secret"`
-	Cookie       bool   `json:"cookie"`
+	Code   string `json:"code"`
+	PIN    string `json:"pin"`
+	Cookie bool   `json:"cookie"`
 }
 
 // attempt is one try at logging in.
 type attempt struct {
 	// owner says which door was used: the owner's door lets only the owner
-	// in, the staff door only managers and waiters.
+	// in, the staff door only managers. Waiters sign in through the app's
+	// door (sessions.go).
 	owner bool
 	// login is the owner's phone number, or a manager's or a waiter's code.
 	login string
 	// secret is the password or the PIN.
 	secret string
-	// phone is a waiter's phone's secret; "" from the staff pages.
-	phone string
 	// cookie keeps the login in a cookie, for the staff pages.
 	cookie bool
 }
@@ -217,23 +209,19 @@ func (s *Service) loginStaff(w http.ResponseWriter, r *http.Request) error {
 	if err := required(field{"code", req.Code}, field{"pin", req.PIN}); err != nil {
 		return err
 	}
-	if len(req.DeviceSecret) > maxPhoneSecret {
-		return apierr.Validation(apierr.Field{Field: "device_secret", Code: "too_long", Message: "This is not a phone's secret."})
-	}
-	return s.login(w, r, attempt{login: strings.TrimSpace(req.Code), secret: req.PIN, phone: req.DeviceSecret, cookie: req.Cookie})
+	return s.login(w, r, attempt{login: strings.TrimSpace(req.Code), secret: req.PIN, cookie: req.Cookie})
 }
 
-// login is both logins.
+// login is the owner's and the managers' logins.
 //
 // Every failure looks the same and takes the same time: an unknown login, a
-// wrong secret, a person who is switched off, the wrong door, a waiter with
-// no phone. Each one counts against the login and the address. Only a
-// waiter whose code and PIN are right learns that their phone is not joined.
+// wrong secret, a person who is switched off, the wrong door. Each one
+// counts against the login and the address.
 func (s *Service) login(w http.ResponseWriter, r *http.Request, a attempt) error {
 	ctx := r.Context()
 	row, ok, err := s.try(r, a, func(row authdb.GetStaffByLoginRow) bool {
 		role := actor.Role(row.Role)
-		return role.Valid() && (role == actor.RoleOwner) == a.owner && (role != actor.RoleWaiter || a.phone != "")
+		return role.Valid() && (role == actor.RoleOwner) == a.owner && role != actor.RoleWaiter
 	})
 	if err != nil {
 		return err
@@ -246,17 +234,6 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request, a attempt) error
 	d := tokenData{StaffID: row.ID, Role: role, Version: row.TokenVersion}
 	if row.BranchID != nil {
 		d.BranchID = *row.BranchID
-	}
-	if role == actor.RoleWaiter {
-		now := s.clock.Now()
-		device, err := s.q.SeePhone(ctx, authdb.SeePhoneParams{SeenAt: &now, SecretHash: passhash.SHA256(a.phone), StaffID: row.ID})
-		if db.IsNoRows(err) {
-			return deviceRemoved()
-		}
-		if err != nil {
-			return err
-		}
-		d.Device = device
 	}
 	token, expiresAt, err := s.tokens.issue(d)
 	if err != nil {
@@ -417,7 +394,8 @@ func (s *Service) authenticate(r *http.Request) (actor.Actor, error) {
 	if err != nil {
 		return actor.Actor{}, err
 	}
-	// A removed phone is signed out whatever else the token says.
+	// A phone signed out or removed is signed out whatever else the token
+	// says.
 	if device != nil && !row.PhoneJoined {
 		return actor.Actor{}, unauthorized("This phone was removed.")
 	}
@@ -449,13 +427,6 @@ func bearer(header string) (string, bool) {
 
 func unauthorized(message string) error {
 	return apierr.SignedOut(message).WithHeader("WWW-Authenticate", "Bearer")
-}
-
-// deviceRemoved refuses a login from a phone that was removed, or that never
-// joined. Once logged in, a removed phone is signed out like any other
-// login that ended.
-func deviceRemoved() error {
-	return apierr.New(http.StatusBadRequest, CodeDeviceRemoved, "This phone is not joined. Join it again with a code from the manager.")
 }
 
 // logCaller adds who called to the request's access log line. IDs only.

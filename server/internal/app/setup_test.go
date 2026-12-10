@@ -78,46 +78,44 @@ func TestSettingUpACafe(t *testing.T) {
 
 	// --- Bole's manager: her waiters (GOO-86) --------------------------------
 	dawit := api.ok(sara, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Dawit Bekele", "role": "waiter", "code": "1042", "pin": "1111"}, 201).id()
-	abelID := api.ok(sara, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Abel Tadesse", "role": "waiter", "code": "1043", "pin": "2222"}, 201).id()
+	api.ok(sara, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Abel Tadesse", "role": "waiter", "code": "1043", "pin": "2222"}, 201)
 	// The third waiter gets a code from the server.
 	tigistAdded := api.ok(sara, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Tigist Worku", "role": "waiter", "pin": "3333"}, 201)
 	tigistCode := tigistAdded.field("code")
 
-	// --- Their phones join with a code from Sara's page (GOO-88) -------------
-	dawitsCode := api.joinCode(sara, dawit)
-	dawitsPhone := api.join(dawitsCode, "Tecno Spark 10")
-	// A code works once.
-	api.ok(person{}, "POST", "/devices/join", map[string]string{"code": dawitsCode}, 400)
-	abelsPhone := api.join(api.joinCode(sara, abelID), "")
-	tigistsPhone := api.join(api.joinCode(sara, tigistAdded.id()), "Samsung Galaxy A14")
-	// A manager gets no code: the staff pages need no phone.
-	api.ok(sara, "POST", "/staff/"+sara.id+"/join-codes", nil, 409)
-	// A waiter logs in only from his phone.
+	// --- They sign in on their phones with their code and PIN (GOO-163) ------
+	dawitsPhone, abelsPhone, tigistsPhone := phone{"dawits-phone"}, phone{"abels-phone"}, phone{"tigists-phone"}
 	tigist := api.loginWaiter(tigistsPhone, tigistCode, "3333")
+	// Not without the phone's id, and not at the staff pages' door.
 	api.fails(phone{}, tigistCode, "3333")
+	api.ok(person{}, "POST", "/auth/login/staff", map[string]string{"code": tigistCode, "pin": "3333"}, 400)
 
 	api.ok(sara, "PATCH", "/staff/"+dawit, map[string]any{"name": "Dawit B. Bekele"}, 200)
 	api.ok(sara, "PUT", "/staff/"+dawit+"/pin", map[string]any{"pin": "4444"}, 204)
 	dawitIn := api.loginWaiter(dawitsPhone, "1042", "4444")
 	api.ok(sara, "GET", "/branches/"+bole+"/staff", nil, 200)
 
-	// Dawit's old phone joins too, and is removed: it is signed out at
-	// once, and his own phone is not touched.
-	oldPhone := api.join(api.joinCode(sara, dawit), "Old phone")
-	fromOldPhone := api.loginWaiter(oldPhone, "1042", "4444")
-	api.ok(sara, "DELETE", "/devices/"+oldPhone.id, nil, 204)
+	// Dawit signs in on an old phone too, and Sara signs it out: it is
+	// signed out at once, and his own phone is not touched.
+	fromOldPhone := api.loginWaiter(phone{"dawits-old-phone"}, "1042", "4444")
+	var phones struct {
+		Devices []struct {
+			ID      string `json:"id"`
+			StaffID string `json:"staff_id"`
+		} `json:"devices"`
+	}
+	api.ok(sara, "GET", "/branches/"+bole+"/devices", nil, 200).decode(&phones)
+	if len(phones.Devices) != 3 || phones.Devices[0].StaffID != dawit {
+		t.Fatalf("Bole's phones, newest first: %+v", phones.Devices)
+	}
+	api.ok(sara, "DELETE", "/devices/"+phones.Devices[0].ID, nil, 204)
 	if a := api.ok(fromOldPhone, "GET", "/me", nil, 401); a.field("code") != "signed_out" {
 		t.Errorf("the removed phone's next request: %s", a.body)
 	}
 	api.ok(dawitIn, "GET", "/me", nil, 200)
-	var phones struct {
-		Devices []struct {
-			ID string `json:"id"`
-		} `json:"devices"`
-	}
 	api.ok(sara, "GET", "/branches/"+bole+"/devices", nil, 200).decode(&phones)
-	if len(phones.Devices) != 3 {
-		t.Errorf("Bole has %d phones, want 3: %+v", len(phones.Devices), phones.Devices)
+	if len(phones.Devices) != 2 {
+		t.Errorf("Bole has %d phones, want 2: %+v", len(phones.Devices), phones.Devices)
 	}
 
 	// A manager may not touch a manager, nor another branch.
@@ -605,13 +603,11 @@ func TestSettingUpACafe(t *testing.T) {
 		"owner.settings_updated", "owner.password_changed",
 		"staff.created", "staff.created",
 		"staff.created", "staff.created", "staff.created",
-		"join_code.created", "device.joined",
-		"join_code.created", "device.joined",
-		"join_code.created", "device.joined",
+		"device.joined",
 		"staff.updated", "staff.pin_reset",
-		"join_code.created", "device.joined", "device.removed",
+		"device.joined", "device.joined", "device.removed",
 		"staff.moved",
-		"staff.updated",
+		"device.joined", "staff.updated",
 		"area.created", "area.created", "area.updated",
 		"table.created", "table.created", "table.created", "table.created", "table.created", "table.created",
 		"table.created", "table.created", "table.created", "table.created", "table.created", "table.created",
@@ -662,15 +658,15 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("GET /audit-log says %v (next %v)", read, whole.Next)
 	}
 	// Sara reads Bole's part: the people Sara and the owner changed there
-	// (9), the phones (9), its areas and tables (19), its menu (5), its
+	// (9), the phones (5), its areas and tables (19), its menu (5), its
 	// shifts (9), its service (3) and its payments (4). The shared menu
 	// belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 58 {
-		t.Errorf("Bole's log has %d entries, want 58: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 54 {
+		t.Errorf("Bole's log has %d entries, want 54: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 
@@ -884,42 +880,28 @@ func (c *client) loginManager(code, pin string) person {
 	return c.login("/auth/login/staff", map[string]string{"code": code, "pin": pin})
 }
 
-// loginWaiter logs in from the app on a waiter's phone.
+// loginWaiter signs in on the waiter app, on a waiter's phone.
 func (c *client) loginWaiter(from phone, code, pin string) person {
 	c.t.Helper()
-	return c.login("/auth/login/staff", map[string]string{"code": code, "pin": pin, "device_secret": from.secret})
+	a := c.ok(person{}, "POST", "/sessions", map[string]string{"staff_code": code, "pin": pin, "device_id": from.id}, 200)
+	var res struct {
+		Token  string `json:"token"`
+		Waiter struct {
+			ID string `json:"id"`
+		} `json:"waiter"`
+	}
+	a.decode(&res)
+	return person{id: res.Waiter.ID, token: res.Token}
 }
 
-// fails checks that a login is refused.
+// fails checks that a sign-in is refused.
 func (c *client) fails(from phone, code, pin string) {
 	c.t.Helper()
-	body := map[string]string{"code": code, "pin": pin}
-	if from.secret != "" {
-		body["device_secret"] = from.secret
-	}
-	c.ok(person{}, "POST", "/auth/login/staff", body, 400)
+	c.ok(person{}, "POST", "/sessions", map[string]string{"staff_code": code, "pin": pin, "device_id": from.id}, 400)
 }
 
-// phone is a waiter's phone that joined.
-type phone struct{ id, secret string }
-
-// joinCode makes a one-time code for a waiter's phone, as the manager's
-// page does.
-func (c *client) joinCode(manager person, waiter string) string {
-	c.t.Helper()
-	return c.ok(manager, "POST", "/staff/"+waiter+"/join-codes", nil, 201).field("code")
-}
-
-// join joins a phone with a code, as the app does.
-func (c *client) join(code, label string) phone {
-	c.t.Helper()
-	var res struct {
-		DeviceID     string `json:"device_id"`
-		DeviceSecret string `json:"device_secret"`
-	}
-	c.ok(person{}, "POST", "/devices/join", map[string]string{"code": code, "label": label}, 201).decode(&res)
-	return phone{id: res.DeviceID, secret: res.DeviceSecret}
-}
+// phone is a waiter's phone: the id the app made for it.
+type phone struct{ id string }
 
 // withToken is who, with the token of a login answer.
 // guestJoin opens a sticker as a new guest's phone, and returns the phone

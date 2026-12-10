@@ -25,15 +25,53 @@ SELECT s.id, s.branch_id, s.role, s.token_version, s.active,
 FROM staff s
 WHERE s.id = sqlc.arg(id);
 
--- name: SeePhone :one
--- A waiter logs in from a phone: the phone must be his, and joined. It is
--- noted as seen.
+-- name: SignInPhone :one
+-- A waiter signs in from a phone, known by the id the app made for it. A
+-- phone signed out or removed before is signed in again. joined says the
+-- phone is new.
+INSERT INTO staff_devices (staff_id, phone_id, created_at, last_seen_at)
+VALUES (sqlc.arg(staff_id)::uuid, sqlc.arg(phone_id)::text, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz)
+ON CONFLICT (staff_id, phone_id) DO UPDATE
+SET last_seen_at = excluded.last_seen_at,
+    removed_at   = NULL,
+    removed_by   = NULL
+RETURNING id, created_at = sqlc.arg(now)::timestamptz AS joined;
+
+-- name: GetWaiter :one
+-- The waiter, as the waiter app shows them. The buzz setting is "important"
+-- until they choose one.
+SELECT s.id, s.name, s.login, b.name AS branch, s.on_shift,
+       coalesce(z.setting, 'important')::text AS buzz
+FROM staff s
+JOIN branches b ON b.id = s.branch_id
+LEFT JOIN buzz_settings z ON z.staff_id = s.id
+WHERE s.id = $1;
+
+-- name: SignOutPhone :exec
+-- The phone of a login signs out: its token stops working.
 UPDATE staff_devices
-SET last_seen_at = sqlc.arg(seen_at)
-WHERE secret_hash = sqlc.arg(secret_hash)
-  AND staff_id = sqlc.arg(staff_id)
-  AND removed_at IS NULL
-RETURNING id;
+SET removed_at = sqlc.arg(at)::timestamptz,
+    removed_by = sqlc.arg(staff_id)::uuid
+WHERE id = sqlc.arg(device_id)::uuid
+  AND staff_id = sqlc.arg(staff_id)::uuid
+  AND removed_at IS NULL;
+
+-- name: SignOutOtherPhones :exec
+-- A waiter's new PIN signs out every phone of theirs but the one they
+-- changed it on.
+UPDATE staff_devices
+SET removed_at = sqlc.arg(at)::timestamptz,
+    removed_by = sqlc.arg(staff_id)::uuid
+WHERE staff_id = sqlc.arg(staff_id)::uuid
+  AND id <> sqlc.arg(device_id)::uuid
+  AND removed_at IS NULL;
+
+-- name: SetOwnPIN :exec
+-- A waiter's own new PIN. Their token version stays: this phone stays
+-- signed in, and the others are signed out by SignOutOtherPhones.
+UPDATE staff
+SET secret_hash = sqlc.arg(secret_hash)
+WHERE id = sqlc.arg(id);
 
 -- name: GetOwnerForUpdate :one
 -- The owner, locked until the transaction ends: for changing his password

@@ -31,6 +31,18 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	return DecodeJSONLimit(w, r, dst, DefaultMaxBody)
 }
 
+// DecodeApp is DecodeJSON for the waiter app's routes. Its contract answers
+// any body outside the schema with bad_request (400), whatever was wrong
+// with it.
+func DecodeApp(w http.ResponseWriter, r *http.Request, dst any) error {
+	err := DecodeJSON(w, r, dst)
+	var e *apierr.Error
+	if errors.As(err, &e) && e.Status < http.StatusInternalServerError {
+		return apierr.BadRequest(e.Message)
+	}
+	return err
+}
+
 // DecodeJSONLimit is DecodeJSON with another size limit, in bytes.
 func DecodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))

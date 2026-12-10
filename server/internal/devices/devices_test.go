@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,10 +21,7 @@ import (
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/dbtest"
 	"goomcafe.et/server/internal/platform/httpx"
-	"goomcafe.et/server/internal/platform/passhash"
 )
-
-const publicURL = "https://entoto.goomcafe.et"
 
 // cafe is a small cafe:
 //
@@ -114,8 +109,7 @@ func (c *cafe) handler(who *actor.Actor) http.Handler {
 		return h
 	}
 	root := httpx.NewRouter()
-	devices.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), c.db, audit.New(c.clock),
-		devices.Options{PublicURL: publicURL, Clock: c.clock})
+	devices.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), c.db, audit.New(c.clock), c.clock)
 	c.routes[who] = root
 	return root
 }
@@ -148,131 +142,35 @@ func (c *cafe) must(who *actor.Actor, method, path string, body any, status int)
 	return a
 }
 
-// codeFor makes a join code for a waiter, as who.
-func (c *cafe) codeFor(who *actor.Actor, waiter uuid.UUID) devices.JoinCode {
+// phone is a phone the waiter signed in on (package auth), with the label
+// it gave, at the clock's time.
+func (c *cafe) phone(waiter uuid.UUID, label string) uuid.UUID {
 	c.t.Helper()
-	var jc devices.JoinCode
-	c.must(who, "POST", "/staff/"+waiter.String()+"/join-codes", nil, 201).decode(&jc)
-	return jc
-}
-
-func (c *cafe) join(code, label string) answer {
-	c.t.Helper()
-	return c.do(nil, "POST", "/devices/join", map[string]string{"code": code, "label": label})
-}
-
-func (c *cafe) joined(code, label string) devices.JoinResponse {
-	c.t.Helper()
-	a := c.join(code, label)
-	if a.status != 201 {
-		c.t.Fatalf("join: status %d: %s", a.status, a.body)
+	var id uuid.UUID
+	err := c.db.QueryRow(context.Background(),
+		`INSERT INTO staff_devices (staff_id, phone_id, label, created_at) VALUES ($1, $2, $3, $4) RETURNING id`,
+		waiter, uuid.NewString(), label, c.clock.Now()).Scan(&id)
+	if err != nil {
+		c.t.Fatal(err)
 	}
-	var res devices.JoinResponse
-	a.decode(&res)
-	return res
-}
-
-var codeShape = regexp.MustCompile(`^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$`)
-
-// GOO-88's "done when", in part: a code works once and expires.
-func TestAJoinCodeWorksOnceAndExpires(t *testing.T) {
-	c := newCafe(t)
-
-	jc := c.codeFor(c.asSara, c.dawit)
-	if !codeShape.MatchString(jc.Code) {
-		t.Errorf("the code %q is not like Q7K2-M9PD-4XTN", jc.Code)
-	}
-	if jc.URL != publicURL+"/join/"+jc.Code || !jc.ExpiresAt.Equal(c.clock.Now().Add(10*time.Minute)) {
-		t.Errorf("the code's address %q, its end %v", jc.URL, jc.ExpiresAt)
-	}
-
-	// Typed by hand: small letters, no dashes, spaces.
-	typed := " " + strings.ToLower(strings.ReplaceAll(jc.Code, "-", "")) + " "
-	c.clock.Advance(9 * time.Minute)
-	res := c.joined(typed, " Tecno Spark 10 ")
-	if res.Staff != (devices.JoinedStaff{ID: c.dawit, Name: "Dawit Bekele", Code: "1042"}) || len(res.DeviceSecret) != 26 {
-		t.Errorf("joined as %+v with a secret of %d characters", res.Staff, len(res.DeviceSecret))
-	}
-	var label, hash string
-	var joinedAt time.Time
-	if err := c.db.QueryRow(context.Background(), `SELECT label, secret_hash, created_at FROM staff_devices WHERE id = $1 AND staff_id = $2`,
-		res.DeviceID, c.dawit).Scan(&label, &hash, &joinedAt); err != nil {
-		t.Fatal(err)
-	}
-	if label != "Tecno Spark 10" || hash != passhash.SHA256(res.DeviceSecret) || !joinedAt.Equal(c.clock.Now()) {
-		t.Errorf("the phone: label %q, hash %q, joined at %v", label, hash, joinedAt)
-	}
-
-	// Used, too old, wrong, or ended by a newer one: one answer for all.
-	used := c.join(jc.Code, "")
-	old := c.codeFor(c.asSara, c.dawit)
-	c.clock.Advance(10 * time.Minute)
-	tooOld := c.join(old.Code, "")
-	first := c.codeFor(c.asSara, c.dawit)
-	second := c.codeFor(c.asSara, c.dawit)
-	ended := c.join(first.Code, "")
-	wrong := c.join("AAAA-BBBB-CCCC", "")
-	for name, a := range map[string]answer{"used": used, "too old": tooOld, "ended by a newer one": ended, "wrong": wrong} {
-		if a.status != 400 || a.code() != devices.CodeJoinCodeInvalid || a.message() != used.message() {
-			t.Errorf("a code %s: status %d body %s", name, a.status, a.body)
-		}
-	}
-	// The newer one works.
-	c.joined(second.Code, "")
-}
-
-func TestWhoGetsACode(t *testing.T) {
-	c := newCafe(t)
-	staff := func(id uuid.UUID) string { return "/staff/" + id.String() + "/join-codes" }
-
-	c.must(c.asDawit, "POST", staff(c.dawit), nil, 403)
-	// Only a waiter who is switched on gets one.
-	if a := c.do(c.asSara, "POST", staff(c.sara), nil); a.status != 409 || a.code() != apierr.CodeConflict {
-		t.Errorf("a manager: %d %s", a.status, a.body)
-	}
-	if a := c.do(c.asSara, "POST", staff(c.kebede), nil); a.status != 409 {
-		t.Errorf("a waiter switched off: %d %s", a.status, a.body)
-	}
-	c.must(c.asOwner, "POST", staff(c.owner), nil, 409)
-	// For a manager, another branch, the owner and nobody look the same.
-	c.must(c.asSara, "POST", staff(c.hana), nil, 404)
-	c.must(c.asSara, "POST", staff(c.owner), nil, 404)
-	c.must(c.asSara, "POST", staff(uuid.New()), nil, 404)
-	// The owner makes one in any branch.
-	c.codeFor(c.asOwner, c.hana)
-	c.codeFor(c.asMeron, c.hana)
-}
-
-// A code is for the waiter as he was: switched off or moved since, it does
-// not work.
-func TestACodeForAWaiterWhoChanged(t *testing.T) {
-	c := newCafe(t)
-	dawits := c.codeFor(c.asSara, c.dawit)
-	hanas := c.codeFor(c.asMeron, c.hana)
-	c.exec(`UPDATE staff SET active = false WHERE id = $1`, c.dawit)
-	c.exec(`UPDATE staff SET branch_id = $2 WHERE id = $1`, c.hana, c.bole)
-	for name, code := range map[string]string{"switched off": dawits.Code, "moved": hanas.Code} {
-		if a := c.join(code, ""); a.status != 400 || a.code() != devices.CodeJoinCodeInvalid {
-			t.Errorf("a waiter %s: %d %s", name, a.status, a.body)
-		}
-	}
+	return id
 }
 
 func TestABranchsPhones(t *testing.T) {
 	c := newCafe(t)
-	first := c.joined(c.codeFor(c.asSara, c.dawit).Code, "Tecno Spark 10")
+	first := c.phone(c.dawit, "Tecno Spark 10")
 	c.clock.Advance(time.Minute)
-	second := c.joined(c.codeFor(c.asSara, c.dawit).Code, "")
-	c.joined(c.codeFor(c.asMeron, c.hana).Code, "Hana's")
-	c.exec(`UPDATE staff_devices SET last_seen_at = $2 WHERE id = $1`, first.DeviceID, c.clock.Now())
+	second := c.phone(c.dawit, "")
+	c.phone(c.hana, "Hana's")
+	c.exec(`UPDATE staff_devices SET last_seen_at = $2 WHERE id = $1`, first, c.clock.Now())
 
 	var list devices.DeviceList
 	c.must(c.asSara, "GET", "/branches/"+c.bole.String()+"/devices", nil, 200).decode(&list)
-	if len(list.Devices) != 2 || list.Devices[0].ID != second.DeviceID || list.Devices[1].ID != first.DeviceID {
+	if len(list.Devices) != 2 || list.Devices[0].ID != second || list.Devices[1].ID != first {
 		t.Fatalf("Bole's phones, newest first: %+v", list.Devices)
 	}
 	now := c.clock.Now()
-	want := devices.Device{ID: first.DeviceID, StaffID: c.dawit, Label: "Tecno Spark 10", JoinedAt: now.Add(-time.Minute), LastSeenAt: &now}
+	want := devices.Device{ID: first, StaffID: c.dawit, Label: "Tecno Spark 10", JoinedAt: now.Add(-time.Minute), LastSeenAt: &now}
 	got := list.Devices[1]
 	if got.ID != want.ID || got.StaffID != want.StaffID || got.Label != want.Label || !got.JoinedAt.Equal(want.JoinedAt) ||
 		got.LastSeenAt == nil || !got.LastSeenAt.Equal(now) {
@@ -282,8 +180,8 @@ func TestABranchsPhones(t *testing.T) {
 		t.Errorf("a phone never seen: last_seen_at %v, want null", list.Devices[0].LastSeenAt)
 	}
 
-	// A removed phone is not listed.
-	c.must(c.asSara, "DELETE", "/devices/"+second.DeviceID.String(), nil, 204)
+	// A phone signed out is not listed.
+	c.must(c.asSara, "DELETE", "/devices/"+second.String(), nil, 204)
 	c.must(c.asSara, "GET", "/branches/"+c.bole.String()+"/devices", nil, 200).decode(&list)
 	if len(list.Devices) != 1 {
 		t.Errorf("after the removal: %+v", list.Devices)
@@ -294,19 +192,19 @@ func TestABranchsPhones(t *testing.T) {
 	c.must(c.asOwner, "GET", "/branches/"+uuid.NewString()+"/devices", nil, 404)
 }
 
-// GOO-88's "done when", in part: a removed phone is refused. Here, that it
-// is removed; package auth refuses it.
+// A manager signs a lost phone out. Here, that it is marked; package auth
+// signs it out.
 func TestRemovingAPhone(t *testing.T) {
 	c := newCafe(t)
-	phone := c.joined(c.codeFor(c.asSara, c.dawit).Code, "")
-	path := "/devices/" + phone.DeviceID.String()
+	phone := c.phone(c.dawit, "")
+	path := "/devices/" + phone.String()
 
 	c.must(c.asDawit, "DELETE", path, nil, 403)
 	c.must(c.asMeron, "DELETE", path, nil, 404)
 	c.must(c.asSara, "DELETE", path, nil, 204)
 	var by uuid.UUID
 	var at time.Time
-	if err := c.db.QueryRow(context.Background(), `SELECT removed_by, removed_at FROM staff_devices WHERE id = $1`, phone.DeviceID).Scan(&by, &at); err != nil {
+	if err := c.db.QueryRow(context.Background(), `SELECT removed_by, removed_at FROM staff_devices WHERE id = $1`, phone).Scan(&by, &at); err != nil {
 		t.Fatal(err)
 	}
 	if by != c.sara || !at.Equal(c.clock.Now()) {
@@ -317,29 +215,11 @@ func TestRemovingAPhone(t *testing.T) {
 	c.must(c.asSara, "DELETE", "/devices/"+uuid.NewString(), nil, 404)
 }
 
-func TestWrongCodesAreSlowedDown(t *testing.T) {
-	c := newCafe(t)
-	right := c.codeFor(c.asSara, c.dawit)
-	for i := range 10 {
-		if a := c.join("WRONG-CODE-"+string(rune('A'+i)), ""); a.status != 400 {
-			t.Fatalf("wrong code %d: %d", i+1, a.status)
-		}
-	}
-	a := c.join(right.Code, "")
-	if a.status != 429 || a.header["Retry-After"][0] != "1" {
-		t.Errorf("the eleventh try: %d, Retry-After %v; want 429 and 1", a.status, a.header["Retry-After"])
-	}
-	// From another address the right code works.
-	c.addr = "196.188.1.6:40000"
-	c.joined(right.Code, "")
-}
-
-// Every change is logged, and no code or secret is in the log.
+// A phone signed out by the manager is logged.
 func TestTheLog(t *testing.T) {
 	c := newCafe(t)
-	jc := c.codeFor(c.asSara, c.dawit)
-	phone := c.joined(jc.Code, "Tecno Spark 10")
-	c.must(c.asSara, "DELETE", "/devices/"+phone.DeviceID.String(), nil, 204)
+	phone := c.phone(c.dawit, "Tecno Spark 10")
+	c.must(c.asSara, "DELETE", "/devices/"+phone.String(), nil, 204)
 
 	rows, err := c.db.Query(context.Background(), `SELECT action, staff_id, branch_id, details::text FROM audit_log ORDER BY seq`)
 	if err != nil {
@@ -363,17 +243,13 @@ func TestTheLog(t *testing.T) {
 	want := []struct {
 		action string
 		by     uuid.UUID
-	}{{"join_code.created", c.sara}, {"device.joined", c.dawit}, {"device.removed", c.sara}}
+	}{{"device.removed", c.sara}}
 	if len(got) != len(want) {
 		t.Fatalf("the log: %+v", got)
 	}
 	for i, w := range want {
 		if got[i].action != w.action || got[i].by != w.by || got[i].branch != c.bole {
 			t.Errorf("entry %d: %+v, want %s by %s in Bole", i+1, got[i], w.action, w.by)
-		}
-		compact := strings.ReplaceAll(jc.Code, "-", "")
-		if strings.Contains(got[i].details, jc.Code) || strings.Contains(got[i].details, compact) || strings.Contains(got[i].details, phone.DeviceSecret) {
-			t.Errorf("entry %d holds the code or the secret: %s", i+1, got[i].details)
 		}
 	}
 }

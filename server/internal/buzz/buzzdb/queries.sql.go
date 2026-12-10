@@ -230,6 +230,21 @@ func (q *Queries) PushToken(ctx context.Context, staffID uuid.UUID) (string, err
 	return push_token, err
 }
 
+const setOnShift = `-- name: SetOnShift :exec
+UPDATE staff SET on_shift = $1 WHERE id = $2
+`
+
+type SetOnShiftParams struct {
+	OnShift bool
+	ID      uuid.UUID
+}
+
+// "Ready for my shift", kept with the person.
+func (q *Queries) SetOnShift(ctx context.Context, arg SetOnShiftParams) error {
+	_, err := q.db.Exec(ctx, setOnShift, arg.OnShift, arg.ID)
+	return err
+}
+
 const setPushToken = `-- name: SetPushToken :execrows
 UPDATE staff_devices SET push_token = $1::text
 WHERE id = $2 AND staff_id = $3 AND removed_at IS NULL
