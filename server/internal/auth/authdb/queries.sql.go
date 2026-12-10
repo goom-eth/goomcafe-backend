@@ -7,9 +7,53 @@ package authdb
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+const getCaller = `-- name: GetCaller :one
+SELECT s.id, s.branch_id, s.role, s.token_version, s.active,
+       EXISTS (
+           SELECT 1
+           FROM staff_devices d
+           WHERE d.id = $1::uuid
+             AND d.staff_id = s.id
+             AND d.removed_at IS NULL
+       ) AS phone_joined
+FROM staff s
+WHERE s.id = $2
+`
+
+type GetCallerParams struct {
+	DeviceID *uuid.UUID
+	ID       uuid.UUID
+}
+
+type GetCallerRow struct {
+	ID           uuid.UUID
+	BranchID     *uuid.UUID
+	Role         string
+	TokenVersion int32
+	Active       bool
+	PhoneJoined  bool
+}
+
+// For every request that carries a token: is this person still who the
+// token says, and, for a waiter, is the phone of the token still joined?
+func (q *Queries) GetCaller(ctx context.Context, arg GetCallerParams) (GetCallerRow, error) {
+	row := q.db.QueryRow(ctx, getCaller, arg.DeviceID, arg.ID)
+	var i GetCallerRow
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.Role,
+		&i.TokenVersion,
+		&i.Active,
+		&i.PhoneJoined,
+	)
+	return i, err
+}
 
 const getOwnerForUpdate = `-- name: GetOwnerForUpdate :one
 SELECT id, name, secret_hash, show_setup_tools
@@ -69,8 +113,7 @@ type GetStaffByIDRow struct {
 	Active       bool
 }
 
-// For every request that carries a token: is this person still who the
-// token says?
+// "Who am I?": the caller, as the database has them now.
 func (q *Queries) GetStaffByID(ctx context.Context, id uuid.UUID) (GetStaffByIDRow, error) {
 	row := q.db.QueryRow(ctx, getStaffByID, id)
 	var i GetStaffByIDRow
@@ -116,6 +159,30 @@ func (q *Queries) GetStaffByLogin(ctx context.Context, login string) (GetStaffBy
 		&i.Active,
 	)
 	return i, err
+}
+
+const seePhone = `-- name: SeePhone :one
+UPDATE staff_devices
+SET last_seen_at = $1
+WHERE secret_hash = $2
+  AND staff_id = $3
+  AND removed_at IS NULL
+RETURNING id
+`
+
+type SeePhoneParams struct {
+	SeenAt     *time.Time
+	SecretHash string
+	StaffID    uuid.UUID
+}
+
+// A waiter logs in from a phone: the phone must be his, and joined. It is
+// noted as seen.
+func (q *Queries) SeePhone(ctx context.Context, arg SeePhoneParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, seePhone, arg.SeenAt, arg.SecretHash, arg.StaffID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const setOwnerPassword = `-- name: SetOwnerPassword :one

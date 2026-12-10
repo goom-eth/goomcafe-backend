@@ -6,13 +6,11 @@
 // off, and a code that never existed all answer not_found, in the same
 // words: the answer tells nothing about which it was.
 //
-// Still to come here:
+// Like every route with no login, it is limited per address (app/routes.go).
 //
-//   - The menu is empty until the menus are built (GOO-127, and GOO-152 for
-//     sizes, options and photos). The types below already match the
-//     contract.
-//   - Routes with no login are limited per address (the contract, "Who may
-//     call what"). The limiter comes with GOO-88.
+// Still to come: the menu is empty until the menus are built (GOO-127, and
+// GOO-152 for sizes, options and photos). The types below already match the
+// contract.
 package guest
 
 import (

@@ -66,7 +66,7 @@ certificate; the app's debug build must accept user certificates).
 
 | | |
 |---|---|
-| After a pull | `docker compose up -d --build --wait` (new migrations run by themselves) |
+| After a pull | `docker compose up -d --build --wait` (new migrations run by themselves). If Compose says the network must be recreated, `docker compose down` first: the data stays |
 | Logs | `docker compose logs -f server` |
 | Stop | `docker compose down` (the data stays) |
 | Start again from nothing | `docker compose down -v`, then "Start it" again |

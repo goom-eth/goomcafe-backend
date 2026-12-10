@@ -2,8 +2,11 @@ package config
 
 import (
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +39,7 @@ func TestDefaults(t *testing.T) {
 		AuthKey:         DevAuthKey,
 		AuthTokenTTL:    12 * time.Hour,
 	}
-	if cfg != want {
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("defaults =\n%+v\nwant\n%+v", cfg, want)
 	}
 }
@@ -46,6 +49,7 @@ func TestOverrides(t *testing.T) {
 		"GOOMCAFE_ENV":              "prod",
 		"GOOMCAFE_HTTP_ADDR":        "127.0.0.1:9090",
 		"GOOMCAFE_PUBLIC_URL":       "https://entoto.goomcafe.et/",
+		"GOOMCAFE_TRUSTED_PROXY":    "172.29.68.10",
 		"GOOMCAFE_LOG_LEVEL":        "debug",
 		"GOOMCAFE_REQUEST_TIMEOUT":  "45s",
 		"GOOMCAFE_SHUTDOWN_TIMEOUT": " 1m ",
@@ -67,15 +71,27 @@ func TestOverrides(t *testing.T) {
 	if cfg.LogFormat != logx.FormatJSON {
 		t.Errorf("LogFormat = %s, want json outside dev", cfg.LogFormat)
 	}
+	if want := []netip.Prefix{netip.MustParsePrefix("172.29.68.10/32")}; !slices.Equal(cfg.TrustedProxies, want) {
+		t.Errorf("TrustedProxies = %v, want %v", cfg.TrustedProxies, want)
+	}
+	// The safe settings are all in the log, in a form a person reads.
+	var buf strings.Builder
+	logx.New(&buf, logx.Options{Format: logx.FormatJSON}).Info("settings", slog.Any("config", cfg))
+	for _, want := range []string{`"public_url":"https://entoto.goomcafe.et"`, `"trusted_proxy":"172.29.68.10/32"`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("the log does not hold %s: %s", want, buf.String())
+		}
+	}
 }
 
 func TestLogFormatCanBeChosen(t *testing.T) {
 	cfg, err := Load(env(map[string]string{
-		"GOOMCAFE_ENV":          "prod",
-		"GOOMCAFE_LOG_FORMAT":   "text",
-		"GOOMCAFE_DATABASE_URL": "postgres://cafe:pw@db:5432/cafe",
-		"GOOMCAFE_AUTH_KEY":     "0123456789abcdef0123456789abcdef",
-		"GOOMCAFE_PUBLIC_URL":   "https://entoto.goomcafe.et",
+		"GOOMCAFE_ENV":           "prod",
+		"GOOMCAFE_LOG_FORMAT":    "text",
+		"GOOMCAFE_DATABASE_URL":  "postgres://cafe:pw@db:5432/cafe",
+		"GOOMCAFE_AUTH_KEY":      "0123456789abcdef0123456789abcdef",
+		"GOOMCAFE_PUBLIC_URL":    "https://entoto.goomcafe.et",
+		"GOOMCAFE_TRUSTED_PROXY": "none",
 	}))
 	if err != nil || cfg.LogFormat != logx.FormatText {
 		t.Errorf("LogFormat = %s, %v", cfg.LogFormat, err)
@@ -94,6 +110,7 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		"GOOMCAFE_ENV":              "production",
 		"GOOMCAFE_HTTP_ADDR":        "8080",
 		"GOOMCAFE_PUBLIC_URL":       "entoto.goomcafe.et",
+		"GOOMCAFE_TRUSTED_PROXY":    "caddy",
 		"GOOMCAFE_LOG_LEVEL":        "verbose",
 		"GOOMCAFE_LOG_FORMAT":       "xml",
 		"GOOMCAFE_REQUEST_TIMEOUT":  "soon",
@@ -159,6 +176,38 @@ func TestPublicURL(t *testing.T) {
 		"https://user:pw@entoto.goomcafe.et",
 	} {
 		if _, err := Load(env(map[string]string{"GOOMCAFE_PUBLIC_URL": bad})); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
+	}
+}
+
+// Caddy's address is believed when it names the client. Outside a
+// developer's machine it must be given, as "none" when nothing is in front.
+func TestTrustedProxy(t *testing.T) {
+	cfg, err := Load(env(nil))
+	if err != nil || cfg.TrustedProxies != nil {
+		t.Errorf("dev: TrustedProxies = %v, %v; want none", cfg.TrustedProxies, err)
+	}
+	for _, e := range []string{"test", "prod"} {
+		_, err := Load(env(map[string]string{"GOOMCAFE_ENV": e}))
+		if err == nil || !strings.Contains(err.Error(), "GOOMCAFE_TRUSTED_PROXY") {
+			t.Errorf("env %s with no proxy: err = %v, want it required", e, err)
+		}
+	}
+	for in, want := range map[string][]netip.Prefix{
+		"none":                nil,
+		"172.29.68.10":        {netip.MustParsePrefix("172.29.68.10/32")},
+		" 10.0.0.0/8 , ::1 ":  {netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("::1/128")},
+		"192.168.1.77/24":     {netip.MustParsePrefix("192.168.1.0/24")},
+		"::ffff:172.29.68.10": {netip.MustParsePrefix("172.29.68.10/32")},
+	} {
+		cfg, err := Load(env(map[string]string{"GOOMCAFE_TRUSTED_PROXY": in}))
+		if err != nil || !slices.Equal(cfg.TrustedProxies, want) {
+			t.Errorf("%q: TrustedProxies = %v, %v; want %v", in, cfg.TrustedProxies, err, want)
+		}
+	}
+	for _, bad := range []string{"caddy", "172.29.68", "10.0.0.0/33", "172.29.68.10,", "all"} {
+		if _, err := Load(env(map[string]string{"GOOMCAFE_TRUSTED_PROXY": bad})); err == nil {
 			t.Errorf("%q should be refused", bad)
 		}
 	}
