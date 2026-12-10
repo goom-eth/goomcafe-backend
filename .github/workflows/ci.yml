@@ -35,6 +35,7 @@ jobs:
       server: ${{ steps.parts.outputs.server }}
       contract: ${{ steps.parts.outputs.contract }}
       fake: ${{ steps.parts.outputs.fake }}
+      deploy: ${{ steps.parts.outputs.deploy }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -83,6 +84,8 @@ jobs:
           part contract contract
           # The fake is tested against contract/partner-v1.yaml.
           part fake fake-goomverify contract
+          # The test server builds the server and the fake.
+          part deploy deploy server fake-goomverify
 
   server:
     name: server
@@ -102,9 +105,15 @@ jobs:
     if: needs.changes.outputs.fake == 'true'
     uses: ./.github/workflows/fake-goomverify.yml
 
+  deploy:
+    name: deploy
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
+    uses: ./.github/workflows/deploy.yml
+
   done:
     name: All checks pass
-    needs: [changes, server, contract, fake]
+    needs: [changes, server, contract, fake, deploy]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2

@@ -334,7 +334,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-44 | **Logins for owner, managers and waiters** *(built; CI runs it; waits for Abreham's review)* | B | 2 | Bethe | — | Each role logs in; a token for one branch is refused on another branch. |
 | GOO-60 | First endpoints: login, who am I, list branches *(built; CI runs it; not yet on the test server, which is GOO-68; waits for Abreham's review)* | B | 2 | Bethe | — | The three endpoints pass their tests and answer on the test server. |
 | GOO-65 | **Write the phase 1 API contract** *(part 1 merged; part 2, everything B2 builds, is a pull request open for review by all four)* | I | 2 | Bethe | — | Reviewed and approved by all four; mocks generated for the app and the web. |
-| GOO-68 | **The test server** | J | 2 | Abreham | — | All three parts answer over HTTPS on the test address. |
+| GOO-68 | **The test server** *(built in `deploy/test`, run on a developer's machine for now as Bethe chose: Compose, Caddy with HTTPS, the core, PostgreSQL, the fake; CI starts it and checks it over HTTPS)* | J | 2 | Abreham | — | All three parts answer over HTTPS on the test address. |
 | GOO-71 | **The fake Goom Verify partner API** *(built: `fake-goomverify/`, its own Go module, answering the draft partner contract `contract/partner-v1.yaml` with the test receipts of GOO-130 and a switch for every answer)* | H | 2 | Abreham | — | Every answer can be triggered from a test. |
 
 ### Exit

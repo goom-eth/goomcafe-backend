@@ -1,0 +1,95 @@
+# The Goom Cafe test server, with fake data only. For now it runs on a
+# developer's machine (GOO-68); the same file runs on a small server later.
+#
+#   cd deploy/test
+#   cp .env.example .env              then fill in the two secrets
+#   docker compose up -d --build --wait
+#
+# Then https://localhost:8443 is the Go core, behind Caddy with HTTPS.
+# README.md says how to make the first owner and how to trust Caddy's
+# certificate.
+#
+# What runs:
+#   db                PostgreSQL 16, reachable only inside this project
+#   migrate           brings the database to the program's version, then stops
+#   server            the Go core
+#   caddy             HTTPS in front of the server
+#   fake-goomverify   the fake partner API, for payment checks (from B4)
+
+name: goomcafe-test
+
+x-server: &server
+  build:
+    context: ../../server
+    args:
+      VERSION: test
+  image: goomcafe-server:test
+  environment:
+    GOOMCAFE_ENV: test
+    GOOMCAFE_DATABASE_URL: postgres://goomcafe:${GOOMCAFE_TEST_DB_PASSWORD:?set it in deploy/test/.env}@db:5432/goomcafe?sslmode=disable
+    GOOMCAFE_AUTH_KEY: ${GOOMCAFE_TEST_AUTH_KEY:?set it in deploy/test/.env}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: goomcafe
+      POSTGRES_PASSWORD: ${GOOMCAFE_TEST_DB_PASSWORD:?set it in deploy/test/.env}
+      POSTGRES_DB: goomcafe
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U goomcafe -d goomcafe"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  migrate:
+    <<: *server
+    command: ["migrate", "up"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  server:
+    <<: *server
+    command: ["serve"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    environment:
+      GOOMCAFE_TEST_HOST: ${GOOMCAFE_TEST_HOST:-localhost}
+    ports:
+      # Not 443: Goom Verify's own Caddy may hold it on the same machine.
+      - "${GOOMCAFE_TEST_BIND:-127.0.0.1}:${GOOMCAFE_TEST_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: unless-stopped
+
+  fake-goomverify:
+    build: ../../fake-goomverify
+    image: fake-goomverify:test
+    environment:
+      FAKEGV_KEY: ${GOOMCAFE_TEST_PARTNER_KEY:-fake-partner-key}
+    ports:
+      # Its switches (/_fake/...) are for testers on this machine only.
+      - "127.0.0.1:${GOOMCAFE_TEST_FAKEGV_PORT:-8090}:8090"
+    restart: unless-stopped
+
+volumes:
+  db-data:
+  caddy-data:
+  caddy-config:
