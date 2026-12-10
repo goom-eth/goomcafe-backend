@@ -582,6 +582,32 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	api.ok(dawitIn, "POST", "/pay-groups", map[string]any{"visit_ids": []string{byMouth(table[9]), byMouth(table[10])}}, 201).
 		decode(&together)
+	// The waiter app's table screen (GOO-165) shows the whole bill, and each
+	// table's part.
+	type part struct {
+		TableName string `json:"table_name"`
+		Due       int    `json:"due"`
+	}
+	var nine struct {
+		Summary struct {
+			Open             bool
+			Total, Due, Paid int
+			Together         []string
+		}
+		Orders []struct {
+			Lines []struct {
+				ByMouth bool `json:"by_mouth"`
+				State   string
+			}
+		}
+		Parts []part
+	}
+	api.ok(dawitIn, "GET", "/tables/"+table[9], nil, 200).decode(&nine)
+	if s := nine.Summary; !s.Open || s.Total != 3200 || s.Due != 6400 || s.Paid != 0 || !reflect.DeepEqual(s.Together, []string{"T10"}) ||
+		len(nine.Orders) != 1 || !nine.Orders[0].Lines[0].ByMouth || nine.Orders[0].Lines[0].State != "confirmed" ||
+		!reflect.DeepEqual(nine.Parts, []part{{"T9", 3200}, {"T10", 3200}}) {
+		t.Errorf("table 9 in the waiter app: %+v", nine)
+	}
 	var paidTogether struct {
 		Settled bool `json:"settled"`
 	}

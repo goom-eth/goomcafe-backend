@@ -468,8 +468,18 @@ func (s *Service) help(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	out, err := s.addHelper(ctx, a, tableID)
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// addHelper adds a table the waiter helps at, for the open shift, and
+// returns it.
+func (s *Service) addHelper(ctx context.Context, a actor.Actor, tableID uuid.UUID) (ServiceTable, error) {
 	var out ServiceTable
-	err = s.db.InTx(ctx, func(tx db.Tx) error {
+	err := s.db.InTx(ctx, func(tx db.Tx) error {
 		q := servicedb.New(tx)
 		table, err := lockTable(ctx, q, tableID)
 		if err != nil {
@@ -500,10 +510,7 @@ func (s *Service) help(w http.ResponseWriter, r *http.Request) error {
 		}
 		return s.recordTablesChanged(ctx, tx, table.BranchID, []uuid.UUID{a.StaffID})
 	})
-	if err != nil {
-		return err
-	}
-	return httpx.JSON(w, http.StatusOK, out)
+	return out, err
 }
 
 // stopHelping takes the table off the caller's screen.

@@ -927,6 +927,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-162 | Refusals as one flat body, and 401 is always signed_out *(built: the waiter app's contract draft answers `{"code", "message"}` and ends the session on any 401; Bethe decided the server answers the app's draft exactly, and the flat body for every endpoint. A wrong password, PIN or join code, and a login from a removed phone, are 400s with their own codes. The 429 code is `too_many`, which the app words as "too many tries". Contract 0.7.0)* | I | 12 | Bethe | — | The server and the contract agree, and CI passes. |
 | GOO-163 | The waiter app's sign-in: staff code and PIN, no join code *(built: Bisrat Beriso decided on 10 Dec that a waiter signs in as in the Goom Verify app, which replaces GOO-88's join codes. `POST /sessions` with the phone's own `device_id`, `DELETE /sessions/current`, `PUT /me/pin` (weak PINs refused; this phone stays signed in, the others are signed out), `PUT /me/shift`, and `PUT /me/buzz` answering 204. The staff pages' login is the managers' only. Migration 00021. Contract 0.8.0)* | B | 12 | Bethe | — | The app's sign-in screens work against the server unchanged, and CI passes. |
 | GOO-164 | The waiter app's open line: its event kinds, and no buzz off shift *(built: a waiter's `GET /events` is in the waiter app's words, `WaiterEvent`: `new_order`, `extra_order`, `called`, `bill_please`, `all_waiters` or `changed`, which the feature recording the event chooses, with the table's name (`T7`, a proposal: the server knows only numbers) and `mine`. 409 `too_old` instead of `reload`; a `: ping` every 15 seconds. The managers' and owner's lines are unchanged. The buzz worker skips waiters off shift. Migration 00022. Contract 0.9.0)* | D | 12 | Bethe | — | The app's live updates and buzzes work against the server unchanged, and CI passes. |
+| GOO-165 | The waiter app's tables: my tables, the others, a table now, the alerts *(built: the new feature `waiterapp` only reads, and answers in the waiter app's words: `GET /my-tables`, `GET /tables?query=`, `GET /tables/{id}`, `GET /alerts`, and `GET /stock-warnings`, which is empty until GOO-47. A table's need is `bill_please`, then `new_order` or `extra_order`, then `called`. What it owes comes from paying's own bill rules, through `waiterapp.Money`, which `app` adapts from `payments.Owed`. `service` answers `POST`/`DELETE /my-tables/{id}` (`assigned_table`) and `POST /alerts/{id}/handled`. Proposals: a line's options follow its name in brackets; a refused or cancelled line is `sold_out`; a payment moved away is left out. Contract 0.10.0)* | D | 12 | Bethe | — | The app's Tables and Table screens work against the server unchanged, and CI passes. |
 
 ### Exit
 
@@ -1281,18 +1282,18 @@ same issues by class (section 2) and phase.
 | **A · Platform** | GOO-11, GOO-14 | — | — | GOO-117 | GOO-98 | — | 4 |
 | **B · Identity and access** | GOO-44, GOO-60 | GOO-88 | — | GOO-163 | — | — | 4 |
 | **C · Cafe setup** | — | GOO-86, GOO-123, GOO-127, GOO-125, GOO-152, GOO-153 | — | — | — | — | 6 |
-| **D · Live service** | — | — | GOO-6, GOO-8, GOO-32, GOO-36, GOO-63 | GOO-164 | — | — | 6 |
+| **D · Live service** | — | — | GOO-6, GOO-8, GOO-32, GOO-36, GOO-63 | GOO-164, GOO-165 | — | — | 7 |
 | **E · Money** | — | — | — | GOO-114, GOO-144, GOO-145, GOO-146, GOO-5, GOO-7, GOO-10 | — | — | 7 |
 | **F · Stock and ratings** | — | — | — | — | GOO-47, GOO-48, GOO-55, GOO-53, GOO-93 | — | 5 |
 | **G · Records and reports** | — | GOO-87 | — | — | GOO-49, GOO-62, GOO-94, GOO-95, GOO-134, GOO-135 | — | 7 |
 | **H · Connections** | GOO-18, GOO-71 | GOO-108, GOO-128, GOO-155 | GOO-12, GOO-15, GOO-39, GOO-67, GOO-70 | GOO-112, GOO-120, GOO-17, GOO-161 | — | GOO-46 | 15 |
 | **I · Contract and quality** | GOO-26, GOO-65 | GOO-154 | GOO-96, GOO-97, GOO-99 | GOO-147, GOO-13, GOO-162 | GOO-57 | GOO-9, GOO-41 | 12 |
 | **J · Delivery and operations** | GOO-24, GOO-68 | — | — | — | — | GOO-16, GOO-20, GOO-43, GOO-45, GOO-74, GOO-72, GOO-105, GOO-107, GOO-118, GOO-121 | 12 |
-| **Tasks** | 10 | 12 | 13 | 17 | 13 | 13 | **78** |
+| **Tasks** | 10 | 12 | 13 | 18 | 13 | 13 | **79** |
 
-**Per phase:** B1 10 · B2 12 · B3 13 · B4 17 · B5 13 · B6 13 · 78 in all.
+**Per phase:** B1 10 · B2 12 · B3 13 · B4 18 · B5 13 · B6 13 · 79 in all.
 
-**Per person:** Bethe does 35, Abreham does 35, Bisrat Beriso does 4. Abreham owns all of them.
+**Per person:** Bethe does 40, Abreham does 35, Bisrat Beriso does 4. Abreham owns all of them.
 
 Nine of these tasks are done in the Goom Verify repositories:
 GOO-18, GOO-108, GOO-128, GOO-155, GOO-15, GOO-67, GOO-120, GOO-17, GOO-46.
