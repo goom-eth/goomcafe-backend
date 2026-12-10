@@ -1,0 +1,213 @@
+// Package waiterapp is the waiter app's screens that read across live
+// service and paying (GOO-165): the waiter's tables, the branch's other
+// tables, one table now, and the third calls that reached every waiter. It
+// answers in the waiter app's words (the app's contract draft), and only
+// reads: what the app changes is served by the features that own it.
+//
+//	GET /api/v1/my-tables          staff  the waiter's tables in the open shift, and those they help at
+//	GET /api/v1/tables             staff  the branch's other tables, to help at one
+//	GET /api/v1/tables/{table_id}  staff  a table now
+//	GET /api/v1/alerts             staff  the third calls that reached every waiter
+//	GET /api/v1/stock-warnings     staff  what runs low in the branch's stock
+//
+// What a table owes is paying's rule: the screens ask it (Money).
+package waiterapp
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	"goomcafe.et/server/internal/platform/access"
+	"goomcafe.et/server/internal/platform/actor"
+	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/platform/httpx"
+	"goomcafe.et/server/internal/waiterapp/waiterappdb"
+)
+
+// CodeNoTable refuses a table that is not in the caller's branch, or is
+// switched off. The waiter app's codes are its contract's.
+const CodeNoTable apierr.Code = "no_table"
+
+func noTable() error {
+	return apierr.New(http.StatusNotFound, CodeNoTable, "There is no such table in your branch.")
+}
+
+// Money is what the tables' screens need of paying, which owns the bill's
+// rules. app gives it paying.
+type Money interface {
+	// Owed is what a visit owes now, read in tx.
+	Owed(ctx context.Context, tx db.Tx, visit uuid.UUID) (Owed, error)
+}
+
+// Owed is what a visit owes, as paying works it out.
+type Owed struct {
+	// Items is what the visit's confirmed items cost, those not cancelled.
+	Items int64
+	// Billed is the bill: the visit's own, or its pay group's, together.
+	Billed int64
+	// Paid is the sales part of the payments toward the bill.
+	Paid int64
+	// Payments are those payments, oldest first.
+	Payments []Payment
+	// Printed is the visit's printed receipt, if it has one.
+	Printed *PrintedReceipt
+	// Group is each visit of its pay group, with what it owes on its own
+	// bill, when the visit pays together; nil when it pays alone.
+	Group []Part
+}
+
+// Payment is a payment toward a bill, as paying keeps it.
+type Payment struct {
+	ID                           uuid.UUID
+	Kind                         string // bank_checked, cash or not_checked
+	Amount, Sales, Rounding, Tip int64
+	Bank, IntoBank, Reference    *string
+	TakenBy                      uuid.UUID
+	TakenAt                      time.Time
+	// Moved is the payment this row moves: a row below 0 takes it off this
+	// bill, a row above 0 puts it on.
+	Moved *uuid.UUID
+}
+
+// PrintedReceipt is the cash register's bill, as paying keeps it.
+type PrintedReceipt struct {
+	Number     string
+	Total      int64
+	OrderCents int64
+}
+
+// Part is a visit of a pay group, and what it owes on its own bill.
+type Part struct {
+	TableID uuid.UUID
+	Due     int64
+}
+
+// Screens serves the waiter app's screens.
+type Screens struct {
+	db    *db.DB
+	money Money
+}
+
+// New returns the screens.
+func New(database *db.DB, money Money) *Screens {
+	return &Screens{db: database, money: money}
+}
+
+// Register adds the routes.
+func (s *Screens) Register(api *access.Router) {
+	api.Get(access.Staff, "/my-tables", s.myTables)
+	api.Get(access.Staff, "/tables", s.otherTables)
+	api.Get(access.Staff, "/tables/{table_id}", s.table)
+	api.Get(access.Staff, "/alerts", s.alerts)
+	api.Get(access.Staff, "/stock-warnings", s.stockWarnings)
+}
+
+// branchOf is the caller's branch. The owner has none: these screens are a
+// branch's.
+func branchOf(ctx context.Context) (actor.Actor, error) {
+	a := actor.Must(ctx)
+	if a.BranchID == uuid.Nil {
+		return a, apierr.Forbidden("These screens are a branch's: the owner has none.")
+	}
+	return a, nil
+}
+
+func (s *Screens) myTables(w http.ResponseWriter, r *http.Request) error {
+	return s.list(w, r, func(t TableSummary) bool { return t.Mine })
+}
+
+// otherTables lists the tables that are not the caller's, those whose name
+// or area holds the query, whatever its capitals.
+func (s *Screens) otherTables(w http.ResponseWriter, r *http.Request) error {
+	query := r.URL.Query().Get("query")
+	return s.list(w, r, func(t TableSummary) bool { return !t.Mine && t.matches(query) })
+}
+
+func (s *Screens) list(w http.ResponseWriter, r *http.Request, keep func(TableSummary) bool) error {
+	ctx := r.Context()
+	a, err := branchOf(ctx)
+	if err != nil {
+		return err
+	}
+	out := []TableSummary{}
+	err = s.db.InSnapshot(ctx, func(tx db.Tx) error {
+		f, err := s.read(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		out = out[:0]
+		for _, t := range f.tables {
+			sum, err := f.summary(ctx, t)
+			if err != nil {
+				return err
+			}
+			if keep(sum) {
+				out = append(out, sum)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+func (s *Screens) table(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	a, err := branchOf(ctx)
+	if err != nil {
+		return err
+	}
+	id, err := access.PathID(r, "table_id")
+	if err != nil {
+		return noTable()
+	}
+	var out TableDetail
+	err = s.db.InSnapshot(ctx, func(tx db.Tx) error {
+		f, err := s.read(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		t, ok := f.byID[id]
+		if !ok {
+			return noTable()
+		}
+		out, err = f.detail(ctx, t)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+func (s *Screens) alerts(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	a, err := branchOf(ctx)
+	if err != nil {
+		return err
+	}
+	rows, err := waiterappdb.New(s.db.Pool()).Alerts(ctx, a.BranchID)
+	if err != nil {
+		return err
+	}
+	out := make([]Alert, len(rows))
+	for i, row := range rows {
+		out[i] = Alert{TableID: row.TableID, TableName: row.TableName, Since: row.Since, WaiterName: row.WaiterName}
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// stockWarnings answers nothing yet: the branch's stock is not kept until
+// phase 5 (GOO-47), so nothing runs low.
+func (s *Screens) stockWarnings(w http.ResponseWriter, r *http.Request) error {
+	if _, err := branchOf(r.Context()); err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, []struct{}{})
+}

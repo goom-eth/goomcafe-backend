@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.9.0
+  version: 0.10.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -104,6 +104,13 @@ info:
     | 409 | `visit_not_open` | The phone's visit is over, or the table has no open visit |
     | 409 | `request_resting` | The button rests after a tap. `details.seconds_left` says how long |
     | 409 | `no_open_shift` | The branch has no open shift |
+
+    The own codes of the waiter app's paths, in its words (0.10.0, GOO-165):
+
+    | Status | Code | Meaning |
+    |---|---|---|
+    | 404 | `no_table` | No such table in the caller's branch, or it is switched off |
+    | 409 | `assigned_table` | The table is the waiter's own in the shift: only a manager moves it |
 
     The own codes of phase 3, paying:
 
@@ -260,6 +267,21 @@ info:
     - **Open (point 16):** whether a waiter with the app open is buzzed. This contract
       follows the suggestion: the buzz is always sent, and the app hides it when it is on
       screen.
+
+    ### The waiter app's screens
+
+    - The waiter app has a contract of its own (its repository, `docs/contract`). The
+      paths tagged `waiter-app` answer in its words: amounts in santim with no `_cents`,
+      a table by its name (`T` and its number: `T7`), and its own codes (`no_table`,
+      `assigned_table`).
+    - A table's **need** is its most pressing open request: `bill_please`, then an order
+      that waits (`new_order` before the visit opens, `extra_order` after), then
+      `called`. The app sorts its tables by it.
+    - **What a table owes** follows the bill's rules below. `total` is its confirmed
+      items; `due` is its bill, or the whole bill when it pays together; `paid` is the
+      sales part of the payments toward it.
+    - The stock is not kept until phase 5: every line's stock is `ok`, with no count, and
+      `GET /stock-warnings` answers an empty list.
 
     ### The open line
 
@@ -500,6 +522,8 @@ tags:
     description: Shifts, and which waiter has which tables
   - name: service
     description: "Live service: tables, orders and requests"
+  - name: waiter-app
+    description: "The waiter app's screens, in the words of its own contract: its tables, a table now, the alerts"
   - name: payments
     description: "Paying a table: the bill, bank checks, cash, the printed receipt, discounts, pay together and corrections"
   - name: banks
@@ -878,6 +902,158 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OwnerSettings"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /my-tables:
+    get:
+      tags: [waiter-app]
+      operationId: listMyTables
+      summary: The waiter's tables in the open shift, and those they help at
+      x-access-level: staff
+      description: |
+        In table number order; the app sorts them by need. With no shift open, a waiter has
+        no tables. A person with no branch (the owner) gets 403 `forbidden`.
+      responses:
+        "200":
+          description: The tables
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WaiterTable"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /my-tables/{table_id}:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [waiter-app]
+      operationId: addToMyTables
+      summary: Help at a table, for the rest of the shift
+      x-access-level: staff
+      description: |
+        As `POST /tables/{table_id}/help`, in the app's words. Adding it twice changes
+        nothing. Only a waiter helps: a manager or the owner gets 403 `forbidden`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 409 | `no_open_shift` | The branch has no open shift |
+      responses:
+        "204":
+          description: Added
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [waiter-app]
+      operationId: removeFromMyTables
+      summary: Stop helping at a table
+      x-access-level: staff
+      description: |
+        Only a table the waiter added. Stopping when not helping changes nothing.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 409 | `assigned_table` | The table is the waiter's own in the shift |
+      responses:
+        "204":
+          description: Taken off
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables:
+    get:
+      tags: [waiter-app]
+      operationId: findTables
+      summary: The branch's other tables, to help at one
+      x-access-level: staff
+      description: |
+        The tables that are switched on and are not the caller's, in number order.
+      parameters:
+        - name: query
+          in: query
+          description: Part of a table's name or area, whatever its capitals. Empty lists all
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The tables
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WaiterTable"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /alerts:
+    get:
+      tags: [waiter-app]
+      operationId: listAlerts
+      summary: The third calls of the branch that reached every waiter
+      x-access-level: staff
+      description: One for each table with a request in alert, the earliest first.
+      responses:
+        "200":
+          description: The alerts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WaiterAlert"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /alerts/{table_id}/handled:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [waiter-app]
+      operationId: handleAlert
+      summary: '"I handled it": the table''s third call ends for everyone'
+      x-access-level: staff
+      description: |
+        The table's calls and "bill please" in alert end, handled by the caller. An order's
+        request stays open while its order waits: only its alert ends. A table with no
+        alert changes nothing.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `no_table` | No such table in the caller's branch |
+      responses:
+        "204":
+          description: Handled
+        default:
+          $ref: "#/components/responses/Error"
+
+  /stock-warnings:
+    get:
+      tags: [waiter-app]
+      operationId: listStockWarnings
+      summary: Items running low or out in the branch's stock
+      x-access-level: staff
+      description: The lowest first. The stock is not kept until phase 5, so the list is empty.
+      responses:
+        "200":
+          description: The warnings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WaiterStockWarning"
         default:
           $ref: "#/components/responses/Error"
 
@@ -1513,6 +1689,30 @@ paths:
   /tables/{table_id}:
     parameters:
       - $ref: "#/components/parameters/TableID"
+    get:
+      tags: [waiter-app]
+      operationId: getWaiterTable
+      summary: A table now, for its screen in the waiter app
+      x-access-level: staff
+      description: |
+        Its summary, its orders (those that wait, and those of its open visit), the calls
+        in a row, the payments, the printed receipt, and what each table owes when it pays
+        together.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `no_table` | No such table in the caller's branch, or it is switched off |
+      responses:
+        "200":
+          description: The table
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaiterTableDetail"
+        default:
+          $ref: "#/components/responses/Error"
     patch:
       tags: [tables]
       operationId: updateTable
@@ -6738,6 +6938,281 @@ components:
           type: string
           format: uuid
           nullable: true
+
+    WaiterTableNeed:
+      type: string
+      enum: [bill_please, new_order, extra_order, called, none]
+      description: The table's most pressing open request, in this order
+
+    WaiterTable:
+      type: object
+      additionalProperties: false
+      required: [id, name, area, need, need_since, open, total, due, paid, waiter_name, mine, helping, together]
+      description: A table at a glance, as the waiter app's `TableSummary`. Amounts in santim
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: T4
+        area:
+          type: string
+          example: Garden
+        need:
+          $ref: "#/components/schemas/WaiterTableNeed"
+        need_since:
+          type: string
+          format: date-time
+          nullable: true
+          description: When its request opened; `null` with no need
+        open:
+          type: boolean
+          description: It has an open visit
+        total:
+          type: integer
+          format: int64
+          description: Its confirmed items that are not cancelled
+        due:
+          type: integer
+          format: int64
+          description: Its bill. Paying together, the whole bill
+        paid:
+          type: integer
+          format: int64
+          description: The sales part of the payments toward the bill
+        waiter_name:
+          type: string
+          nullable: true
+          description: Its waiter in the open shift
+        mine:
+          type: boolean
+          description: The caller serves it in the shift, or helps at it
+        helping:
+          type: boolean
+          description: The caller helps at it, and it is not theirs
+        together:
+          type: array
+          description: The other tables it pays with, by name
+          items:
+            type: string
+
+    WaiterTableDetail:
+      type: object
+      additionalProperties: false
+      required: [summary, orders, calls, payments, printed, parts]
+      description: A table now, as the waiter app's `TableDetail`
+      properties:
+        summary:
+          $ref: "#/components/schemas/WaiterTable"
+        orders:
+          type: array
+          description: Its orders that wait, and those of its open visit, oldest first
+          items:
+            $ref: "#/components/schemas/WaiterOrder"
+        calls:
+          type: integer
+          format: int32
+          description: "The taps of its open call: 1 told the waiter, 2 reminded them, 3 reached every waiter"
+        payments:
+          type: array
+          description: The payments toward its bill, oldest first; paying together, the group's. A payment moved away is left out
+          items:
+            $ref: "#/components/schemas/WaiterPayment"
+        printed:
+          allOf:
+            - $ref: "#/components/schemas/WaiterPrintedReceipt"
+          nullable: true
+        parts:
+          type: array
+          description: Paying together, what each table owes on its own bill. Empty for a table paying alone
+          items:
+            $ref: "#/components/schemas/WaiterBillPart"
+
+    WaiterOrder:
+      type: object
+      additionalProperties: false
+      required: [id, at, first, lines]
+      properties:
+        id:
+          type: string
+          format: uuid
+        at:
+          type: string
+          format: date-time
+          description: When it was sent
+        first:
+          type: boolean
+          description: The order whose confirming opened the visit; before the visit opens, any that waits
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/WaiterOrderLine"
+
+    WaiterLineState:
+      type: string
+      enum: [waiting, confirmed, sold_out]
+      description: "`sold_out`: refused or cancelled, off the bill"
+
+    WaiterOrderLine:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am, size, qty, unit_price, state, by_mouth, stock]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: As it was when sent, with its options after it in brackets
+        name_am:
+          type: string
+          description: The same in Amharic; `""` when the item has no Amharic name
+        size:
+          type: string
+          nullable: true
+        qty:
+          type: integer
+          format: int32
+        unit_price:
+          type: integer
+          format: int64
+          description: With its options, in santim
+        state:
+          $ref: "#/components/schemas/WaiterLineState"
+        by_mouth:
+          type: boolean
+          description: A waiter added it; no guest ordered it on the guest page
+        stock:
+          $ref: "#/components/schemas/WaiterStock"
+
+    WaiterStockLevel:
+      type: string
+      enum: [ok, low, out]
+
+    WaiterStock:
+      type: object
+      additionalProperties: false
+      required: [level, left]
+      properties:
+        level:
+          $ref: "#/components/schemas/WaiterStockLevel"
+        left:
+          type: integer
+          format: int64
+          nullable: true
+          description: How many more the stock allows, when known
+
+    WaiterStockWarning:
+      type: object
+      additionalProperties: false
+      required: [item_id, name, name_am, stock]
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+        stock:
+          $ref: "#/components/schemas/WaiterStock"
+
+    WaiterPayMethod:
+      type: string
+      enum: [checked, cash, not_checked]
+      description: "`checked`: a bank check by Goom Verify"
+
+    WaiterPayment:
+      type: object
+      additionalProperties: false
+      required: [id, method, amount, applied, tip, rounding, at, by, bank, into_bank, reference]
+      properties:
+        id:
+          type: string
+          format: uuid
+        method:
+          $ref: "#/components/schemas/WaiterPayMethod"
+        amount:
+          type: integer
+          format: int64
+        applied:
+          type: integer
+          format: int64
+          description: The part that paid the bill; the rest is rounding or tip
+        tip:
+          type: integer
+          format: int64
+        rounding:
+          type: integer
+          format: int64
+        at:
+          type: string
+          format: date-time
+        by:
+          type: string
+          description: The name of the person who took it
+        bank:
+          type: string
+          nullable: true
+          description: The bank the money came from; `null` for cash
+        into_bank:
+          type: string
+          nullable: true
+          description: '"Bank to bank": the bank it went into'
+        reference:
+          type: string
+          nullable: true
+          description: The receipt's transaction number, for a bank check
+
+    WaiterPrintedReceipt:
+      type: object
+      additionalProperties: false
+      required: [number, total, order_total_then]
+      properties:
+        number:
+          type: string
+        total:
+          type: integer
+          format: int64
+        order_total_then:
+          type: integer
+          format: int64
+          description: The order's total when it was saved; the difference is the owner's to see
+
+    WaiterBillPart:
+      type: object
+      additionalProperties: false
+      required: [table_id, table_name, due]
+      properties:
+        table_id:
+          type: string
+          format: uuid
+        table_name:
+          type: string
+        due:
+          type: integer
+          format: int64
+          description: What it owed on its own bill when the group was made
+
+    WaiterAlert:
+      type: object
+      additionalProperties: false
+      required: [table_id, table_name, since, waiter_name]
+      properties:
+        table_id:
+          type: string
+          format: uuid
+        table_name:
+          type: string
+        since:
+          type: string
+          format: date-time
+          description: When the third tap came
+        waiter_name:
+          type: string
+          nullable: true
+          description: The table's waiter in the open shift
 
     WaiterEventKind:
       type: string

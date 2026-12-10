@@ -198,6 +198,9 @@ func (s *Service) Register(api, stream *access.Router) {
 	api.Post(access.Manager, "/order-items/{order_item_id}/cancel", s.cancelItem)
 	api.Post(access.Staff, "/requests/{request_id}/handled", s.handled)
 	api.Post(access.Manager, "/requests/{request_id}/clear", s.clear)
+	api.Post(access.Staff, "/my-tables/{table_id}", s.addMyTable)
+	api.Delete(access.Staff, "/my-tables/{table_id}", s.removeMyTable)
+	api.Post(access.Staff, "/alerts/{table_id}/handled", s.alertHandled)
 	api.Get(access.Manager, "/branches/{branch_id}/service", s.branchService)
 }
 

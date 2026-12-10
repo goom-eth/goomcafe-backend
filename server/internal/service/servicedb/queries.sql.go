@@ -1751,6 +1751,48 @@ func (q *Queries) SettleVisit(ctx context.Context, arg SettleVisitParams) (Table
 	return i, err
 }
 
+const tableAlerts = `-- name: TableAlerts :many
+SELECT id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by FROM requests WHERE table_id = $1 AND state = 'alert' ORDER BY opened_at, id FOR UPDATE
+`
+
+// A table's requests in alert, oldest first, locked.
+func (q *Queries) TableAlerts(ctx context.Context, tableID uuid.UUID) ([]Request, error) {
+	rows, err := q.db.Query(ctx, tableAlerts, tableID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Request{}
+	for rows.Next() {
+		var i Request
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.TableID,
+			&i.VisitID,
+			&i.Kind,
+			&i.OrderID,
+			&i.WaiterID,
+			&i.Taps,
+			&i.State,
+			&i.OpenedAt,
+			&i.LastTapAt,
+			&i.RemindedAt,
+			&i.AlertAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.EndedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const tableBySticker = `-- name: TableBySticker :one
 
 SELECT t.id, t.branch_id

@@ -72,6 +72,10 @@ UPDATE requests SET state = 'called_again'
 WHERE id = $1 AND state = 'alert'
 RETURNING *;
 
+-- name: TableAlerts :many
+-- A table's requests in alert, oldest first, locked.
+SELECT * FROM requests WHERE table_id = $1 AND state = 'alert' ORDER BY opened_at, id FOR UPDATE;
+
 -- name: TableWaiter :one
 -- The table's waiter in the open shift.
 SELECT st.id, st.name

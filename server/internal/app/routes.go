@@ -15,6 +15,7 @@ import (
 	"goomcafe.et/server/internal/staff"
 	"goomcafe.et/server/internal/system"
 	"goomcafe.et/server/internal/tables"
+	"goomcafe.et/server/internal/waiterapp"
 )
 
 // routes builds the whole route table. The address space of one
@@ -87,6 +88,7 @@ func (a *App) routes() http.Handler {
 	staff.Register(api, a.db, a.audit, rota)
 	system.Register(root, api, a.health, a.build)
 	tables.Register(api, a.db, a.audit, a.cfg.PublicURL, rota)
+	waiterapp.New(a.db, owed{a.payments}).Register(api)
 	a.photos.Register(root)
 
 	// Outermost first: every request is observed, a panic becomes a 500

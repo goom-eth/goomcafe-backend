@@ -694,3 +694,70 @@ func TestPhonesShareATablesCalls(t *testing.T) {
 		t.Errorf("the other phone, after asking for the bill: %+v", v)
 	}
 }
+
+// The waiter app's own paths (GOO-165), in its words: help at a table and
+// stop, and "I handled it" on a table's third call.
+func TestTheWaiterAppsPaths(t *testing.T) {
+	c := newCafe(t)
+	mine := "/my-tables/" + c.table[1].String()
+	c.as(c.abel, "POST", mine, nil, 204)
+	c.as(c.abel, "POST", mine, nil, 204)
+	if m := c.myTables(c.abel); !reflect.DeepEqual(numbers(m.Tables), []int32{1, 3, 4}) {
+		t.Errorf("Abel's tables: %v", numbers(m.Tables))
+	}
+	c.as(c.sara, "POST", mine, nil, 403)
+	for _, a := range []answer{c.as(c.hana, "POST", mine, nil, 404), c.as(c.hana, "DELETE", mine, nil, 404),
+		c.as(c.abel, "POST", "/my-tables/not-a-table", nil, 404)} {
+		if a.code() != service.CodeNoTable {
+			t.Errorf("another branch's table: %s", a.body)
+		}
+	}
+	// Dawit's own table stays his; Abel stops helping, twice.
+	if a := c.as(c.dawit, "DELETE", mine, nil, 409); a.code() != service.CodeAssignedTable {
+		t.Errorf("Dawit leaves his own table: %s", a.body)
+	}
+	c.as(c.abel, "DELETE", mine, nil, 204)
+	c.as(c.abel, "DELETE", mine, nil, 204)
+	if m := c.myTables(c.abel); !reflect.DeepEqual(numbers(m.Tables), []int32{3, 4}) {
+		t.Errorf("Abel's tables after: %v", numbers(m.Tables))
+	}
+
+	// Table 3: a call reaches every waiter, and so does an order's reminder.
+	p, _ := c.join(nil, c.sticker[3])
+	for range 3 {
+		c.tap(p, "call")
+		c.clock.Advance(2 * time.Minute)
+	}
+	o := c.sendOrder(p, order(line(c.tibs, 1, nil)))
+	c.exec(`UPDATE requests SET taps = 3, state = 'alert', reminded_at = $2, alert_at = $2 WHERE order_id = $1`, o.ID, c.clock.Now())
+	if now := c.tableNow(c.abel, 3); len(now.Requests) != 2 || now.Requests[0].State != "alert" || now.Requests[1].State != "alert" {
+		t.Fatalf("table 3: %+v", now.Requests)
+	}
+
+	// Any waiter of the branch handles it: the call ends, by them; the
+	// order waits, its alert over.
+	before := c.lastEvent()
+	handled := "/alerts/" + c.table[3].String() + "/handled"
+	c.as(c.dawit, "POST", handled, nil, 204)
+	now := c.tableNow(c.abel, 3)
+	if len(now.Requests) != 1 || now.Requests[0].Kind != "order" || now.Requests[0].State != "called_again" {
+		t.Errorf("table 3 after: %+v", now.Requests)
+	}
+	var reason, by string
+	if err := c.db.QueryRow(context.Background(), `SELECT end_reason, ended_by::text FROM requests WHERE table_id = $1 AND kind = 'call'`,
+		c.table[3]).Scan(&reason, &by); err != nil || reason != "handled" || by != c.dawit.StaffID.String() {
+		t.Errorf("the call ended %q by %s (%v)", reason, by, err)
+	}
+	if got := kinds(c.eventsAfter(before)); !reflect.DeepEqual(got, []string{"request.ended", "request.ended"}) {
+		t.Errorf("the events: %v", got)
+	}
+	// Again, nothing is left to end.
+	before = c.lastEvent()
+	c.as(c.abel, "POST", handled, nil, 204)
+	if got := c.eventsAfter(before); len(got) != 0 {
+		t.Errorf("handled again: %v", kinds(got))
+	}
+	if a := c.as(c.hana, "POST", handled, nil, 404); a.code() != service.CodeNoTable {
+		t.Errorf("another branch's alert: %s", a.body)
+	}
+}
