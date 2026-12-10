@@ -76,10 +76,17 @@ const (
 	maxNumber = 9999
 )
 
+// Shifts is what tables needs from package shifts.
+type Shifts interface {
+	// TakeTableOff takes a table off every shift that is not closed, in
+	// the caller's transaction, after the caller has locked the table.
+	TakeTableOff(ctx context.Context, tx db.Tx, table uuid.UUID) error
+}
+
 // Register adds the routes of areas and tables. publicURL is the cafe's own
 // address, which every sticker opens.
-func Register(api *access.Router, database *db.DB, log *audit.Log, publicURL string) {
-	h := &handlers{db: database, q: tablesdb.New(database), audit: log, publicURL: publicURL}
+func Register(api *access.Router, database *db.DB, log *audit.Log, publicURL string, shifts Shifts) {
+	h := &handlers{db: database, q: tablesdb.New(database), audit: log, publicURL: publicURL, shifts: shifts}
 	api.Get(access.Staff, "/branches/{branch_id}/areas", h.listAreas)
 	api.Post(access.Manager, "/branches/{branch_id}/areas", h.createArea)
 	api.Patch(access.Manager, "/areas/{area_id}", h.updateArea)
@@ -95,6 +102,7 @@ type handlers struct {
 	q         *tablesdb.Queries
 	audit     *audit.Log
 	publicURL string
+	shifts    Shifts
 }
 
 // branchFromPath reads the branch of the address, and answers not_found for
@@ -438,10 +446,8 @@ type tableUpdate struct {
 
 // updateTable moves a table to another area, gives it another number, or
 // switches it off or on. A table that is switched off opens nothing: its
-// sticker answers not_found.
-//
-// GOO-153 adds here: a table switched off is taken off every shift that is
-// not closed.
+// sticker answers not_found, and it is taken off every shift that is not
+// closed.
 func (h *handlers) updateTable(w http.ResponseWriter, r *http.Request) error {
 	id, err := access.PathID(r, "table_id")
 	if err != nil {
@@ -495,7 +501,7 @@ func (h *handlers) updateTable(w http.ResponseWriter, r *http.Request) error {
 			return tableWriteError(err)
 		}
 		t = tableRow(updated)
-		return h.audit.Record(ctx, tx, audit.Entry{
+		err = h.audit.Record(ctx, tx, audit.Entry{
 			Action:    actionTableUpdated,
 			ThingType: thingTable,
 			ThingID:   t.ID,
@@ -505,6 +511,10 @@ func (h *handlers) updateTable(w http.ResponseWriter, r *http.Request) error {
 				Change("number", old.Number, t.Number).
 				Change("active", old.Active, t.Active),
 		})
+		if err != nil || t.Active || !old.Active {
+			return err
+		}
+		return h.shifts.TakeTableOff(ctx, tx, t.ID)
 	})
 	if err != nil {
 		return err

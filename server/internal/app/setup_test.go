@@ -286,6 +286,66 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("Piassa's copy changed with Bole's: %+v", items)
 	}
 
+	// --- Shifts: who serves which tables (GOO-153) -----------------------------
+	// Bole's second waiter. The evening gives tables 1 to 6 to Dawit (the
+	// task's "done when") and 7 to 12 to Yared.
+	yared := api.ok(sara, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Yared Mekonnen", "role": "waiter", "code": "1045", "pin": "5555"}, 201).id()
+	assignments := func(last int) map[string]any {
+		var list []map[string]string
+		for n := 1; n <= last; n++ {
+			waiter := dawit
+			if n > 6 {
+				waiter = yared
+			}
+			list = append(list, map[string]string{"table_id": table[n], "staff_id": waiter})
+		}
+		return map[string]any{"assignments": list}
+	}
+	type currentShift struct {
+		Shift *struct {
+			ID          string `json:"id"`
+			State       string `json:"state"`
+			Assignments []struct {
+				TableID string `json:"table_id"`
+				StaffID string `json:"staff_id"`
+			} `json:"assignments"`
+		} `json:"shift"`
+	}
+	tablesOf := func(c currentShift, waiter string) int {
+		n := 0
+		for _, a := range c.Shift.Assignments {
+			if a.StaffID == waiter {
+				n++
+			}
+		}
+		return n
+	}
+	evening := api.ok(sara, "POST", "/branches/"+bole+"/shifts", map[string]any{"name": "Evening"}, 201).id()
+	api.ok(sara, "PATCH", "/shifts/"+evening, map[string]any{"name": "Friday evening"}, 200)
+	api.ok(sara, "PUT", "/shifts/"+evening+"/assignments", assignments(12), 200)
+	api.ok(sara, "POST", "/shifts/"+evening+"/open", nil, 200)
+	var cur currentShift
+	api.ok(dawitIn, "GET", "/branches/"+bole+"/shifts/current", nil, 200).decode(&cur)
+	if cur.Shift == nil || cur.Shift.ID != evening || tablesOf(cur, dawit) != 6 || tablesOf(cur, yared) != 6 {
+		t.Errorf("Dawit's app reads the evening as %+v", cur.Shift)
+	}
+	// Table 12 is switched off during service: it leaves the open shift.
+	api.ok(sara, "PATCH", "/tables/"+table[12], map[string]any{"active": false}, 200)
+	api.ok(dawitIn, "GET", "/branches/"+bole+"/shifts/current", nil, 200).decode(&cur)
+	if tablesOf(cur, yared) != 5 {
+		t.Errorf("after table 12 is switched off, Yared has %d tables, want 5", tablesOf(cur, yared))
+	}
+	api.ok(sara, "POST", "/shifts/"+evening+"/close", nil, 200)
+
+	// Saturday stays open: the tests of B3 start from it.
+	saturday := api.ok(sara, "POST", "/branches/"+bole+"/shifts", map[string]any{"name": "Saturday"}, 201).id()
+	api.ok(sara, "PUT", "/shifts/"+saturday+"/assignments", assignments(11), 200)
+	api.ok(sara, "POST", "/shifts/"+saturday+"/open", nil, 200)
+	api.ok(dawitIn, "GET", "/branches/"+bole+"/shifts/current", nil, 200).decode(&cur)
+	if cur.Shift == nil || cur.Shift.ID != saturday || cur.Shift.State != "open" || len(cur.Shift.Assignments) != 11 {
+		t.Errorf("the current shift: %+v", cur.Shift)
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -322,6 +382,11 @@ func TestSettingUpACafe(t *testing.T) {
 		"menu.updated",
 		"menu.given", "menu.given",
 		"menu_item.updated", "menu_item.updated", "menu_item.photo_removed", "menu_item.photo_set",
+		"staff.created",
+		"shift.created", "shift.updated", "shift.assignments_set", "shift.opened",
+		"table.updated", "shift.assignments_set",
+		"shift.closed",
+		"shift.created", "shift.assignments_set", "shift.opened",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -345,15 +410,15 @@ func TestSettingUpACafe(t *testing.T) {
 	if !reflect.DeepEqual(read, newestFirst) || whole.Next != nil {
 		t.Errorf("GET /audit-log says %v (next %v)", read, whole.Next)
 	}
-	// Sara reads Bole's part: the people she and the owner changed there
-	// (8), the phones (9), its areas and tables (18), and its menu (5). The
-	// shared menu belongs to no branch.
+	// Sara reads Bole's part: the people Sara and the owner changed there
+	// (9), the phones (9), its areas and tables (19), its menu (5) and its
+	// shifts (9). The shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 40 {
-		t.Errorf("Bole's log has %d entries, want 40: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 51 {
+		t.Errorf("Bole's log has %d entries, want 51: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

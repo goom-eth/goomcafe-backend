@@ -32,8 +32,9 @@ const publicURL = "https://entoto.goomcafe.et"
 //	Bole     Sara (manager), Dawit (waiter)
 //	Piassa   Meron (manager)
 type cafe struct {
-	t  *testing.T
-	db *db.DB
+	t      *testing.T
+	db     *db.DB
+	shifts *shiftsSeen
 
 	bole, piassa                      uuid.UUID
 	asOwner, asSara, asDawit, asMeron *actor.Actor
@@ -41,7 +42,7 @@ type cafe struct {
 
 func newCafe(t *testing.T) *cafe {
 	t.Helper()
-	c := &cafe{t: t, db: dbtest.New(t), bole: uuid.New(), piassa: uuid.New()}
+	c := &cafe{t: t, db: dbtest.New(t), shifts: &shiftsSeen{}, bole: uuid.New(), piassa: uuid.New()}
 	owner, sara, dawit, meron := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	c.exec(`INSERT INTO cafe (name, calendar, vat_rate_bp) VALUES ('Entoto Cafe', 'ethiopian', 1500)`)
 	c.exec(`INSERT INTO branches (id, name) VALUES ($1, 'Bole'), ($2, 'Piassa')`, c.bole, c.piassa)
@@ -99,12 +100,21 @@ func (a answer) decode(v any) {
 	}
 }
 
+// shiftsSeen stands for package shifts: it notes the tables it is asked to
+// take off the shifts. What taking off does is tested in package shifts.
+type shiftsSeen struct{ tables []uuid.UUID }
+
+func (s *shiftsSeen) TakeTableOff(_ context.Context, _ db.Tx, table uuid.UUID) error {
+	s.tables = append(s.tables, table)
+	return nil
+}
+
 // do calls the routes of tables, and the guest's, as who (nil: nobody).
 func (c *cafe) do(who *actor.Actor, method, path string, body any) answer {
 	c.t.Helper()
 	root := httpx.NewRouter()
 	api := access.NewRouter(root.Group("/api/v1"), accesstest.As(who))
-	tables.Register(api, c.db, audit.New(nil), publicURL)
+	tables.Register(api, c.db, audit.New(nil), publicURL, c.shifts)
 	guest.Register(api, c.db)
 
 	var buf bytes.Buffer
@@ -297,11 +307,15 @@ func TestTables(t *testing.T) {
 	}
 
 	// A number is free again once its table is switched off; the table that
-	// had it cannot be switched back on while another has it.
+	// had it cannot be switched back on while another has it. Switched off,
+	// it leaves the shifts; a move or a new number does not.
 	c.must(c.asSara, "PATCH", "/tables/"+seven.ID.String(), map[string]any{"active": false}, 200)
 	other8 := c.table(c.asSara, c.bole, terrace.ID, 8)
 	if a := c.do(c.asSara, "PATCH", "/tables/"+seven.ID.String(), map[string]any{"active": true}); a.status != 409 || a.code() != tables.CodeNumberTaken {
 		t.Errorf("switching on a second table 8: %d %s", a.status, a.body)
+	}
+	if got := c.shifts.tables; len(got) != 1 || got[0] != seven.ID {
+		t.Errorf("tables taken off the shifts: %v, want table 8 once", got)
 	}
 
 	// Everyone of the branch reads them, by number, switched off or not.

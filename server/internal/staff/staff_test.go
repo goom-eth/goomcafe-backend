@@ -30,8 +30,9 @@ import (
 //	Piassa   Meron (manager, M02), Hana (waiter, 2077)
 //	Closed   a branch that is switched off, with nobody in it
 type cafe struct {
-	t  *testing.T
-	db *db.DB
+	t      *testing.T
+	db     *db.DB
+	shifts *shiftsSeen
 
 	bole, piassa, closed                      uuid.UUID
 	owner, sara, dawit, abel, meron, hana     uuid.UUID
@@ -40,9 +41,18 @@ type cafe struct {
 
 const oldPIN = "4821"
 
+// shiftsSeen stands for package shifts: it notes the people it is asked to
+// take off the shifts. What taking off does is tested in package shifts.
+type shiftsSeen struct{ staff []uuid.UUID }
+
+func (s *shiftsSeen) TakeStaffOff(_ context.Context, _ db.Tx, person uuid.UUID) error {
+	s.staff = append(s.staff, person)
+	return nil
+}
+
 func newCafe(t *testing.T) *cafe {
 	t.Helper()
-	c := &cafe{t: t, db: dbtest.New(t)}
+	c := &cafe{t: t, db: dbtest.New(t), shifts: &shiftsSeen{}}
 	c.bole, c.piassa, c.closed = uuid.New(), uuid.New(), uuid.New()
 	c.owner, c.sara, c.dawit, c.abel, c.meron, c.hana = uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 
@@ -113,7 +123,7 @@ func (a answer) person(t *testing.T) staff.Staff {
 func (c *cafe) do(who *actor.Actor, method, path string, body any) answer {
 	c.t.Helper()
 	root := httpx.NewRouter()
-	staff.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), c.db, audit.New(nil))
+	staff.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), c.db, audit.New(nil), c.shifts)
 
 	var buf bytes.Buffer
 	if body != nil {
@@ -451,7 +461,8 @@ func TestSwitchingOffEndsEveryLoginForGood(t *testing.T) {
 		t.Errorf("after a rename: %+v", s)
 	}
 
-	// Switching off ends every login he holds.
+	// Switching off ends every login Dawit holds, and takes Dawit off the
+	// shifts.
 	a := c.do(c.asSara, "PATCH", "/staff/"+id(c.dawit), map[string]any{"active": false})
 	if a.status != 200 || a.person(t).Active {
 		t.Fatalf("%d %s", a.status, a.body)
@@ -478,6 +489,10 @@ func TestSwitchingOffEndsEveryLoginForGood(t *testing.T) {
 	}
 	if d := c.entries()[1].Details; !reflect.DeepEqual(d, map[string]any{"active": map[string]any{"from": true, "to": false}}) {
 		t.Errorf("details of the switch-off = %v", d)
+	}
+	// Only the switch-off takes Dawit off the shifts.
+	if got := c.shifts.staff; len(got) != 1 || got[0] != c.dawit {
+		t.Errorf("people taken off the shifts: %v, want Dawit once", got)
 	}
 }
 
@@ -551,7 +566,11 @@ func TestMoveAWaiter(t *testing.T) {
 		t.Errorf("after the move: %+v", after)
 	}
 
-	// He is Piassa's now: Sara no longer sees him, Meron does.
+	// Dawit is Piassa's now: Sara no longer sees Dawit, Meron does. Dawit
+	// is taken off Bole's shifts.
+	if got := c.shifts.staff; len(got) != 1 || got[0] != c.dawit {
+		t.Errorf("people taken off the shifts: %v, want Dawit once", got)
+	}
 	if a := c.do(c.asSara, "PATCH", "/staff/"+id(c.dawit), map[string]any{"name": "x"}); a.status != 404 {
 		t.Errorf("Sara changes a waiter who left: %d", a.status)
 	}
@@ -565,7 +584,7 @@ func TestMoveAWaiter(t *testing.T) {
 		t.Error("Meron does not see the waiter who arrived")
 	}
 
-	// One entry, in the log of the branch he left, naming both.
+	// One entry, in the log of the branch Dawit left, naming both.
 	e := c.entries()
 	if len(e) != 1 || e[0].Action != "staff.moved" || *e[0].BranchID != c.bole {
 		t.Fatalf("entries = %+v", e)

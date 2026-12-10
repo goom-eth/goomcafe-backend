@@ -57,9 +57,17 @@ const (
 // people among 9000 codes, the first try is almost always free.
 const codeTries = 20
 
+// Shifts is what staff needs from package shifts.
+type Shifts interface {
+	// TakeStaffOff takes a person off every table of the shifts that are
+	// not closed, in the caller's transaction, after the caller has locked
+	// the person.
+	TakeStaffOff(ctx context.Context, tx db.Tx, staff uuid.UUID) error
+}
+
 // Register adds the staff routes.
-func Register(api *access.Router, database *db.DB, log *audit.Log) {
-	h := &handlers{db: database, q: staffdb.New(database), audit: log}
+func Register(api *access.Router, database *db.DB, log *audit.Log, shifts Shifts) {
+	h := &handlers{db: database, q: staffdb.New(database), audit: log, shifts: shifts}
 	api.Get(access.Manager, "/branches/{branch_id}/staff", h.list)
 	api.Post(access.Manager, "/branches/{branch_id}/staff", h.create)
 	api.Patch(access.Manager, "/staff/{staff_id}", h.update)
@@ -68,9 +76,10 @@ func Register(api *access.Router, database *db.DB, log *audit.Log) {
 }
 
 type handlers struct {
-	db    *db.DB
-	q     *staffdb.Queries
-	audit *audit.Log
+	db     *db.DB
+	q      *staffdb.Queries
+	audit  *audit.Log
+	shifts Shifts
 }
 
 // Staff matches the Staff schema in contract/openapi.yaml.
@@ -322,7 +331,7 @@ func (h *handlers) update(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		updated = row(got)
-		return h.audit.Record(ctx, tx, audit.Entry{
+		err = h.audit.Record(ctx, tx, audit.Entry{
 			Action:    actionUpdated,
 			ThingType: thingStaff,
 			ThingID:   updated.ID,
@@ -331,6 +340,11 @@ func (h *handlers) update(w http.ResponseWriter, r *http.Request) error {
 				Change("name", old.Name, updated.Name).
 				Change("active", old.Active, updated.Active),
 		})
+		if err != nil || !p.EndLogins {
+			return err
+		}
+		// Switched off, they serve no table.
+		return h.shifts.TakeStaffOff(ctx, tx, updated.ID)
 	})
 	if err != nil {
 		return err
@@ -389,11 +403,8 @@ type staffMove struct {
 
 // move puts a person in another branch that is switched on. Every login
 // they hold stops working; they log in again and see only the new branch.
-// Their phone stays joined.
-//
-// When shifts exist (GOO-153), the move also takes the person off the
-// tables of the old branch's shifts that are not closed, in this
-// transaction.
+// Their phone stays joined. They are taken off the tables of the old
+// branch's shifts that are not closed; the closed ones keep them.
 func (h *handlers) move(w http.ResponseWriter, r *http.Request) error {
 	var req staffMove
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
@@ -433,13 +444,17 @@ func (h *handlers) move(w http.ResponseWriter, r *http.Request) error {
 		moved = row(got)
 		// One entry, in the log of the branch the person left: that is
 		// where the change was made. Its details name both branches.
-		return h.audit.Record(ctx, tx, audit.Entry{
+		err = h.audit.Record(ctx, tx, audit.Entry{
 			Action:    actionMoved,
 			ThingType: thingStaff,
 			ThingID:   moved.ID,
 			BranchID:  from,
 			Details:   audit.Details{}.Change("branch_id", from, to),
 		})
+		if err != nil {
+			return err
+		}
+		return h.shifts.TakeStaffOff(ctx, tx, moved.ID)
 	})
 	if err != nil {
 		return err

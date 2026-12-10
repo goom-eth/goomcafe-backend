@@ -538,3 +538,53 @@ func TestMenuRules(t *testing.T) {
 		t.Errorf("tibs: sold_out %v, name_am %q; want not sold out, and the Amharic name kept as written", soldOut, amharic)
 	}
 }
+
+func TestShiftRules(t *testing.T) {
+	database := dbtest.New(t)
+	seedBranches(t, database)
+	const (
+		hall       = "'00000000-0000-0000-0000-0000000000e1'" // in Bole
+		garden     = "'00000000-0000-0000-0000-0000000000e2'" // in Piassa
+		boleT1     = "'00000000-0000-0000-0000-0000000000a1'"
+		piassaT1   = "'00000000-0000-0000-0000-0000000000a2'"
+		dawit      = "'00000000-0000-0000-0000-0000000000d1'" // a Bole waiter
+		evening    = "'00000000-0000-0000-0000-0000000000f1'" // a Bole shift
+		piassaEve  = "'00000000-0000-0000-0000-0000000000f2'"
+		boleMorrow = "'00000000-0000-0000-0000-0000000000f3'"
+		boleNight  = "'00000000-0000-0000-0000-0000000000f4'"
+	)
+	for _, sql := range []string{
+		fmt.Sprintf(`INSERT INTO areas (id, branch_id, name) VALUES (%s, %s, 'Hall'), (%s, %s, 'Garden')`, hall, bole, garden, piassa),
+		fmt.Sprintf(`INSERT INTO tables (id, branch_id, area_id, number, sticker_code) VALUES
+			(%s, %s, %s, 1, 'k3v9x2m7q4w8t1'), (%s, %s, %s, 1, 'h2j6d9f3s7a1g5')`, boleT1, bole, hall, piassaT1, piassa, garden),
+		fmt.Sprintf(`INSERT INTO staff (id, branch_id, role, name, login, secret_hash) VALUES (%s, %s, 'waiter', 'Dawit Bekele', '1042', 'x')`, dawit, bole),
+	} {
+		if _, err := database.Exec(ctx(t), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assign := func(shift, branch, table string) string {
+		return fmt.Sprintf(`INSERT INTO shift_assignments (shift_id, branch_id, table_id, staff_id) VALUES (%s, %s, %s, %s)`, shift, branch, table, dawit)
+	}
+	runRules(t, database, []rule{
+		{"Bole's evening", fmt.Sprintf(`INSERT INTO shifts (id, branch_id, name) VALUES (%s, %s, 'Evening')`, evening, bole), "", nil},
+		{"Piassa's evening", fmt.Sprintf(`INSERT INTO shifts (id, branch_id, name) VALUES (%s, %s, 'Evening')`, piassaEve, piassa), "", nil},
+		{"Bole's next morning", fmt.Sprintf(`INSERT INTO shifts (id, branch_id, name) VALUES (%s, %s, 'Morning')`, boleMorrow, bole), "", nil},
+		{"a shift with no name", fmt.Sprintf(`INSERT INTO shifts (branch_id, name) VALUES (%s, ' ')`, bole), "shifts_name_check", db.IsCheck},
+		{"a planned shift that says it opened", fmt.Sprintf(`INSERT INTO shifts (branch_id, name, opened_at) VALUES (%s, 'Night', now())`, bole), "shifts_times_follow_state", db.IsCheck},
+		{"open with no time", fmt.Sprintf(`UPDATE shifts SET state = 'open' WHERE id = %s`, evening), "shifts_times_follow_state", db.IsCheck},
+
+		{"T1 to Dawit in the evening", assign(evening, bole, boleT1), "", nil},
+		{"T1 to Dawit twice", assign(evening, bole, boleT1), "shift_assignments_pkey", db.IsUnique},
+		{"a Piassa table in a Bole shift", assign(evening, bole, piassaT1), "shift_assignments_table_in_branch", db.IsForeignKey},
+		{"a Bole shift filed under Piassa", assign(evening, piassa, piassaT1), "shift_assignments_shift_in_branch", db.IsForeignKey},
+
+		{"open the evening", fmt.Sprintf(`UPDATE shifts SET state = 'open', opened_at = now() WHERE id = %s`, evening), "", nil},
+		{"open Piassa's evening too", fmt.Sprintf(`UPDATE shifts SET state = 'open', opened_at = now() WHERE id = %s`, piassaEve), "", nil},
+		{"a second open shift in Bole", fmt.Sprintf(`UPDATE shifts SET state = 'open', opened_at = now() WHERE id = %s`, boleMorrow), "shifts_one_open_per_branch", db.IsUnique},
+		{"close the evening", fmt.Sprintf(`UPDATE shifts SET state = 'closed', closed_at = now() WHERE id = %s`, evening), "", nil},
+		{"then open the morning", fmt.Sprintf(`UPDATE shifts SET state = 'open', opened_at = now() WHERE id = %s`, boleMorrow), "", nil},
+		{"Bole's night, not needed after all", fmt.Sprintf(`INSERT INTO shifts (id, branch_id, name) VALUES (%s, %s, 'Night')`, boleNight, bole), "", nil},
+		{"close it, never opened", fmt.Sprintf(`UPDATE shifts SET state = 'closed', closed_at = now() WHERE id = %s`, boleNight), "", nil},
+	})
+}
