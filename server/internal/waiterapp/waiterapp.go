@@ -1,6 +1,7 @@
 // Package waiterapp is the waiter app's screens that read across live
-// service and paying (GOO-165): the waiter's tables, the branch's other
-// tables, one table now, and the third calls that reached every waiter. It
+// service, paying and the menu (GOO-165, GOO-166): the waiter's tables, the
+// branch's other tables, one table now, the third calls that reached every
+// waiter, and the menu. It
 // answers in the waiter app's words (the app's contract draft), and only
 // reads: what the app changes is served by the features that own it.
 //
@@ -9,6 +10,7 @@
 //	GET /api/v1/tables/{table_id}  staff  a table now
 //	GET /api/v1/alerts             staff  the third calls that reached every waiter
 //	GET /api/v1/stock-warnings     staff  what runs low in the branch's stock
+//	GET /api/v1/menu               staff  the branch's menu, each item with what the stock says
 //
 // What a table owes is paying's rule: the screens ask it (Money).
 package waiterapp
@@ -104,6 +106,7 @@ func (s *Screens) Register(api *access.Router) {
 	api.Get(access.Staff, "/tables/{table_id}", s.table)
 	api.Get(access.Staff, "/alerts", s.alerts)
 	api.Get(access.Staff, "/stock-warnings", s.stockWarnings)
+	api.Get(access.Staff, "/menu", s.menu)
 }
 
 // branchOf is the caller's branch. The owner has none: these screens are a
@@ -210,4 +213,58 @@ func (s *Screens) stockWarnings(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return httpx.JSON(w, http.StatusOK, []struct{}{})
+}
+
+// menu is the branch's menu that is switched on, as the waiter adds from it
+// by mouth: its categories with items, in the menu's order. An item with
+// sizes costs its smallest size's price. Its options are not offered: the
+// app has no place for them. A branch with no menu has an empty one.
+func (s *Screens) menu(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	a, err := branchOf(ctx)
+	if err != nil {
+		return err
+	}
+	out := []MenuCategory{}
+	err = s.db.InSnapshot(ctx, func(tx db.Tx) error {
+		q := waiterappdb.New(tx)
+		rows, err := q.Menu(ctx, a.BranchID)
+		if err != nil {
+			return err
+		}
+		ids := make([]uuid.UUID, len(rows))
+		for i, row := range rows {
+			ids[i] = row.ID
+		}
+		sizes, err := q.MenuSizes(ctx, ids)
+		if err != nil {
+			return err
+		}
+		sizesOf := map[uuid.UUID][]MenuSize{}
+		for _, sz := range sizes {
+			sizesOf[sz.ItemID] = append(sizesOf[sz.ItemID], MenuSize{ID: sz.ID, Name: sz.Name, NameAm: sz.NameAm, Price: sz.PriceCents})
+		}
+		for _, row := range rows {
+			if n := len(out); n == 0 || out[n-1].id != row.CategoryID {
+				out = append(out, MenuCategory{id: row.CategoryID, Name: row.CategoryName, NameAm: row.CategoryNameAm, Items: []MenuItem{}})
+			}
+			item := MenuItem{ID: row.ID, Name: row.Name, NameAm: row.NameAm, Price: row.PriceCents,
+				Sizes: sizesOf[row.ID], SoldOut: row.SoldOut, Stock: stockOK}
+			if item.Sizes == nil {
+				item.Sizes = []MenuSize{}
+			}
+			for i, sz := range item.Sizes {
+				if i == 0 || sz.Price < item.Price {
+					item.Price = sz.Price
+				}
+			}
+			c := &out[len(out)-1]
+			c.Items = append(c.Items, item)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
 }

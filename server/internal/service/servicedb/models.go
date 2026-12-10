@@ -23,6 +23,7 @@ type Order struct {
 	SentAt        time.Time
 	HandledBy     *uuid.UUID
 	HandledAt     *time.Time
+	HandledKey    *string
 }
 
 type OrderItem struct {

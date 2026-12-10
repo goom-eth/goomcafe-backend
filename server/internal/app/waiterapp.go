@@ -33,6 +33,18 @@ func (o owed) Owed(ctx context.Context, tx db.Tx, visit uuid.UUID) (waiterapp.Ow
 	return out, nil
 }
 
+// left gives live service what a visit still owes (service.Bills): its
+// group's when it pays together.
+type left struct{ p *payments.Payments }
+
+func (l left) Left(ctx context.Context, tx db.Tx, visit uuid.UUID) (int64, error) {
+	b, g, err := l.p.Owed(ctx, tx, visit)
+	if g != nil {
+		return g.DueCents, err
+	}
+	return b.DueCents, err
+}
+
 func paid(list []payments.Payment) []waiterapp.Payment {
 	out := make([]waiterapp.Payment, len(list))
 	for i, p := range list {

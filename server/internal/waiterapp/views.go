@@ -71,6 +71,37 @@ type Stock struct {
 	Left  *int64 `json:"left"`
 }
 
+// stockOK is every item's stock until the stock is kept, in phase 5
+// (GOO-47).
+var stockOK = Stock{Level: "ok"}
+
+// MenuCategory matches the WaiterMenuCategory schema.
+type MenuCategory struct {
+	id     uuid.UUID
+	Name   string     `json:"name"`
+	NameAm string     `json:"name_am"`
+	Items  []MenuItem `json:"items"`
+}
+
+// MenuItem matches the WaiterMenuItem schema.
+type MenuItem struct {
+	ID      uuid.UUID  `json:"id"`
+	Name    string     `json:"name"`
+	NameAm  string     `json:"name_am"`
+	Price   int64      `json:"price"`
+	Sizes   []MenuSize `json:"sizes"`
+	SoldOut bool       `json:"sold_out"`
+	Stock   Stock      `json:"stock"`
+}
+
+// MenuSize matches the WaiterMenuSize schema.
+type MenuSize struct {
+	ID     uuid.UUID `json:"id"`
+	Name   string    `json:"name"`
+	NameAm string    `json:"name_am"`
+	Price  int64     `json:"price"`
+}
+
 // PaymentLine matches the WaiterPayment schema.
 type PaymentLine struct {
 	ID        uuid.UUID `json:"id"`
@@ -269,18 +300,20 @@ func (f *floor) orders(ctx context.Context, t waiterappdb.TablesRow) ([]TableOrd
 	for _, l := range lines {
 		byOrder[l.OrderID] = append(byOrder[l.OrderID], line(l))
 	}
-	out := make([]TableOrder, len(rows))
-	for i, o := range rows {
+	// An order with no line left on it is not shown: the waiter took every
+	// line off.
+	out := make([]TableOrder, 0, len(rows))
+	for _, o := range rows {
 		first := (o.State == "waiting" && t.VisitID == nil) ||
 			(o.State == "confirmed" && opened != nil && o.HandledAt.Equal(*opened))
 		ls := byOrder[o.ID]
-		if ls == nil {
-			ls = []OrderLine{}
+		if len(ls) == 0 {
+			continue
 		}
 		for j := range ls {
 			ls[j].ByMouth = o.Source == "waiter"
 		}
-		out[i] = TableOrder{ID: o.ID, At: o.SentAt, First: first, Lines: ls}
+		out = append(out, TableOrder{ID: o.ID, At: o.SentAt, First: first, Lines: ls})
 	}
 	return out, nil
 }
@@ -317,7 +350,7 @@ func line(l waiterappdb.OrderLinesRow) OrderLine {
 	}
 	return OrderLine{
 		ID: l.ID, Name: name, NameAm: nameAm, Size: l.SizeName, Qty: l.Quantity, UnitPrice: l.UnitPriceCents,
-		State: state, Stock: Stock{Level: "ok"},
+		State: state, Stock: stockOK,
 	}
 }
 
