@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.3.2
+  version: 0.4.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -26,8 +26,9 @@ info:
     - **`PATCH`** changes only the fields that are sent. A field that is left out stays as
       it is. `null` is accepted only where a field says so, and clears it.
     - **Things are switched off, not deleted** (`active: false`), so that orders, payments
-      and the log can still point at them. `DELETE` exists only for a phone and a photo.
-    - **Lists are whole.** Phase 1 has one list long enough to need pages: the audit log.
+      and the log can still point at them. `DELETE` exists only for a phone, a photo, and
+      a waiter's help at a table.
+    - **Lists are whole.** One list is long enough to need pages: the audit log.
     - **Names** are 1 to 80 characters; spaces at the ends are cut. A name in Amharic
       (`name_am`) is always optional.
     - **An ID in a path** that is not a UUID answers 404 `not_found`.
@@ -93,6 +94,16 @@ info:
     | 409 | `shift_closed` | The shift is closed and no longer changes |
     | 422 | `photo_not_allowed` | The file is not a picture the server accepts |
 
+    The own codes of phase 2, live service:
+
+    | Status | Code | Meaning |
+    |---|---|---|
+    | 409 | `order_already_handled` | Somebody confirmed or refused the order first |
+    | 409 | `item_sold_out` | An item of the order is sold out. `details.item_ids` names the menu items |
+    | 409 | `visit_not_open` | The phone's visit is over, or the table has no open visit |
+    | 409 | `request_resting` | The button rests after a tap. `details.seconds_left` says how long |
+    | 409 | `no_open_shift` | The branch has no open shift |
+
     ## Logging in
 
     - The owner logs in with a phone number and a password
@@ -100,6 +111,12 @@ info:
       (`POST /auth/login/staff`).
     - Both answer with a **token**. Send it with every other request:
       `Authorization: Bearer <token>`.
+    - **The staff pages keep their login in a cookie** instead (point 3 of the backend
+      plan, as suggested). A page sends `"cookie": true` with the login. The answer sets
+      the cookie `goomcafe_login`, which the page's scripts cannot read and other sites
+      cannot send, and its `token` is `null`. The browser then sends the cookie with every
+      request, the open line included (`GET /events`), which cannot carry a header.
+      `POST /auth/logout` ends it. The waiter app keeps its token and sends the header.
     - The token names the caller; the server's database decides. On every request the
       server checks that the person is still active and still has the role and the branch
       the token was made for. A token therefore stops working **at once** when the person
@@ -140,8 +157,102 @@ info:
       works in one branch. A thing in another branch answers 404 `not_found`, as if it did
       not exist. The owner reaches every branch.
     - **Managers are the owner's to manage.** A manager adds, changes, moves and switches
-      off the waiters of his branch. Only the owner does that to a manager.
+      off the waiters of their branch. Only the owner does that to a manager.
     - **An endpoint with no login is limited** per address: 429 `rate_limited`.
+
+    ## Live service (phase 2)
+
+    ### A guest's phone
+
+    - The guest page opens a table's sticker with `POST /guest/tables/{sticker_code}/join`.
+      The answer sets the phone's guest code, a cookie (`goomcafe_guest`) that the page's
+      scripts cannot read and that other sites cannot send. The browser sends it with every
+      `/guest/…` request.
+    - A phone sees one visit of one table: its orders, their state, and the table's calls.
+      It never sees another table.
+    - **Open (point 15 of the backend plan):** what a guest's phone may see. This contract
+      follows the suggestion. A phone is attached to the visit that is open when it opens
+      the sticker; when none is, to the visit its first order joins. It keeps that visit
+      after the visit closes, and reaches the table's next visit only by opening the
+      sticker again. A sticker that is abused is replaced
+      (`POST /tables/{table_id}/sticker`).
+    - Orders and calls are limited per phone and per table: 429 `rate_limited`.
+
+    ### Orders
+
+    - **A waiter confirms every order**, an extra too: nothing a guest sends is real by
+      itself. Confirming opens the table's visit when it has none. The sales of an order
+      go to the person who confirmed it.
+    - A waiter, a manager or the owner may confirm (point 4). When two confirm the same
+      order at the same moment, one wins, and the other gets 409 `order_already_handled`.
+    - A waiter refuses items with a reason. The guest's page shows it.
+    - A waiter adds an order "by mouth" for a guest who asked aloud. It is confirmed at
+      once.
+    - A manager cancels a confirmed item, with a reason. It stays on the order, marked.
+    - **An order is sent once.** The phone makes an ID for each order (`client_id`).
+      Sending the same ID again answers the first order, so a phone that lost the answer
+      sends again safely.
+    - **Open (point 12):** which price an item keeps. This contract follows the suggestion:
+      the price the guest saw when the order was sent. It never changes afterwards, even
+      when the menu's price does.
+    - **Open (point 13):** what a refusal as sold out does to the menu. This contract
+      follows the suggestion: the item is marked sold out on that branch's menu until a
+      manager switches it back (`PATCH /menu-items/{item_id}`), and the log names who
+      refused it (`menu_item.sold_out`).
+
+    ### Calls, the bill and the safety net
+
+    - A guest's order, "call the waiter" and "bill please" each make a **request**. It goes
+      to the table's waiter in the open shift, or to every waiter of the branch when the
+      table has none. A table a waiter helps at shows on their screen; its requests still
+      go to the table's own waiter.
+    - When a manager moves a table to another waiter (`PUT /shifts/{shift_id}/assignments`),
+      its open requests go with it.
+    - **After a tap, the button rests 2 minutes.** A tap inside that time gets 409
+      `request_resting`, with the seconds left.
+    - **The second tap** reminds the table's waiter and marks the request "called again".
+      **The third** reaches every waiter of the branch, whatever their buzz setting, and
+      marks the table red on the manager's page (`alert`). The guest may tap again after
+      that.
+    - A request ends when its next step happens (its order is confirmed or refused; from
+      phase 3, the bill is paid), when a waiter taps "I handled it", when a manager clears
+      it, or when the guest stops tapping.
+    - **Open (point 14):** when a request nobody tapped again counts as handled. This
+      contract follows the suggestion: 3 minutes after its 2-minute rest, that is 5 minutes
+      after the last tap. A later tap starts a new request. An order's request does not end
+      this way, because the order still waits: its alert ends, and it stays open until the
+      order is confirmed or refused.
+
+    ### Buzzes
+
+    - A waiter's locked phone buzzes for what is theirs, by their setting (`PUT /me/buzz`):
+      `all`, `important` (a table's first order, and "bill please"; the default) or
+      `silent`. A third tap buzzes every waiter, whatever their setting.
+    - At most one buzz a minute per waiter: the first at once, the later ones together at
+      the end of the minute ("3 new things"). The text is short, with no names and no
+      amounts: "Table 7: new order".
+    - The app gives its phone's notification token with `PUT /me/push-token`.
+    - **Open (point 16):** whether a waiter with the app open is buzzed. This contract
+      follows the suggestion: the buzz is always sent, and the app hides it when it is on
+      screen.
+
+    ### The open line
+
+    - Every screen keeps one line open: `GET /events` for the waiter app and the staff
+      pages, `GET /guest/events` for a guest's phone. It is Server-Sent Events, which a
+      browser opens with `EventSource`.
+    - Every change of service writes a numbered event. Its data names what changed, by ID,
+      never with a name or an amount: the screen reads again what it shows.
+    - Each screen gets its own part: a waiter, their tables, the ones they help at and
+      those with no waiter; a manager, everything in their branch; the owner, every branch;
+      a guest's phone, its own visit.
+    - **Events arrive in the order of their numbers.** After a drop, the screen opens the
+      line again with the number of the last event it saw (`Last-Event-ID`; `EventSource`
+      sends it by itself) and gets every event it missed. Events are kept 24 hours. A
+      screen away longer gets the event `reload`: it reads everything again and opens a new
+      line.
+    - A comment line is sent every 20 seconds, so that networks keep the line open.
+    - A screen that cannot keep up is disconnected. It opens the line again and catches up.
 
 servers:
   - url: /api/v1
@@ -150,6 +261,7 @@ servers:
 # Every endpoint needs a login, unless it says `security: []`.
 security:
   - bearerAuth: []
+  - loginCookie: []
 
 tags:
   - name: system
@@ -163,17 +275,21 @@ tags:
   - name: staff
     description: The managers and waiters of a branch
   - name: phones
-    description: "Waiter phones: joining, listing and removing them"
+    description: "Waiter phones: joining, listing and removing them, and their buzzes"
   - name: tables
     description: Areas, tables and their stickers
   - name: menus
     description: Shared menus, each branch's own menu, and what is on them
   - name: shifts
     description: Shifts, and which waiter has which tables
+  - name: service
+    description: "Live service: tables, orders and requests"
+  - name: events
+    description: The open line that tells every screen what changed
   - name: audit
     description: The record of who changed what, and when
   - name: guest
-    description: What a guest's phone reads, with no login
+    description: A guest's phone, with no login
 
 paths:
   /meta:
@@ -210,7 +326,7 @@ paths:
       summary: Log in as the owner
       x-access-level: public
       description: |
-        The owner logs in with his phone number and his password.
+        The owner logs in with a phone number and a password.
 
         Own error codes:
 
@@ -255,7 +371,7 @@ paths:
       summary: Log in as a manager or a waiter
       x-access-level: public
       description: |
-        A manager or a waiter logs in with the code his manager gave him and his PIN.
+        A manager or a waiter logs in with the code a manager gave them, and their PIN.
 
         **A waiter's phone must have joined** (see "Waiter phones" above): the app sends
         the phone's `device_secret` with the code and the PIN. A manager sends none.
@@ -298,6 +414,22 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Log out of a staff page
+      x-access-level: public
+      description: |
+        Ends a staff page's login cookie (`"cookie": true` at login). It answers 204
+        whether or not a cookie was sent. The waiter app logs out by forgetting its token.
+      security: []
+      responses:
+        "204":
+          description: The cookie is cleared
+        default:
+          $ref: "#/components/responses/Error"
+
   /me:
     get:
       tags: [auth]
@@ -330,7 +462,7 @@ paths:
       x-access-level: staff
       description: |
         The owner gets every branch, switched off or not, ordered by name. A manager or a
-        waiter gets one: his own.
+        waiter gets one: their own.
       responses:
         "200":
           description: The branches
@@ -389,10 +521,11 @@ paths:
       summary: Change the owner's password
       x-access-level: owner
       description: |
-        The owner changes his own password. `goomcafe setup` made the first one.
+        The owner changes their own password. `goomcafe setup` made the first one.
 
-        Every login he holds stops working. The answer is a new login, so the screen that
-        asked stays logged in.
+        Every login the owner holds stops working. The answer is a new login, so the screen
+        that asked stays logged in. A page logged in with a cookie gets the new login as a
+        cookie too, and `token` is `null`.
 
         Own error codes:
 
@@ -425,7 +558,7 @@ paths:
       summary: The owner's own settings
       x-access-level: owner
       description: |
-        Settings that belong to the owner's account, so that they follow him to another
+        Settings that belong to the owner's account, so that they follow the owner to another
         screen.
       responses:
         "200":
@@ -458,6 +591,123 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/OwnerSettings"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me/tables:
+    get:
+      tags: [service]
+      operationId: listMyTables
+      summary: My tables
+      x-access-level: staff
+      description: |
+        The waiter app's main screen, for the open shift: the tables the shift gives the
+        caller, the tables they help at, and the tables with no waiter, whose requests
+        reach every waiter. `shift_id` is `null`, and the list empty, when no shift is open.
+
+        A manager gets the tables with no waiter only; their page is
+        `GET /branches/{branch_id}/service`. The owner gets an empty list.
+      responses:
+        "200":
+          description: The tables
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MyTables"
+              example:
+                shift_id: e5f6a7b8-c9d0-4e1f-a2b3-c4d5e6f7a8b9
+                tables:
+                  - table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                    number: 7
+                    area_id: df7a8b9c-0d1e-4f2a-9b3c-5d6e7f8a9b0c
+                    waiter_id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                    helper_ids: []
+                    visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                    visit_state: open
+                    waiting_orders: 0
+                    open_requests: 1
+                    alert: false
+                  - table_id: 4f5a6b7c-8d9e-4f0a-b1c2-d3e4f5a6b7c8
+                    number: 8
+                    area_id: df7a8b9c-0d1e-4f2a-9b3c-5d6e7f8a9b0c
+                    waiter_id: null
+                    helper_ids: []
+                    visit_id: null
+                    visit_state: null
+                    waiting_orders: 1
+                    open_requests: 1
+                    alert: false
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me/buzz:
+    get:
+      tags: [phones]
+      operationId: getMyBuzz
+      summary: My buzz setting
+      x-access-level: staff
+      description: |
+        What makes the caller's phone buzz. See "Buzzes" at the top of this file.
+      responses:
+        "200":
+          description: The setting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BuzzSetting"
+              example:
+                setting: important
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [phones]
+      operationId: setMyBuzz
+      summary: Change my buzz setting
+      x-access-level: staff
+      description: |
+        A waiter chooses what buzzes their phone. It takes effect with the next buzz.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BuzzSetting"
+            example:
+              setting: all
+      responses:
+        "200":
+          description: The setting, changed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BuzzSetting"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me/push-token:
+    put:
+      tags: [phones]
+      operationId: setMyPushToken
+      summary: Give the phone's notification token
+      x-access-level: staff
+      description: |
+        The waiter app sends its phone's notification token (from Firebase Cloud Messaging)
+        after each login, and again whenever Firebase gives it a new one. Buzzes go to the
+        last token given. The server passes it to the buzz relay only, and never shows it.
+
+        Only a login from a phone that joined has a phone: a manager or the owner gets 403
+        `forbidden`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushToken"
+            example:
+              token: fGx3kQm2TbqV0n8l7cE1Zp:APA91bH…
+      responses:
+        "204":
+          description: Kept
         default:
           $ref: "#/components/responses/Error"
 
@@ -520,7 +770,7 @@ paths:
       x-access-level: manager
       description: |
         Only the ID and the name of each branch, ordered by name. A manager needs it to
-        choose where a waiter moves to; `GET /branches` gives him his own branch only.
+        choose where a waiter moves to; `GET /branches` gives them their own branch only.
       responses:
         "200":
           description: The names
@@ -648,8 +898,8 @@ paths:
         Switching a person off (`active: false`) ends every login they hold, at once. The
         old logins do not come back when the person is switched on again.
 
-        A manager changes the waiters of his branch. **Only the owner changes a manager.**
-        The owner himself is not reached here: his ID answers `not_found`.
+        A manager changes the waiters of their branch. **Only the owner changes a manager.**
+        The owner is not reached here: the owner's ID answers `not_found`.
       requestBody:
         required: true
         content:
@@ -680,7 +930,7 @@ paths:
         Every login the person holds stops working, at once. Their phone stays joined: they
         log in again with the new PIN.
 
-        A manager does this for the waiters of his branch. **Only the owner does it for a
+        A manager does this for the waiters of their branch. **Only the owner does it for a
         manager.**
       requestBody:
         required: true
@@ -709,8 +959,8 @@ paths:
         working; they log in again and see only the new branch. Their phone stays joined.
         They are taken off the tables of every shift of the old branch that is not closed.
 
-        A manager moves a waiter of his branch, to any branch that is switched on
-        (`GET /branch-names`). After that the waiter is no longer his to see. **Only the
+        A manager moves a waiter of their branch, to any branch that is switched on
+        (`GET /branch-names`). After that the waiter is no longer theirs to see. **Only the
         owner moves a manager.**
 
         Own error codes:
@@ -746,10 +996,10 @@ paths:
       x-access-level: manager
       description: |
         The manager's page shows `url` as a QR. The waiter scans it in the app, and the
-        phone joins as his (`POST /devices/join`).
+        phone joins as theirs (`POST /devices/join`).
 
         - The code works **once**, and only for a short time: `expires_at` says until when.
-        - A new code for the same waiter ends his earlier code that was not used.
+        - A new code for the same waiter ends their earlier code that was not used.
         - The code is shown in this answer only. The server keeps a hash of it.
         - Only a waiter who is switched on gets a code. Managers and the owner use the
           staff pages, which need no joining. Anyone else answers 409 `conflict`.
@@ -1093,7 +1343,7 @@ paths:
       x-access-level: manager
       description: |
         Without what is on them, ordered by name. A manager gets the shared menus and the
-        menus of his branch. The owner gets every menu.
+        menus of their branch. The owner gets every menu.
       responses:
         "200":
           description: The menus
@@ -1113,7 +1363,7 @@ paths:
         served from it, and it can be given to branches
         (`POST /menus/{menu_id}/give`). With a branch it is that branch's own menu.
 
-        A manager makes a shared menu, or a menu for his own branch.
+        A manager makes a shared menu, or a menu for their own branch.
 
         Own error codes:
 
@@ -1149,7 +1399,7 @@ paths:
       x-access-level: manager
       description: |
         The menu with its categories and items, switched off or not, each list in the
-        order the menu shows it. A manager reads a shared menu or a menu of his branch.
+        order the menu shows it. A manager reads a shared menu or a menu of their branch.
       responses:
         "200":
           description: The menu
@@ -1249,7 +1499,7 @@ paths:
         Each branch gets **its own copy**. From then on the copy is the branch's: editing
         it changes neither the shared menu nor another branch.
 
-        The owner gives it to any branch. A manager gives it to his own branch only;
+        The owner gives it to any branch. A manager gives it to their own branch only;
         another branch in `branch_ids` answers `not_found`.
 
         **Open (point 9 of the backend plan):** what happens to a branch that already has
@@ -1679,7 +1929,7 @@ paths:
       x-access-level: staff
       description: |
         The branch's open shift, with which waiter has which tables. The waiter app reads
-        it to show a waiter his tables. `shift` is `null` when no shift is open.
+        it to show a waiter their tables. `shift` is `null` when no shift is open.
 
         **Open (point 8 of the backend plan):** what "the current shift" is. This contract
         follows the suggestion: the shift a manager opened and has not closed. If shifts
@@ -1766,7 +2016,7 @@ paths:
 
         - A table is in the list at most once: in one shift, a table has one waiter.
         - It works on a planned shift and on the open one. On the open shift it is how a
-          table moves to another waiter during service.
+          table moves to another waiter during service: its open requests go with it.
 
         Own error codes:
 
@@ -1847,6 +2097,494 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /tables/{table_id}/service:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    get:
+      tags: [service]
+      operationId: getTableService
+      summary: A table now
+      x-access-level: staff
+      description: |
+        What a table holds now: its waiter, who helps at it, its open visit, the orders that
+        wait or belong to that visit, and its open requests. The waiter app shows it when a
+        table is opened, and reads it again after an event of that table.
+
+        Every person of the branch reads every table of the branch: a waiter may help at a
+        table that is not theirs.
+      responses:
+        "200":
+          description: The table
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableService"
+              example:
+                table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                number: 7
+                area_id: df7a8b9c-0d1e-4f2a-9b3c-5d6e7f8a9b0c
+                waiter_id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                helper_ids: []
+                visit:
+                  id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                  table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                  state: open
+                  opened_at: "2026-12-08T15:03:40Z"
+                  opened_by: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                  bill_asked_at: null
+                  closed_at: null
+                  total_cents: 12000
+                orders:
+                  - id: 8b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e
+                    table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                    visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                    source: guest
+                    state: confirmed
+                    sent_at: "2026-12-08T15:02:11Z"
+                    sent_by: null
+                    handled_by: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                    handled_at: "2026-12-08T15:03:40Z"
+                    total_cents: 12000
+                    items:
+                      - id: 9c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+                        item_id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                        size_id: b8c9d0e1-f2a3-4b4c-9d5e-6f7a8b9c0d1e
+                        name: Macchiato
+                        name_am: ማኪያቶ
+                        size_name: Large
+                        size_name_am: ትልቅ
+                        options:
+                          - option_id: c9d0e1f2-a3b4-4c5d-8e6f-7a8b9c0d1e2f
+                            name: No sugar
+                            name_am: null
+                            extra_price_cents: 0
+                        quantity: 2
+                        unit_price_cents: 6000
+                        line_cents: 12000
+                        note: null
+                        state: confirmed
+                        refused_reason: null
+                        cancelled_by: null
+                        cancelled_at: null
+                        cancel_reason: null
+                      - id: ac4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f
+                        item_id: 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+                        size_id: null
+                        name: Tibs
+                        name_am: ጥብስ
+                        size_name: null
+                        size_name_am: null
+                        options: []
+                        quantity: 1
+                        unit_price_cents: 48000
+                        line_cents: 48000
+                        note: Well done
+                        state: refused
+                        refused_reason: sold_out
+                        cancelled_by: null
+                        cancelled_at: null
+                        cancel_reason: null
+                requests:
+                  - id: bd5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f8a
+                    kind: call
+                    table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                    visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                    order_id: null
+                    waiter_id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                    taps: 2
+                    state: called_again
+                    opened_at: "2026-12-08T15:20:02Z"
+                    last_tap_at: "2026-12-08T15:22:30Z"
+                    resting_until: "2026-12-08T15:24:30Z"
+                    alert_at: null
+                    ended_at: null
+                    end_reason: null
+                    ended_by: null
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/help:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [service]
+      operationId: helpAtTable
+      summary: Help at a table
+      x-access-level: staff
+      description: |
+        A waiter adds a table they help at, for the open shift. It shows on their screen
+        and on their open line. Its requests still go to the table's own waiter.
+
+        Helping ends when the shift closes, or with `DELETE`. Adding a table twice changes
+        nothing. Only a waiter helps: a manager or the owner gets 403 `forbidden`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `no_open_shift` | The branch has no open shift |
+      responses:
+        "200":
+          description: The table, as the waiter's list shows it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceTable"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [service]
+      operationId: stopHelpingAtTable
+      summary: Stop helping at a table
+      x-access-level: staff
+      description: |
+        The table leaves the waiter's screen. Stopping when not helping changes nothing.
+      responses:
+        "204":
+          description: Stopped
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/orders:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [service]
+      operationId: addOrderByMouth
+      summary: Add an order a guest gave aloud
+      x-access-level: staff
+      description: |
+        A waiter adds an order "by mouth". It is confirmed at once, by that waiter, and
+        opens the table's visit when it has none. Its prices are the menu's at this moment.
+
+        `client_id` is made by the app: sending the same one again answers the first order
+        (200), and adds nothing.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `item_sold_out` | An item is sold out. `details.item_ids` names the menu items |
+        | 422 | `validation_failed` | An item, a size or an option that is not on the branch's menu or is switched off; a size missing for an item that has sizes. `field` names it: `items.2.size_id` |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrderCreate"
+            example:
+              client_id: ce6f7a8b-9c0d-4e1f-8a2b-4c5d6e7f8a9b
+              items:
+                - item_id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                  size_id: b8c9d0e1-f2a3-4b4c-9d5e-6f7a8b9c0d1e
+                  option_ids: [c9d0e1f2-a3b4-4c5d-8e6f-7a8b9c0d1e2f]
+                  quantity: 2
+      responses:
+        "201":
+          description: The order, confirmed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "200":
+          description: The same `client_id` again. The first order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/orders/confirm:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [service]
+      operationId: confirmTableOrders
+      summary: Confirm every waiting order of a table
+      x-access-level: staff
+      description: |
+        The same as confirming each waiting order of the table
+        (`POST /orders/{order_id}/confirm`), in one step. `refused` may name items of any of
+        them. A table with no waiting order answers 200 and changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrderConfirm"
+            example:
+              refused: []
+      responses:
+        "200":
+          description: The table, after confirming
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableService"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/bill:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [service]
+      operationId: askForBill
+      summary: The guests of a table asked for the bill
+      x-access-level: staff
+      description: |
+        For guests who asked a waiter aloud. The visit moves to the bill stage. Orders are
+        still taken after it, and confirmed as usual. Asking again changes nothing.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `visit_not_open` | The table has no open visit |
+      responses:
+        "200":
+          description: The table, at the bill stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TableService"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /orders/{order_id}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [service]
+      operationId: confirmOrder
+      summary: Confirm a guest's order, refusing some items or none
+      x-access-level: staff
+      description: |
+        In one step: the order is confirmed by the caller, who gets its sales; the table's
+        visit opens if it has none; the order's request ends; the screens are told. The
+        items named in `refused` are refused with their reason, and the guest's page shows
+        it. When every item is refused, the order is `refused`.
+
+        A waiter, a manager or the owner may confirm (point 4 of the backend plan).
+
+        **Open (point 13):** a refusal as `sold_out` also marks the item sold out on the
+        branch's menu, until a manager switches it back (`PATCH /menu-items/{item_id}`). The
+        log names who did it (`menu_item.sold_out`). This follows the suggestion; without
+        it, the next guest orders the same item.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `order_already_handled` | Somebody confirmed or refused it first |
+        | 422 | `validation_failed` | `refused` names an item that is not of this order, or names one twice |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrderConfirm"
+            example:
+              refused:
+                - item_id: ac4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f
+                  reason: sold_out
+      responses:
+        "200":
+          description: The order, confirmed or refused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /order-items/{order_item_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/OrderItemID"
+    post:
+      tags: [service]
+      operationId: cancelOrderItem
+      summary: Cancel a confirmed item
+      x-access-level: manager
+      description: |
+        A manager takes a confirmed item off the bill, with a reason. It is not deleted: it
+        stays on the order, marked with who cancelled it, when and why. It is logged
+        (`order_item.cancelled`).
+
+        Only a confirmed item is cancelled: any other gets 409 `conflict`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemCancel"
+            example:
+              reason: Brought to the wrong table
+      responses:
+        "200":
+          description: The order, with the item cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /requests/{request_id}/handled:
+    parameters:
+      - $ref: "#/components/parameters/RequestID"
+    post:
+      tags: [service]
+      operationId: handleRequest
+      summary: I handled it
+      x-access-level: staff
+      description: |
+        A waiter went to the table: the call or the "bill please" ends, and an alert with
+        it. Any person of the branch may do it. A request that already ended answers 200
+        and changes nothing.
+
+        An order's request ends when the order is confirmed or refused, not here: it gets
+        409 `conflict`.
+      responses:
+        "200":
+          description: The request, ended
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Request"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /requests/{request_id}/clear:
+    parameters:
+      - $ref: "#/components/parameters/RequestID"
+    post:
+      tags: [service]
+      operationId: clearRequest
+      summary: Clear an alert
+      x-access-level: manager
+      description: |
+        A manager clears a request from the branch's page: it ends, and its alert with it.
+        It is logged (`request.cleared`). A request that already ended answers 200 and
+        changes nothing.
+
+        An order's request stays open while the order waits: clearing it ends its alert
+        only.
+      responses:
+        "200":
+          description: The request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Request"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/service:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [service]
+      operationId: getBranchService
+      summary: The branch now
+      x-access-level: manager
+      description: |
+        The manager's live page: every table switched on, every waiter switched on, and
+        every open request. A table whose request reached every waiter has `alert: true`:
+        it shows red.
+      responses:
+        "200":
+          description: The branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BranchService"
+              example:
+                shift_id: e5f6a7b8-c9d0-4e1f-a2b3-c4d5e6f7a8b9
+                tables:
+                  - table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                    number: 7
+                    area_id: df7a8b9c-0d1e-4f2a-9b3c-5d6e7f8a9b0c
+                    waiter_id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                    helper_ids: []
+                    visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                    visit_state: open
+                    waiting_orders: 0
+                    open_requests: 1
+                    alert: true
+                waiters:
+                  - staff_id: 0d9c7a52-3b1e-4f6a-8c2d-5e7f9a1b3c4d
+                    name: Dawit Bekele
+                    tables: 6
+                    helping: 0
+                    open_requests: 1
+                requests:
+                  - id: bd5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f8a
+                    kind: call
+                    table_id: 3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+                    visit_id: 7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d
+                    order_id: null
+                    waiter_id: null
+                    taps: 3
+                    state: alert
+                    opened_at: "2026-12-08T15:20:02Z"
+                    last_tap_at: "2026-12-08T15:24:41Z"
+                    resting_until: "2026-12-08T15:26:41Z"
+                    alert_at: "2026-12-08T15:24:41Z"
+                    ended_at: null
+                    end_reason: null
+                    ended_by: null
+        default:
+          $ref: "#/components/responses/Error"
+
+  /events:
+    get:
+      tags: [events]
+      operationId: openEventLine
+      summary: The open line of a staff screen
+      x-access-level: staff
+      description: |
+        Server-Sent Events: the line stays open, and the server writes each event of the
+        caller's part as it happens. See "The open line" at the top of this file.
+
+        - A waiter gets the events of their tables in the open shift, of the tables they
+          help at, and of every table with no waiter. A manager gets everything in their
+          branch; the owner, every branch.
+        - Each event is three lines: `id:` its number, `event:` its kind, `data:` an
+          `Event` as JSON. A blank line ends it.
+        - The first event is `ready`. Its `id` is the last number the server holds, and its
+          data is `{"last_event_id": 1041}`. A screen that opened the line with no
+          `Last-Event-ID` reads what it shows after `ready`, so that it misses nothing.
+        - `reload` means the events since `Last-Event-ID` are no longer kept: read
+          everything again and open a new line with no `Last-Event-ID`.
+        - A line that starts with `:` is a comment that keeps the line alive. Skip it.
+
+        The staff pages open it with `EventSource`, which sends the login cookie. The app
+        sends its token in the `Authorization` header.
+      parameters:
+        - $ref: "#/components/parameters/LastEventID"
+      responses:
+        "200":
+          description: The line. It ends only when the server stops or the screen cannot keep up
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                id: 1041
+                event: ready
+                data: {"last_event_id":1041}
+
+                id: 1042
+                event: order.sent
+                data: {"id":1042,"kind":"order.sent","at":"2026-12-08T15:02:11Z","branch_id":"2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e","table_id":"3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7","visit_id":null,"order_id":"8b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e","request_id":null}
+
+                : still here
+
+        default:
+          $ref: "#/components/responses/Error"
+
   /audit-log:
     get:
       tags: [audit]
@@ -1863,14 +2601,14 @@ paths:
         **It is read in pages.** An answer holds at most `limit` entries. When `next` is
         not `null`, send it back as `before` to get the entries before these.
 
-        The actions of phase 1. New ones come with later phases, so a screen shows an
-        action it does not know as a general change.
+        The actions of phases 1 and 2. New ones come with later phases, so a screen shows
+        an action it does not know as a general change.
 
         | `action` | `thing_type` | When |
         |---|---|---|
         | `cafe.updated` | `cafe` | The cafe's settings changed |
         | `branch.created`, `branch.updated` | `branch` | A branch was added, changed, or switched off or on |
-        | `owner.password_changed`, `owner.settings_updated` | `staff` | The owner changed his password or his own settings |
+        | `owner.password_changed`, `owner.settings_updated` | `staff` | The owner changed their password or their own settings |
         | `staff.created`, `staff.updated` | `staff` | A person was added, renamed, or switched off or on |
         | `staff.pin_reset`, `staff.moved` | `staff` | A person got a new PIN, or moved to another branch |
         | `join_code.created` | `staff` | A one-time code was made for a waiter's phone |
@@ -1885,6 +2623,9 @@ paths:
         | `item_option.created`, `item_option.updated` | `item_option` | |
         | `shift.created`, `shift.updated`, `shift.assignments_set` | `shift` | |
         | `shift.opened`, `shift.closed` | `shift` | |
+        | `menu_item.sold_out` | `menu_item` | A waiter refused an item as sold out, which marked it sold out (point 13) |
+        | `order_item.cancelled` | `order_item` | A manager cancelled a confirmed item |
+        | `request.cleared` | `request` | A manager cleared a request |
       parameters:
         - $ref: "#/components/parameters/AuditLimit"
         - $ref: "#/components/parameters/AuditBefore"
@@ -1936,7 +2677,7 @@ paths:
         The changes that belong to the branch, newest first. It is read in pages, and has
         the same actions, as `GET /audit-log`.
 
-        A manager reads the log of his own branch. Changes that belong to no branch are
+        A manager reads the log of their own branch. Changes that belong to no branch are
         not in it.
       parameters:
         - $ref: "#/components/parameters/AuditLimit"
@@ -2032,6 +2773,288 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /guest/tables/{sticker_code}/join:
+    parameters:
+      - $ref: "#/components/parameters/StickerCode"
+    post:
+      tags: [guest]
+      operationId: joinGuestTable
+      summary: A guest's phone opens a table's sticker
+      x-access-level: public
+      description: |
+        The guest page calls it each time it opens a sticker. It gives the phone its guest
+        code, in the cookie `goomcafe_guest`, and attaches the phone to the table. Every
+        other `/guest/…` request needs that cookie; the browser sends it by itself.
+
+        A phone that already has a code keeps it, and is attached again: to this table, and
+        to its visit that is open now. See "A guest's phone" at the top of this file
+        (point 15 of the backend plan).
+
+        It needs no login, so it is limited per address: 429 `rate_limited`. A sticker code
+        that was replaced, or whose table or branch is switched off, answers `not_found`.
+      security: []
+      responses:
+        "200":
+          description: The phone's view of the table. The cookie is set
+          headers:
+            Set-Cookie:
+              description: |
+                `goomcafe_guest=<code>; Path=/api/v1/guest; Max-Age=86400; HttpOnly; Secure;
+                SameSite=Strict`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestVisit"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/visit:
+    get:
+      tags: [guest]
+      operationId: getGuestVisit
+      summary: What the guest's phone shows
+      x-access-level: guest
+      description: |
+        The phone's table and visit: its orders and their state, the table's open requests
+        and when their buttons may be tapped again, and the total so far. The page reads it
+        again after each event on its line.
+
+        Before the table has a visit, `orders` holds only this phone's own orders.
+      security:
+        - guestCookie: []
+      responses:
+        "200":
+          description: The visit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestVisit"
+              example:
+                table:
+                  number: 7
+                  area_name: Terrace
+                  area_name_am: በረንዳ
+                waiter_name: Dawit
+                visit:
+                  state: open
+                  opened_at: "2026-12-08T15:03:40Z"
+                orders:
+                  - id: 8b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e
+                    mine: true
+                    source: guest
+                    state: confirmed
+                    sent_at: "2026-12-08T15:02:11Z"
+                    total_cents: 12000
+                    items:
+                      - id: 9c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+                        name: Macchiato
+                        name_am: ማኪያቶ
+                        size_name: Large
+                        size_name_am: ትልቅ
+                        options:
+                          - name: No sugar
+                            name_am: null
+                            extra_price_cents: 0
+                        quantity: 2
+                        unit_price_cents: 6000
+                        line_cents: 12000
+                        note: null
+                        state: confirmed
+                        refused_reason: null
+                      - id: ac4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f
+                        name: Tibs
+                        name_am: ጥብስ
+                        size_name: null
+                        size_name_am: null
+                        options: []
+                        quantity: 1
+                        unit_price_cents: 48000
+                        line_cents: 48000
+                        note: Well done
+                        state: refused
+                        refused_reason: sold_out
+                requests:
+                  - id: bd5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f8a
+                    kind: call
+                    order_id: null
+                    taps: 1
+                    state: open
+                    resting_until: "2026-12-08T15:22:02Z"
+                total_cents: 12000
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/orders:
+    post:
+      tags: [guest]
+      operationId: sendGuestOrder
+      summary: Send an order
+      x-access-level: guest
+      description: |
+        The order waits for the table's waiter, who confirms it (`POST
+        /orders/{order_id}/confirm`). Until then it is not real: the page shows it as
+        waiting.
+
+        - `client_id` is made by the page, once per order. Sending the same one again
+          answers the first order (200) and sends nothing new, so a page that lost the
+          answer sends again safely.
+        - Each item keeps the price shown now (point 12 of the backend plan).
+        - It is limited per phone and per table: 429 `rate_limited`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `item_sold_out` | An item is sold out. `details.item_ids` names the menu items; the page asks for another |
+        | 409 | `visit_not_open` | The phone's visit is over. The page opens the sticker again (`POST /guest/tables/{sticker_code}/join`) |
+        | 422 | `validation_failed` | An item, a size or an option that is not on the branch's menu or is switched off; a size missing for an item that has sizes. `field` names it: `items.2.size_id` |
+      security:
+        - guestCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrderCreate"
+            example:
+              client_id: ce6f7a8b-9c0d-4e1f-8a2b-4c5d6e7f8a9b
+              items:
+                - item_id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                  size_id: b8c9d0e1-f2a3-4b4c-9d5e-6f7a8b9c0d1e
+                  option_ids: [c9d0e1f2-a3b4-4c5d-8e6f-7a8b9c0d1e2f]
+                  quantity: 2
+                - item_id: 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+                  quantity: 1
+                  note: Well done
+      responses:
+        "201":
+          description: The order, waiting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestOrder"
+        "200":
+          description: The same `client_id` again. The first order, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestOrder"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/orders/{order_id}/remind:
+    parameters:
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [guest]
+      operationId: remindGuestOrder
+      summary: Tap again on an order that waits
+      x-access-level: guest
+      description: |
+        The order's request is tapped again: the second tap reminds the table's waiter, the
+        third reaches every waiter of the branch. See "Calls, the bill and the safety net"
+        at the top of this file.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `request_resting` | The button rests. `details.seconds_left` says how long; `Retry-After` too |
+        | 409 | `order_already_handled` | The order was confirmed or refused meanwhile |
+      security:
+        - guestCookie: []
+      responses:
+        "200":
+          description: The order's request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestRequest"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/calls:
+    post:
+      tags: [guest]
+      operationId: callFromGuest
+      summary: Call the waiter, or ask for the bill
+      x-access-level: guest
+      description: |
+        The first tap makes a request for the table's waiter. While it is open, the next
+        tap of the same button is a tap on it: the second reminds the waiter, the third
+        reaches every waiter of the branch.
+
+        "Bill please" also moves the visit to the bill stage. It needs an open visit;
+        "call the waiter" does not.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `request_resting` | The button rests. `details.seconds_left` says how long; `Retry-After` too |
+        | 409 | `visit_not_open` | "Bill please" with no open visit, or the phone's visit is over |
+      security:
+        - guestCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GuestCall"
+            example:
+              kind: call
+      responses:
+        "200":
+          description: The request, as tapped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestRequest"
+              example:
+                id: bd5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f8a
+                kind: call
+                order_id: null
+                taps: 1
+                state: open
+                resting_until: "2026-12-08T15:22:02Z"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/events:
+    get:
+      tags: [guest]
+      operationId: openGuestEventLine
+      summary: The open line of a guest's phone
+      x-access-level: guest
+      description: |
+        The same line as `GET /events`, for a guest's phone: the events of its visit, of
+        its own orders before the table has a visit, and `menu.changed` of its branch. The
+        data of each is a `GuestEvent`.
+      security:
+        - guestCookie: []
+      parameters:
+        - $ref: "#/components/parameters/LastEventID"
+      responses:
+        "200":
+          description: The line
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                id: 1041
+                event: ready
+                data: {"last_event_id":1041}
+
+                id: 1043
+                event: order.confirmed
+                data: {"id":1043,"kind":"order.confirmed","at":"2026-12-08T15:03:40Z","order_id":"8b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e","request_id":null}
+
+        default:
+          $ref: "#/components/responses/Error"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2041,6 +3064,20 @@ components:
       description: |
         The token from a login. Screens treat it as an opaque string: they store it, send
         it and never read inside it.
+    loginCookie:
+      type: apiKey
+      in: cookie
+      name: goomcafe_login
+      description: |
+        A staff page's login, when it logged in with `"cookie": true`. The browser sends
+        it; the page's scripts cannot read it.
+    guestCookie:
+      type: apiKey
+      in: cookie
+      name: goomcafe_guest
+      description: |
+        A guest phone's code, from `POST /guest/tables/{sticker_code}/join`. The browser
+        sends it; the page's scripts cannot read it.
 
   parameters:
     BranchID:
@@ -2048,7 +3085,7 @@ components:
       in: path
       required: true
       description: |
-        A branch. For a manager or a waiter it must be his own: another branch answers
+        A branch. For a manager or a waiter it must be their own: another branch answers
         404 `not_found`.
       schema:
         type: string
@@ -2155,6 +3192,42 @@ components:
         minLength: 12
         maxLength: 64
 
+    OrderID:
+      name: order_id
+      in: path
+      required: true
+      description: An order
+      schema:
+        type: string
+        format: uuid
+    OrderItemID:
+      name: order_item_id
+      in: path
+      required: true
+      description: An item of an order (not a menu item)
+      schema:
+        type: string
+        format: uuid
+    RequestID:
+      name: request_id
+      in: path
+      required: true
+      description: A request of a table
+      schema:
+        type: string
+        format: uuid
+    LastEventID:
+      name: Last-Event-ID
+      in: header
+      required: false
+      description: |
+        The number of the last event the screen saw. The line starts with the events after
+        it. `EventSource` sends it by itself when it opens the line again; leave it out to
+        start from now.
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
   responses:
     Error:
       description: Any error. See "Errors" at the top of this file.
@@ -2211,6 +3284,13 @@ components:
         password:
           type: string
           format: password
+        cookie:
+          type: boolean
+          default: false
+          description: |
+            `true` for the staff pages: the login is kept in the cookie `goomcafe_login`,
+            which scripts cannot read, and the answer's `token` is `null`. The waiter app
+            leaves it out.
 
     StaffLoginRequest:
       type: object
@@ -2234,6 +3314,13 @@ components:
             The secret this phone got when it joined (`POST /devices/join`). The waiter app
             always sends it; the staff pages never do. A manager needs none: one sent with
             a manager's login is not used.
+        cookie:
+          type: boolean
+          default: false
+          description: |
+            `true` for the staff pages: the login is kept in the cookie `goomcafe_login`,
+            which scripts cannot read, and the answer's `token` is `null`. The waiter app
+            leaves it out.
 
     LoginResponse:
       type: object
@@ -2242,7 +3329,10 @@ components:
       properties:
         token:
           type: string
-          description: Send it as `Authorization` `Bearer <token>` with every other request
+          nullable: true
+          description: |
+            Send it as `Authorization` `Bearer <token>` with every other request. `null`
+            when the login asked for a cookie.
         expires_at:
           type: string
           format: date-time
@@ -2326,7 +3416,7 @@ components:
         show_setup_tools:
           type: boolean
           description: |
-            Whether the owner's pages also show the managers' screens. `false` until he
+            Whether the owner's pages also show the managers' screens. `false` until the owner
             switches it on.
 
     OwnerSettingsUpdate:
@@ -2615,7 +3705,7 @@ components:
           type: string
         code:
           type: string
-          description: The waiter's login code, so that he types only his PIN
+          description: The waiter's login code, so that they type only their PIN
 
     Device:
       type: object
@@ -3370,6 +4460,817 @@ components:
           description: "`null` when no shift is open"
           allOf:
             - $ref: "#/components/schemas/Shift"
+
+    # --- Live service (phase 2) ---------------------------------------------
+
+    OrderCreate:
+      type: object
+      additionalProperties: false
+      required: [client_id, items]
+      properties:
+        client_id:
+          type: string
+          format: uuid
+          description: |
+            Made by the phone, once per order. The same one again answers the first order.
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/OrderLineCreate"
+
+    OrderLineCreate:
+      type: object
+      additionalProperties: false
+      required: [item_id, quantity]
+      properties:
+        item_id:
+          type: string
+          format: uuid
+          description: A menu item of the table's branch
+        size_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Required when the item has sizes; left out or `null` when it has none
+        option_ids:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          description: Options of the item. Left out means none
+          items:
+            type: string
+            format: uuid
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 50
+        note:
+          type: string
+          nullable: true
+          maxLength: 140
+          description: For the waiter, such as "well done". Spaces at the ends are cut
+
+    OrderConfirm:
+      type: object
+      additionalProperties: false
+      properties:
+        refused:
+          type: array
+          description: The items refused, each with its reason. Left out or empty refuses none
+          items:
+            $ref: "#/components/schemas/ItemRefusal"
+
+    ItemRefusal:
+      type: object
+      additionalProperties: false
+      required: [item_id, reason]
+      properties:
+        item_id:
+          type: string
+          format: uuid
+          description: An item of the order (`OrderItem.id`), not a menu item
+        reason:
+          $ref: "#/components/schemas/RefusalReason"
+
+    RefusalReason:
+      type: string
+      enum: [sold_out, other]
+      description: |
+        `sold_out` also marks the menu item sold out in the branch (point 13 of the backend
+        plan).
+
+    ItemCancel:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Why. Spaces at the ends are cut
+
+    OrderSource:
+      type: string
+      enum: [guest, waiter]
+      description: Sent from a guest's phone, or added by a waiter from what a guest said
+
+    OrderState:
+      type: string
+      enum: [waiting, confirmed, refused]
+      description: |
+        `waiting` for a waiter; `confirmed`, with some items refused or none; `refused`:
+        every item was refused.
+
+    OrderItemState:
+      type: string
+      enum: [waiting, confirmed, refused, cancelled]
+      description: "`cancelled`: confirmed, then taken off the bill by a manager"
+
+    Order:
+      type: object
+      additionalProperties: false
+      required: [id, table_id, visit_id, source, state, sent_at, sent_by, handled_by, handled_at, total_cents, items]
+      properties:
+        id:
+          type: string
+          format: uuid
+        table_id:
+          type: string
+          format: uuid
+        visit_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            The visit it belongs to. `null` while it waits at a table with no visit, and
+            when it was refused there.
+        source:
+          $ref: "#/components/schemas/OrderSource"
+        state:
+          $ref: "#/components/schemas/OrderState"
+        sent_at:
+          type: string
+          format: date-time
+        sent_by:
+          type: string
+          format: uuid
+          nullable: true
+          description: The waiter who added it by mouth. `null` for a guest's order
+        handled_by:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            Who confirmed or refused it; for an order by mouth, who added it. The order's
+            sales go to them.
+        handled_at:
+          type: string
+          format: date-time
+          nullable: true
+        total_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The confirmed items that are not cancelled
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItem"
+
+    OrderItem:
+      type: object
+      additionalProperties: false
+      required: [id, item_id, size_id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, line_cents, note, state, refused_reason, cancelled_by, cancelled_at, cancel_reason]
+      description: |
+        One line of an order. Its names and prices are kept as they were when it was sent,
+        so a later change of the menu does not change it.
+      properties:
+        id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+          description: The menu item
+        size_id:
+          type: string
+          format: uuid
+          nullable: true
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        size_name:
+          type: string
+          nullable: true
+        size_name_am:
+          type: string
+          nullable: true
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItemOption"
+        quantity:
+          type: integer
+          minimum: 1
+        unit_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            One of it, with its size and its options, VAT included.
+
+            **Open (point 12 of the backend plan):** which price an item keeps. This
+            contract follows the suggestion: the price the guest saw when the order was
+            sent. It never changes afterwards.
+        line_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: "`unit_price_cents` × `quantity`"
+        note:
+          type: string
+          nullable: true
+        state:
+          $ref: "#/components/schemas/OrderItemState"
+        refused_reason:
+          type: string
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/RefusalReason"
+        cancelled_by:
+          type: string
+          format: uuid
+          nullable: true
+        cancelled_at:
+          type: string
+          format: date-time
+          nullable: true
+        cancel_reason:
+          type: string
+          nullable: true
+
+    OrderItemOption:
+      type: object
+      additionalProperties: false
+      required: [option_id, name, name_am, extra_price_cents]
+      properties:
+        option_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        extra_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+
+    VisitState:
+      type: string
+      enum: [open, bill, settled, closed_unpaid]
+      description: |
+        `open` from the first confirmation; `bill` once the bill was asked for. `settled`
+        and `closed_unpaid` come with payments, in phase 3.
+
+    Visit:
+      type: object
+      additionalProperties: false
+      required: [id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at, total_cents]
+      description: A table's guests, from the first confirmed order until they pay
+      properties:
+        id:
+          type: string
+          format: uuid
+        table_id:
+          type: string
+          format: uuid
+        state:
+          $ref: "#/components/schemas/VisitState"
+        opened_at:
+          type: string
+          format: date-time
+        opened_by:
+          type: string
+          format: uuid
+          description: Who confirmed its first order
+        bill_asked_at:
+          type: string
+          format: date-time
+          nullable: true
+        closed_at:
+          type: string
+          format: date-time
+          nullable: true
+        total_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Every confirmed item of the visit that is not cancelled
+
+    RequestKind:
+      type: string
+      enum: [order, call, bill]
+      description: An order to confirm, "call the waiter", or "bill please"
+
+    RequestState:
+      type: string
+      enum: [open, called_again, alert, ended]
+      description: |
+        `open` after the first tap; `called_again` after the second; `alert` from the
+        third, when it reached every waiter and the table shows red; `ended`.
+
+    RequestEnd:
+      type: string
+      enum: [confirmed, handled, cleared, quiet, settled]
+      description: |
+        `confirmed`: the order was confirmed or refused. `handled`: a waiter tapped "I
+        handled it". `cleared`: a manager cleared it. `quiet`: the guest did not tap again
+        (point 14 of the backend plan). `settled`: the bill was paid, from phase 3.
+
+    Request:
+      type: object
+      additionalProperties: false
+      required: [id, kind, table_id, visit_id, order_id, waiter_id, taps, state, opened_at, last_tap_at, resting_until, alert_at, ended_at, end_reason, ended_by]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/RequestKind"
+        table_id:
+          type: string
+          format: uuid
+        visit_id:
+          type: string
+          format: uuid
+          nullable: true
+        order_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The order to confirm, for `kind` `order`
+        waiter_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            The waiter it goes to: the table's waiter. `null` when the table has no waiter,
+            and it goes to every waiter of the branch.
+        taps:
+          type: integer
+          minimum: 1
+        state:
+          $ref: "#/components/schemas/RequestState"
+        opened_at:
+          type: string
+          format: date-time
+        last_tap_at:
+          type: string
+          format: date-time
+        resting_until:
+          type: string
+          format: date-time
+          description: Until then, the guest's button rests
+        alert_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When it reached every waiter
+        ended_at:
+          type: string
+          format: date-time
+          nullable: true
+        end_reason:
+          type: string
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/RequestEnd"
+        ended_by:
+          type: string
+          format: uuid
+          nullable: true
+          description: Who handled, cleared or confirmed it
+
+    ServiceTable:
+      type: object
+      additionalProperties: false
+      required: [table_id, number, area_id, waiter_id, helper_ids, visit_id, visit_state, waiting_orders, open_requests, alert]
+      description: A table in a list, with what a screen shows at a glance
+      properties:
+        table_id:
+          type: string
+          format: uuid
+        number:
+          type: integer
+        area_id:
+          type: string
+          format: uuid
+        waiter_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The table's waiter in the open shift. `null` when it has none
+        helper_ids:
+          type: array
+          description: The waiters who help at it
+          items:
+            type: string
+            format: uuid
+        visit_id:
+          type: string
+          format: uuid
+          nullable: true
+        visit_state:
+          type: string
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/VisitState"
+        waiting_orders:
+          type: integer
+          minimum: 0
+        open_requests:
+          type: integer
+          minimum: 0
+        alert:
+          type: boolean
+          description: A request of the table reached every waiter. Red on the manager's page
+
+    MyTables:
+      type: object
+      additionalProperties: false
+      required: [shift_id, tables]
+      properties:
+        shift_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The open shift. `null` when none is open
+        tables:
+          type: array
+          description: Ordered by number
+          items:
+            $ref: "#/components/schemas/ServiceTable"
+
+    TableService:
+      type: object
+      additionalProperties: false
+      required: [table_id, number, area_id, waiter_id, helper_ids, visit, orders, requests]
+      properties:
+        table_id:
+          type: string
+          format: uuid
+        number:
+          type: integer
+        area_id:
+          type: string
+          format: uuid
+        waiter_id:
+          type: string
+          format: uuid
+          nullable: true
+        helper_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        visit:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Visit"
+          description: The open visit, or `null`
+        orders:
+          type: array
+          description: |
+            The orders that wait, and every order of the open visit, oldest first
+          items:
+            $ref: "#/components/schemas/Order"
+        requests:
+          type: array
+          description: The open requests, oldest first
+          items:
+            $ref: "#/components/schemas/Request"
+
+    ServiceWaiter:
+      type: object
+      additionalProperties: false
+      required: [staff_id, name, tables, helping, open_requests]
+      properties:
+        staff_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        tables:
+          type: integer
+          minimum: 0
+          description: The tables the open shift gives them
+        helping:
+          type: integer
+          minimum: 0
+          description: The tables they help at
+        open_requests:
+          type: integer
+          minimum: 0
+          description: The open requests that go to them
+
+    BranchService:
+      type: object
+      additionalProperties: false
+      required: [shift_id, tables, waiters, requests]
+      properties:
+        shift_id:
+          type: string
+          format: uuid
+          nullable: true
+        tables:
+          type: array
+          description: Every table switched on, ordered by number
+          items:
+            $ref: "#/components/schemas/ServiceTable"
+        waiters:
+          type: array
+          description: Every waiter switched on, ordered by name
+          items:
+            $ref: "#/components/schemas/ServiceWaiter"
+        requests:
+          type: array
+          description: Every open request, oldest first
+          items:
+            $ref: "#/components/schemas/Request"
+
+    BuzzSetting:
+      type: object
+      additionalProperties: false
+      required: [setting]
+      properties:
+        setting:
+          type: string
+          enum: [all, important, silent]
+          description: |
+            `all`: everything that is the waiter's. `important`, the default: a table's
+            first order, and "bill please". `silent`: nothing. A guest's third tap buzzes
+            every waiter whatever the setting.
+
+    PushToken:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+
+    EventKind:
+      type: string
+      enum:
+        - order.sent
+        - order.confirmed
+        - order.refused
+        - order.added
+        - order_item.cancelled
+        - visit.opened
+        - visit.bill
+        - request.opened
+        - request.tapped
+        - request.alert
+        - request.ended
+        - tables.changed
+        - menu.changed
+      description: |
+        | Kind | What happened |
+        |---|---|
+        | `order.sent` | A guest sent an order. It waits |
+        | `order.confirmed` | An order was confirmed, with some items refused or none |
+        | `order.refused` | Every item of an order was refused |
+        | `order.added` | A waiter added an order by mouth |
+        | `order_item.cancelled` | A manager cancelled a confirmed item |
+        | `visit.opened` | A table's first confirmation opened its visit |
+        | `visit.bill` | The bill was asked for |
+        | `request.opened` | A guest's order, call or "bill please" made a request |
+        | `request.tapped` | The guest tapped again: called again |
+        | `request.alert` | The third tap: it reached every waiter |
+        | `request.ended` | A request ended, or a manager cleared its alert |
+        | `tables.changed` | Who serves which table changed: a shift opened or closed, tables moved, a waiter helps |
+        | `menu.changed` | An item was marked sold out |
+
+        New kinds can come in a later release: a screen that gets one it does not know reads
+        everything again.
+
+    Event:
+      type: object
+      additionalProperties: false
+      required: [id, kind, at, branch_id, table_id, visit_id, order_id, request_id]
+      description: |
+        The `data` of an event on a staff screen's line (`GET /events`). It names what
+        changed, never with a name or an amount: the screen reads it again.
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Its number, the same as the line's `id:`
+        kind:
+          $ref: "#/components/schemas/EventKind"
+        at:
+          type: string
+          format: date-time
+        branch_id:
+          type: string
+          format: uuid
+        table_id:
+          type: string
+          format: uuid
+          nullable: true
+        visit_id:
+          type: string
+          format: uuid
+          nullable: true
+        order_id:
+          type: string
+          format: uuid
+          nullable: true
+        request_id:
+          type: string
+          format: uuid
+          nullable: true
+
+    GuestEvent:
+      type: object
+      additionalProperties: false
+      required: [id, kind, at, order_id, request_id]
+      description: The `data` of an event on a guest's line (`GET /guest/events`)
+      properties:
+        id:
+          type: integer
+          format: int64
+        kind:
+          $ref: "#/components/schemas/EventKind"
+        at:
+          type: string
+          format: date-time
+        order_id:
+          type: string
+          format: uuid
+          nullable: true
+        request_id:
+          type: string
+          format: uuid
+          nullable: true
+
+    GuestVisit:
+      type: object
+      additionalProperties: false
+      required: [table, waiter_name, visit, orders, requests, total_cents]
+      properties:
+        table:
+          $ref: "#/components/schemas/GuestTableInfo"
+        waiter_name:
+          type: string
+          nullable: true
+          description: |
+            The first name of the table's waiter now, for "Waiting for Dawit to confirm".
+            `null` when the table has none.
+        visit:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/GuestVisitInfo"
+          description: The phone's visit. `null` before the table has one
+        orders:
+          type: array
+          description: The orders of the visit, and this phone's own that wait; oldest first
+          items:
+            $ref: "#/components/schemas/GuestOrder"
+        requests:
+          type: array
+          description: The table's open requests
+          items:
+            $ref: "#/components/schemas/GuestRequest"
+        total_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The confirmed items that are not cancelled
+
+    GuestVisitInfo:
+      type: object
+      additionalProperties: false
+      required: [state, opened_at]
+      properties:
+        state:
+          $ref: "#/components/schemas/VisitState"
+        opened_at:
+          type: string
+          format: date-time
+
+    GuestOrder:
+      type: object
+      additionalProperties: false
+      required: [id, mine, source, state, sent_at, total_cents, items]
+      properties:
+        id:
+          type: string
+          format: uuid
+        mine:
+          type: boolean
+          description: Sent from this phone
+        source:
+          $ref: "#/components/schemas/OrderSource"
+        state:
+          $ref: "#/components/schemas/OrderState"
+        sent_at:
+          type: string
+          format: date-time
+        total_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/GuestOrderItem"
+
+    GuestOrderItem:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, line_cents, note, state, refused_reason]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        size_name:
+          type: string
+          nullable: true
+        size_name_am:
+          type: string
+          nullable: true
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/GuestOrderItemOption"
+        quantity:
+          type: integer
+          minimum: 1
+        unit_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        line_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        note:
+          type: string
+          nullable: true
+        state:
+          $ref: "#/components/schemas/OrderItemState"
+        refused_reason:
+          type: string
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/RefusalReason"
+
+    GuestOrderItemOption:
+      type: object
+      additionalProperties: false
+      required: [name, name_am, extra_price_cents]
+      properties:
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        extra_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+
+    GuestCall:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [call, bill]
+          description: '"Call the waiter", or "bill please"'
+
+    GuestRequest:
+      type: object
+      additionalProperties: false
+      required: [id, kind, order_id, taps, state, resting_until]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/RequestKind"
+        order_id:
+          type: string
+          format: uuid
+          nullable: true
+        taps:
+          type: integer
+          minimum: 1
+        state:
+          $ref: "#/components/schemas/RequestState"
+        resting_until:
+          type: string
+          format: date-time
+          description: Until then, the button rests
 
     # --- The audit log -------------------------------------------------------
 

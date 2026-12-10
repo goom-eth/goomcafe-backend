@@ -23,7 +23,37 @@ import (
 // Add an entry, "GET /api/v1/tables", in the pull request that adds the
 // endpoint to the contract, and remove it in the one that builds it. The
 // test below fails if a built endpoint is still listed here.
-var notBuiltYet = []string{}
+var notBuiltYet = []string{
+	// Logging out of a staff page's cookie: GOO-6.
+	"POST /api/v1/auth/logout",
+	// The open lines: GOO-6.
+	"GET /api/v1/events",
+	"GET /api/v1/guest/events",
+	// A guest's phone: GOO-8 and GOO-32.
+	"POST /api/v1/guest/tables/{sticker_code}/join",
+	"GET /api/v1/guest/visit",
+	"POST /api/v1/guest/orders",
+	"POST /api/v1/guest/orders/{order_id}/remind",
+	"POST /api/v1/guest/calls",
+	// Orders: GOO-8.
+	"GET /api/v1/tables/{table_id}/service",
+	"POST /api/v1/tables/{table_id}/orders",
+	"POST /api/v1/tables/{table_id}/orders/confirm",
+	"POST /api/v1/orders/{order_id}/confirm",
+	"POST /api/v1/order-items/{order_item_id}/cancel",
+	// Requests, tables during service and the safety net: GOO-32 and GOO-63.
+	"GET /api/v1/me/tables",
+	"POST /api/v1/tables/{table_id}/help",
+	"DELETE /api/v1/tables/{table_id}/help",
+	"POST /api/v1/tables/{table_id}/bill",
+	"POST /api/v1/requests/{request_id}/handled",
+	"POST /api/v1/requests/{request_id}/clear",
+	"GET /api/v1/branches/{branch_id}/service",
+	// Buzzes: GOO-36.
+	"GET /api/v1/me/buzz",
+	"PUT /api/v1/me/buzz",
+	"PUT /api/v1/me/push-token",
+}
 
 var (
 	contractServer = regexp.MustCompile(`^  - url: (/\S*)\s*$`)
