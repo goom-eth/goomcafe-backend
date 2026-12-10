@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -31,7 +32,7 @@ import (
 // cafe is a cafe of two branches, Bole and Piassa, with Goom Verify's
 // stand-in. The cafe has an account at telebirr, Bole one at CBE; nobody
 // has one at Dashen. Dawit waits at Bole, Hana at Piassa; Sara is Bole's
-// manager.
+// manager, whose code M01 and PIN 7342 approve on a waiter's screen.
 type cafe struct {
 	t        *testing.T
 	db       *db.DB
@@ -88,10 +89,10 @@ func newCafe(t *testing.T) *cafe {
 func (c *cafe) start(partner *partnertest.Partner) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if partner == nil {
-		c.payments = payments.New(c.db, audit.New(c.clock), events.New(c.clock), c.service, nil, log, c.clock)
+		c.payments = payments.New(c.db, audit.New(c.clock), events.New(c.clock), c.service, c, nil, log, c.clock)
 		return
 	}
-	c.payments = payments.New(c.db, audit.New(c.clock), events.New(c.clock), c.service, partner.Client(), log, c.clock)
+	c.payments = payments.New(c.db, audit.New(c.clock), events.New(c.clock), c.service, c, partner.Client(), log, c.clock)
 }
 
 func (c *cafe) exec(sql string, args ...any) {
@@ -169,10 +170,29 @@ func (s *settler) Settle(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]
 	return nil, nil
 }
 
+func (s *settler) CloseUnpaid(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error) {
+	_, err := tx.Exec(ctx, `UPDATE table_visits SET state = 'closed_unpaid', closed_at = now() WHERE id = $1`, visit)
+	return nil, err
+}
+
+func (s *settler) Reopen(ctx context.Context, tx db.Tx, visit uuid.UUID) ([]events.Event, error) {
+	_, err := tx.Exec(ctx, `UPDATE table_visits SET state = 'bill', closed_at = NULL, bill_asked_at = coalesce(bill_asked_at, now())
+		WHERE id = $1 AND state = 'settled'`, visit)
+	return nil, err
+}
+
 func (s *settler) by(visit uuid.UUID) uuid.UUID {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.settled[visit]
+}
+
+// Approve stands in for package auth: Sara's code and PIN approve at Bole.
+func (c *cafe) Approve(_ *http.Request, branch uuid.UUID, code, pin string) (uuid.UUID, error) {
+	if code == "M01" && pin == "7342" && branch == c.bole {
+		return c.sara.StaffID, nil
+	}
+	return uuid.Nil, apierr.New(http.StatusForbidden, "approval_invalid", "This code and PIN do not approve it.")
 }
 
 // --- Requests ---------------------------------------------------------------------

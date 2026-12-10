@@ -11,8 +11,22 @@ WHERE v.id = $1;
 -- that a payment and an order of one table follow each other.
 SELECT id FROM tables WHERE id = $1 FOR NO KEY UPDATE;
 
+-- name: LockTables :many
+-- Two tables, for a move: in the order of their IDs, so that two moves
+-- between the same tables wait for each other instead of locking each
+-- other out.
+SELECT id FROM tables WHERE id = ANY(@ids::uuid[]) ORDER BY id FOR NO KEY UPDATE;
+
 -- name: VisitState :one
 SELECT state FROM table_visits WHERE id = $1;
+
+-- name: OtherOpenVisit :one
+-- Whether the table opened another visit, which a settled visit cannot
+-- reopen beside.
+SELECT EXISTS (
+    SELECT 1 FROM table_visits
+    WHERE table_id = @table_id AND id <> @visit_id::uuid AND state IN ('open', 'bill')
+);
 
 -- --- What a visit owes -------------------------------------------------------
 
@@ -46,7 +60,31 @@ SET number = excluded.number, total_cents = excluded.total_cents, read_total_cen
 RETURNING *;
 
 -- name: VisitPayments :many
-SELECT * FROM payments WHERE visit_id = $1 ORDER BY taken_at, id;
+-- Oldest first; a row of a move after the payment it moved.
+SELECT * FROM payments WHERE visit_id = $1 ORDER BY taken_at, moved_at NULLS FIRST, id;
+
+-- --- Discounts ---------------------------------------------------------------
+
+-- name: VisitDiscounts :many
+-- The discounts that count: on the whole visit, or on an item that is
+-- confirmed and not cancelled.
+SELECT d.* FROM discounts d
+LEFT JOIN order_items i ON i.id = d.order_item_id
+WHERE d.visit_id = $1 AND (d.order_item_id IS NULL OR i.state = 'confirmed')
+ORDER BY d.given_at, d.id;
+
+-- name: VisitItem :one
+-- An item of the visit: its price, all of it, and its state.
+SELECT (i.quantity * i.unit_price_cents)::bigint AS price_cents, i.state
+FROM order_items i
+JOIN orders o ON o.id = i.order_id
+WHERE i.id = @id AND o.visit_id = @visit_id::uuid;
+
+-- name: AddDiscount :one
+INSERT INTO discounts (id, branch_id, visit_id, order_item_id, amount_cents, percent, reason, given_by, asked_by, given_at)
+VALUES (@id, @branch_id, @visit_id, sqlc.narg(order_item_id), @amount_cents, sqlc.narg(percent), @reason,
+        @given_by, @asked_by, @given_at)
+RETURNING *;
 
 -- --- Banks -------------------------------------------------------------------
 
@@ -64,7 +102,7 @@ SELECT EXISTS (SELECT 1 FROM banks WHERE code = $1);
 -- --- Checks ------------------------------------------------------------------
 
 -- name: PaymentByClient :one
-SELECT * FROM payments WHERE taken_by = $1 AND client_id = $2;
+SELECT * FROM payments WHERE taken_by = @taken_by AND client_id = @client_id::uuid;
 
 -- name: FirstTry :one
 SELECT first_try_at, query_ref FROM check_tries
@@ -96,11 +134,21 @@ WHERE u.bank = $1 AND u.reference = $2;
 
 -- name: AddPayment :one
 INSERT INTO payments (id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents,
-                      tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at)
-VALUES (@id, @branch_id, @visit_id, @kind, @client_id, @amount_cents, @sales_cents, @rounding_cents,
+                      tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at,
+                      moved_payment_id, moved_by, moved_at, move_reason)
+VALUES (@id, @branch_id, @visit_id, @kind, sqlc.narg(client_id), @amount_cents, @sales_cents, @rounding_cents,
         @tip_cents, sqlc.narg(bank), sqlc.narg(reference), sqlc.narg(paid_at), sqlc.narg(payer_name),
-        @taken_by, @taken_at)
+        @taken_by, @taken_at, sqlc.narg(moved_payment_id), sqlc.narg(moved_by), sqlc.narg(moved_at),
+        sqlc.narg(move_reason))
 RETURNING *;
+
+-- --- Moves -------------------------------------------------------------------
+
+-- name: GetPayment :one
+SELECT * FROM payments WHERE id = $1;
+
+-- name: WasMoved :one
+SELECT EXISTS (SELECT 1 FROM payments WHERE moved_payment_id = @id::uuid);
 
 -- --- My day ------------------------------------------------------------------
 

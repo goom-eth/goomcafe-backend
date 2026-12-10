@@ -275,10 +275,10 @@ func (p *Payments) pay(ctx context.Context, v visit, c aCheck, found goomverify.
 		}
 		var made []events.Event
 		out.payment, made, err = p.take(ctx, tx, v, paymentsdb.AddPaymentParams{
-			ID: id, BranchID: v.BranchID, VisitID: v.ID, Kind: kindBankChecked, ClientID: c.clientID,
+			ID: id, BranchID: v.BranchID, VisitID: v.ID, Kind: kindBankChecked, ClientID: &c.clientID,
 			AmountCents: found.AmountCents, Bank: &c.bank, Reference: &found.Reference, PaidAt: found.PaidAt,
 			PayerName: orNil(found.PayerName), TakenBy: try.StaffID, TakenAt: try.At,
-		})
+		}, eventPaymentMade)
 		if err != nil {
 			return err
 		}
@@ -299,7 +299,7 @@ func (p *Payments) used(ctx context.Context, q *paymentsdb.Queries, c aCheck, fo
 	if err != nil {
 		return err
 	}
-	if where.TakenBy == try.StaffID && where.ClientID == c.clientID {
+	if where.TakenBy == try.StaffID && where.ClientID != nil && *where.ClientID == c.clientID {
 		if out.payment, err = q.PaymentByClient(ctx, paymentsdb.PaymentByClientParams{TakenBy: try.StaffID, ClientID: c.clientID}); err != nil {
 			return err
 		}

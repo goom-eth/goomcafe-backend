@@ -475,8 +475,20 @@ func TestSettingUpACafe(t *testing.T) {
 			visitID = *tb.VisitID
 		}
 	}
-	// 64 ETB owed, 100 paid with telebirr: a tip of 36, Dawit's. The visit
-	// closes, and the guest's page says so.
+	// Sara approves a discount of 4 ETB on Dawit's phone, with her code and
+	// PIN (GOO-146): 60 ETB owed.
+	discount := map[string]any{"amount_cents": 400, "reason": "A regular", "approval": map[string]any{"code": "M01", "pin": "0000"}}
+	api.ok(dawitIn, "POST", "/visits/"+visitID+"/discounts", discount, 403)
+	discount["approval"] = map[string]any{"code": "M01", "pin": "2468"}
+	var discounted struct {
+		DueCents int `json:"due_cents"`
+	}
+	api.ok(dawitIn, "POST", "/visits/"+visitID+"/discounts", discount, 201).decode(&discounted)
+	if discounted.DueCents != 6000 {
+		t.Errorf("after the discount, %d owed", discounted.DueCents)
+	}
+	// 100 paid with telebirr: a tip of 40, Dawit's. The visit closes, and
+	// the guest's page says so.
 	partner.Answer(partnertest.Verified(10000, "telebirr", "CK11SETUP1"))
 	var paidWith struct {
 		Result  string `json:"result"`
@@ -490,8 +502,8 @@ func TestSettingUpACafe(t *testing.T) {
 	api.ok(dawitIn, "POST", "/visits/"+visitID+"/checks", map[string]any{
 		"client_id": uuid.NewString(), "bank": "telebirr", "channel": "qr", "query_ref": "https://telebirr.et/r/CK11SETUP1",
 	}, 200).decode(&paidWith)
-	if paidWith.Result != "verified" || !paidWith.Settled || paidWith.Payment.SalesCents != 6400 ||
-		paidWith.Payment.TipCents != 3600 || paidWith.Payment.TakenBy != dawitIn.id {
+	if paidWith.Result != "verified" || !paidWith.Settled || paidWith.Payment.SalesCents != 6000 ||
+		paidWith.Payment.TipCents != 4000 || paidWith.Payment.TakenBy != dawitIn.id {
 		t.Errorf("paying table 3: %+v", paidWith)
 	}
 	var paidVisit struct {
@@ -512,8 +524,46 @@ func TestSettingUpACafe(t *testing.T) {
 		TipsCents        int `json:"tips_cents"`
 	}
 	api.ok(dawitIn, "GET", "/me/day", nil, 200).decode(&day)
-	if day.BankCheckedCents != 10000 || day.CashCents != 0 || day.TipsCents != 3600 {
+	if day.BankCheckedCents != 10000 || day.CashCents != 0 || day.TipsCents != 4000 {
 		t.Errorf("Dawit's day: %+v", day)
+	}
+
+	// --- Cash on the wrong table, and guests who left (GOO-146) -----------------
+	// Dawit adds a large drink by mouth at tables 5 and 6, and takes 32 ETB
+	// in cash on table 5 for table 6. Sara moves it: table 6 is settled, and
+	// table 5 owes again. Its guests have left: Sara closes it unpaid.
+	byMouth := func(table string) string {
+		var o struct {
+			VisitID string `json:"visit_id"`
+		}
+		api.ok(dawitIn, "POST", "/tables/"+table+"/orders", map[string]any{"client_id": uuid.NewString(), "items": []map[string]any{
+			{"item_id": drink.ID, "size_id": drink.Sizes[1].ID, "quantity": 1},
+		}}, 201).decode(&o)
+		return o.VisitID
+	}
+	five, six := byMouth(table[5]), byMouth(table[6])
+	var cash struct {
+		Payment struct {
+			ID string `json:"id"`
+		} `json:"payment"`
+		Settled bool `json:"settled"`
+	}
+	api.ok(dawitIn, "POST", "/visits/"+five+"/payments", map[string]any{"client_id": uuid.NewString(), "kind": "cash", "amount_cents": 3200}, 201).
+		decode(&cash)
+	type state struct {
+		State    string `json:"state"`
+		DueCents int    `json:"due_cents"`
+	}
+	var moved struct{ From, To state }
+	api.ok(sara, "POST", "/payments/"+cash.Payment.ID+"/move", map[string]any{"to_visit_id": six, "reason": "Taken on table 5 for table 6"}, 200).
+		decode(&moved)
+	if !cash.Settled || moved.From != (state{"bill", 3200}) || moved.To != (state{"settled", 0}) {
+		t.Errorf("moving the cash: %+v, then %+v", cash, moved)
+	}
+	var unpaid state
+	api.ok(sara, "POST", "/visits/"+five+"/close-unpaid", map[string]any{"reason": "The guests left"}, 200).decode(&unpaid)
+	if unpaid != (state{"closed_unpaid", 3200}) {
+		t.Errorf("closing table 5 unpaid: %+v", unpaid)
 	}
 
 	// --- Every reader -----------------------------------------------------------
@@ -559,6 +609,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"shift.created", "shift.assignments_set", "shift.opened",
 		"menu_item.sold_out", "order_item.cancelled", "request.cleared",
 		"bank_accounts.replaced",
+		"discount.given", "payment.moved", "visit.closed_unpaid",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -584,13 +635,14 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (9), its areas and tables (19), its menu (5), its
-	// shifts (9) and its service (3). The shared menu belongs to no branch.
+	// shifts (9), its service (3) and its payments (3). The shared menu
+	// belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 54 {
-		t.Errorf("Bole's log has %d entries, want 54: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 57 {
+		t.Errorf("Bole's log has %d entries, want 57: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

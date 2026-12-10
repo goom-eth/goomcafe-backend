@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.5.2
+  version: 0.5.3
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -365,6 +365,10 @@ info:
     - **Open (new):** when a printed receipt or a discount leaves a visit that was paid in
       part owing nothing, the visit is settled, by whoever made the change. Otherwise
       nothing could close it. This contract follows that suggestion.
+    - **Open (new):** a move that would leave a settled visit owing again, after its table
+      opened another visit, is refused (409 `conflict`). A table has one open visit at a
+      time, so the old one cannot open beside the new. This contract follows that
+      suggestion.
 
     ### Pay together
 
@@ -2977,7 +2981,8 @@ paths:
       x-access-level: manager
       description: |
         The visit is kept as `closed_unpaid`, with what it still owed, and is never counted
-        as paid. Its open requests end. It is written to the audit log with the reason.
+        as paid. Its call and "bill please" end, `cleared` by the manager. It is written to
+        the audit log with the reason.
 
         A table in an open pay group closes with its whole group: every table of the group
         is closed unpaid, and the group's payments stay.
@@ -3028,7 +3033,7 @@ paths:
 
         | Status | Code | Meaning |
         |---|---|---|
-        | 409 | `conflict` | The payment was already moved, is itself a row of a move, or belongs to a pay group |
+        | 409 | `conflict` | The payment was already moved, is itself a row of a move, or belongs to a pay group; or the visit it leaves was settled, would owe again, and its table opened another visit since |
         | 409 | `visit_already_settled` | `to_visit_id` is already paid, or closed unpaid |
         | 409 | `visit_in_pay_group` | `to_visit_id` pays with its group |
       requestBody:
@@ -3480,6 +3485,9 @@ paths:
         | `request.cleared` | `request` | A manager cleared a request |
         | `bank_accounts.replaced` | `cafe` | The owner replaced the cafe's bank accounts. `details.accounts` holds the list before and after |
         | `printed_receipt.saved` | `visit` | A visit's printed receipt was saved, or replaced. `details` holds its number, total and difference from the order, before and after |
+        | `discount.given` | `discount` | A manager or the owner gave a discount, written in their name; on a waiter's screen `details.asked_by` is the waiter. `details` holds the visit, the item, the amount, the percent and the reason |
+        | `payment.moved` | `payment` | A manager moved a payment. `details` holds the two visits, the amount and the reason |
+        | `visit.closed_unpaid` | `visit` | A manager closed a visit whose guests left without paying. `details` holds the reason and what it still owed |
       parameters:
         - $ref: "#/components/parameters/AuditLimit"
         - $ref: "#/components/parameters/AuditBefore"
@@ -5691,8 +5699,9 @@ components:
       enum: [confirmed, handled, cleared, quiet, settled]
       description: |
         `confirmed`: the order was confirmed or refused. `handled`: a waiter tapped "I
-        handled it". `cleared`: a manager cleared it. `quiet`: the guest did not tap again
-        (point 14 of the backend plan). `settled`: the bill was paid, from phase 3.
+        handled it". `cleared`: a manager cleared it, or closed its visit unpaid. `quiet`:
+        the guest did not tap again (point 14 of the backend plan). `settled`: the bill was
+        paid, from phase 3.
 
     Request:
       type: object

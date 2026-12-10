@@ -26,6 +26,26 @@ func TestVATPart(t *testing.T) {
 	}
 }
 
+func TestPercentOf(t *testing.T) {
+	for _, tc := range []struct {
+		amount, percent, want int64
+	}{
+		{48000, 50, 24000},
+		{86000, 10, 8600},
+		{1999, 50, 1000}, // 999.5
+		{1997, 50, 999},  // 998.5 → 999
+		{33, 10, 3},      // 3.3
+		{35, 10, 4},      // 3.5
+		{1, 1, 0},        // 0.01
+		{86000, 100, 86000},
+		{0, 50, 0},
+	} {
+		if got := PercentOf(tc.amount, tc.percent); got != tc.want {
+			t.Errorf("PercentOf(%d, %d) = %d, want %d", tc.amount, tc.percent, got, tc.want)
+		}
+	}
+}
+
 func TestSplitPayment(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

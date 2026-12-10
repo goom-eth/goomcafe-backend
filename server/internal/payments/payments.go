@@ -1,11 +1,14 @@
 // Package payments is paying for a visit: its bill, worked out and never
 // stored, and the payments that settle it (phase B4).
 //
-//	GET  /api/v1/visits/{visit_id}/bill       staff   what the table owes, and how
-//	POST /api/v1/visits/{visit_id}/checks     staff   pay with a bank receipt, checked through Goom Verify
-//	POST /api/v1/visits/{visit_id}/payments   staff   pay in cash, or as "paid, not checked"
-//	PUT  /api/v1/visits/{visit_id}/printed-receipt   staff   the till's receipt, whose total wins
-//	GET  /api/v1/me/day                       staff   my sales and my tips in the shift
+//	GET  /api/v1/visits/{visit_id}/bill              staff     what the table owes, and how
+//	POST /api/v1/visits/{visit_id}/checks            staff     pay with a bank receipt, checked through Goom Verify
+//	POST /api/v1/visits/{visit_id}/payments          staff     pay in cash, or as "paid, not checked"
+//	PUT  /api/v1/visits/{visit_id}/printed-receipt   staff     the till's receipt, whose total wins
+//	POST /api/v1/visits/{visit_id}/discounts         staff     a manager's discount, approved on a waiter's screen
+//	POST /api/v1/visits/{visit_id}/close-unpaid      manager   the guests left without paying
+//	POST /api/v1/payments/{payment_id}/move          manager   a payment taken on the wrong table
+//	GET  /api/v1/me/day                              staff     my sales and my tips in the shift
 //
 // What holds, whatever the order of the requests:
 //
@@ -20,6 +23,8 @@
 //   - At 0 the visit is settled, in the transaction of the payment that
 //     brought it there, by that payment's taker (Service.Settle).
 //   - The same client_id from the same person is one payment.
+//   - A payment moves once, by two rows that point at it; a move locks both
+//     tables, in the order of their IDs.
 //
 // A check answers 200 with what Goom Verify found, and only `verified`
 // changes anything (point 20). Goom Verify is asked outside any
@@ -29,6 +34,7 @@ package payments
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,15 +58,26 @@ const (
 
 // The kinds of events of this package, as the contract lists them.
 const (
-	eventPaymentMade = "payment.made"
-	eventBillChanged = "bill.changed"
+	eventPaymentMade  = "payment.made"
+	eventPaymentMoved = "payment.moved"
+	eventBillChanged  = "bill.changed"
 )
 
 // The audit actions of this package, as the contract lists them.
 const (
 	actionReceiptSaved = "printed_receipt.saved"
-	thingVisit         = "visit"
+	actionDiscount     = "discount.given"
+	actionUnpaid       = "visit.closed_unpaid"
+	actionMoved        = "payment.moved"
+
+	thingVisit    = "visit"
+	thingDiscount = "discount"
+	thingPayment  = "payment"
 )
+
+// maxReason is the longest reason of a discount, a move or a visit closed
+// unpaid.
+const maxReason = 200
 
 // The results of a check that are the cafe's own; the others are Goom
 // Verify's (goomverify.Result).
@@ -97,17 +114,32 @@ type Service interface {
 	// Settle closes a visit that owes nothing, paid by by, and returns its
 	// events, for the caller to record last.
 	Settle(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error)
+	// CloseUnpaid closes a visit whose guests left without paying, by a
+	// manager, and returns its events.
+	CloseUnpaid(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error)
+	// Reopen opens a settled visit again, at the bill stage, and returns
+	// its events. The table has no other visit open.
+	Reopen(ctx context.Context, tx db.Tx, visit uuid.UUID) ([]events.Event, error)
+}
+
+// Approver checks a manager's code and PIN, typed on a waiter's screen to
+// approve there, and returns the manager: 403 approval_invalid when they do
+// not approve, 429 when there were too many wrong ones. app gives it
+// *auth.Service, which limits them with the logins.
+type Approver interface {
+	Approve(r *http.Request, branch uuid.UUID, code, pin string) (uuid.UUID, error)
 }
 
 // Payments serves paying.
 type Payments struct {
-	db      *db.DB
-	audit   *audit.Log
-	events  *events.Log
-	service Service
-	gv      *goomverify.Client
-	log     *slog.Logger
-	clock   clock.Clock
+	db       *db.DB
+	audit    *audit.Log
+	events   *events.Log
+	service  Service
+	approver Approver
+	gv       *goomverify.Client
+	log      *slog.Logger
+	clock    clock.Clock
 	// perWaiter limits each person's checks.
 	perWaiter *ratelimit.Limiter
 }
@@ -115,12 +147,12 @@ type Payments struct {
 // New returns paying. gv is Goom Verify, or nil when the server has no
 // address for it: every check then answers checks_off. c may be nil for
 // the system clock.
-func New(database *db.DB, log *audit.Log, ev *events.Log, svc Service, gv *goomverify.Client, logger *slog.Logger, c clock.Clock) *Payments {
+func New(database *db.DB, log *audit.Log, ev *events.Log, svc Service, approver Approver, gv *goomverify.Client, logger *slog.Logger, c clock.Clock) *Payments {
 	if c == nil {
 		c = clock.System()
 	}
 	return &Payments{
-		db: database, audit: log, events: ev, service: svc, gv: gv, log: logger, clock: c,
+		db: database, audit: log, events: ev, service: svc, approver: approver, gv: gv, log: logger, clock: c,
 		perWaiter: ratelimit.NewLimiter(c, checksPerMinute, checksBurst),
 	}
 }
@@ -131,6 +163,9 @@ func (p *Payments) Register(api *access.Router) {
 	api.Post(access.Staff, "/visits/{visit_id}/checks", p.check)
 	api.Post(access.Staff, "/visits/{visit_id}/payments", p.payByHand)
 	api.Put(access.Staff, "/visits/{visit_id}/printed-receipt", p.savePrintedReceipt)
+	api.Post(access.Staff, "/visits/{visit_id}/discounts", p.giveDiscount)
+	api.Post(access.Manager, "/visits/{visit_id}/close-unpaid", p.closeUnpaid)
+	api.Post(access.Manager, "/payments/{payment_id}/move", p.movePayment)
 	api.Get(access.Staff, "/me/day", p.myDay)
 }
 
@@ -166,12 +201,16 @@ type MoveInfo struct {
 }
 
 func payment(row paymentsdb.Payment) Payment {
-	return Payment{
+	out := Payment{
 		ID: row.ID, VisitID: &row.VisitID, Kind: row.Kind,
 		AmountCents: row.AmountCents, SalesCents: row.SalesCents, RoundingCents: row.RoundingCents, TipCents: row.TipCents,
 		Bank: row.Bank, Reference: row.Reference, PaidAt: row.PaidAt, PayerName: row.PayerName,
 		TakenBy: row.TakenBy, TakenAt: row.TakenAt,
 	}
+	if row.MovedPaymentID != nil {
+		out.Move = &MoveInfo{PaymentID: *row.MovedPaymentID, By: *row.MovedBy, At: *row.MovedAt, Reason: *row.MoveReason}
+	}
+	return out
 }
 
 // Bill matches the Bill schema.
@@ -193,7 +232,7 @@ type Bill struct {
 	DueCents          int64           `json:"due_cents"`
 }
 
-// Discount matches the Discount schema. Discounts come with GOO-146.
+// Discount matches the Discount schema.
 type Discount struct {
 	ID          uuid.UUID  `json:"id"`
 	OrderItemID *uuid.UUID `json:"order_item_id"`

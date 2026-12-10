@@ -29,8 +29,9 @@ func lockPayable(ctx context.Context, q *paymentsdb.Queries, v visit) (bool, err
 // take writes a payment of the visit, whose table the caller locked: its
 // amount is split against what is due, and at 0 the visit is settled, by
 // the payment's taker. It returns the events, for the caller to record
-// last: payment.made, and the visit's settling.
-func (p *Payments) take(ctx context.Context, tx db.Tx, v visit, pay paymentsdb.AddPaymentParams) (paymentsdb.Payment, []events.Event, error) {
+// last: the payment's (payment.made, or payment.moved for the row of a move
+// that puts it on the visit), and the visit's settling.
+func (p *Payments) take(ctx context.Context, tx db.Tx, v visit, pay paymentsdb.AddPaymentParams, kind string) (paymentsdb.Payment, []events.Event, error) {
 	q := paymentsdb.New(tx)
 	b, err := workOut(ctx, q, v)
 	if err != nil {
@@ -46,7 +47,7 @@ func (p *Payments) take(ctx context.Context, tx db.Tx, v visit, pay paymentsdb.A
 	if err != nil {
 		return row, nil, err
 	}
-	made := []events.Event{{Kind: eventPaymentMade, BranchID: v.BranchID, TableID: v.TableID, VisitID: v.ID, To: to}}
+	made := []events.Event{{Kind: kind, BranchID: v.BranchID, TableID: v.TableID, VisitID: v.ID, To: to}}
 	if b.DueCents == split.Sales {
 		settled, err := p.service.Settle(ctx, tx, v.ID, pay.TakenBy)
 		if err != nil {
