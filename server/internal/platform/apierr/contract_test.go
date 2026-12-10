@@ -25,7 +25,7 @@ func TestGeneralCodesAreInTheContract(t *testing.T) {
 	codes := []Code{
 		CodeBadRequest, CodeInvalidJSON, CodeValidationFailed, CodeSignedOut, CodeForbidden,
 		CodeNotFound, CodeMethodNotAllowed, CodeConflict, CodeBodyTooLarge, CodeUnsupportedMediaType,
-		CodeRateLimited, CodeInternal, CodeUnavailable, CodeTimeout,
+		CodeTooMany, CodeInternal, CodeUnavailable, CodeTimeout,
 	}
 	for _, code := range codes {
 		if !strings.Contains(contract, "`"+string(code)+"`") {

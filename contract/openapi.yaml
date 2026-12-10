@@ -75,7 +75,7 @@ info:
     | 413 | `body_too_large` | The body is over the size limit |
     | 415 | `unsupported_media_type` | The body was not sent as `application/json` |
     | 422 | `validation_failed` | Some fields are not valid; see `fields` |
-    | 429 | `rate_limited` | Too many requests; see the `Retry-After` header |
+    | 429 | `too_many` | Too many requests or tries; see the `Retry-After` header. The waiter app's words for it are "Too many tries" |
     | 500 | `internal_error` | Something went wrong on the server |
     | 503 | `unavailable` | A part the request needs is down for now |
     | 503 | `timeout` | The server gave up waiting; try again |
@@ -150,7 +150,7 @@ info:
       The screen then shows the login again. A waiter phone that was removed is signed out
       the same way.
     - Wrong logins are limited. After several wrong tries for one login, or from one
-      address, the answer is 429 `rate_limited` with a `Retry-After` header, and the wait
+      address, the answer is 429 `too_many` with a `Retry-After` header, and the wait
       grows with each further try.
 
     ## Waiter phones
@@ -184,7 +184,7 @@ info:
       not exist. The owner reaches every branch.
     - **Managers are the owner's to manage.** A manager adds, changes, moves and switches
       off the waiters of their branch. Only the owner does that to a manager.
-    - **An endpoint with no login is limited** per address: 429 `rate_limited`.
+    - **An endpoint with no login is limited** per address: 429 `too_many`.
 
     ## Live service (phase 2)
 
@@ -202,7 +202,7 @@ info:
       after the visit closes, and reaches the table's next visit only by opening the
       sticker again. A sticker that is abused is replaced
       (`POST /tables/{table_id}/sticker`).
-    - Orders and calls are limited per phone and per table: 429 `rate_limited`.
+    - Orders and calls are limited per phone and per table: 429 `too_many`.
 
     ### Orders
 
@@ -366,7 +366,7 @@ info:
       `client_id`'s first try. Sending it again, after "try again" or as "Bank to bank", counts
       from that time, for 30 minutes.
     - A waiter's checks are limited, so that one phone cannot use up the cafe's hour: 429
-      `rate_limited`.
+      `too_many`.
 
     ### The printed receipt, discounts and corrections
 
@@ -1249,7 +1249,7 @@ paths:
         it with every login.
 
         It needs no login, so it is limited: too many tries from one address get 429
-        `rate_limited`.
+        `too_many`.
 
         Own error codes:
 
@@ -3277,7 +3277,7 @@ paths:
           first payment when the first check was `verified`. Otherwise it checks again,
           counting the 2-hour rule from the first try: after "try again", or as "Bank to
           bank" with `into_bank`.
-        - It is limited per waiter: 429 `rate_limited`.
+        - It is limited per waiter: 429 `too_many`.
 
         Own error codes:
 
@@ -3458,7 +3458,7 @@ paths:
         - **On a waiter's screen**, a manager of the branch approves it there: `approval`
           holds the manager's code and PIN, and the discount is the manager's. A waiter's
           discount with no approval gets 403 `forbidden`. Wrong approvals are limited like
-          logins: 429 `rate_limited`.
+          logins: 429 `too_many`.
         - `amount_cents` or `percent`: one of the two. A discount is never more than what it
           applies to.
         - A visit with a printed receipt takes no discount: the receipt's total wins. 409
@@ -4099,7 +4099,7 @@ paths:
         branch, the table, and the branch's menu. Only what is switched on is in it.
 
         It needs no login, so it is limited: too many requests from one address get 429
-        `rate_limited`.
+        `too_many`.
 
         A code that was replaced, a table or a branch that is switched off, and a code that
         never existed all answer `not_found`.
@@ -4184,7 +4184,7 @@ paths:
         to its visit that is open now. See "A guest's phone" at the top of this file
         (point 15 of the backend plan).
 
-        It needs no login, so it is limited per address: 429 `rate_limited`. A sticker code
+        It needs no login, so it is limited per address: 429 `too_many`. A sticker code
         that was replaced, or whose table or branch is switched off, answers `not_found`.
       security: []
       responses:
@@ -4446,7 +4446,7 @@ paths:
           answers the first order (200) and sends nothing new, so a page that lost the
           answer sends again safely.
         - Each item keeps the price shown now (point 12 of the backend plan).
-        - It is limited per phone and per table: 429 `rate_limited`.
+        - It is limited per phone and per table: 429 `too_many`.
 
         Own error codes:
 

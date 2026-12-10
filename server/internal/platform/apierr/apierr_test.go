@@ -63,7 +63,7 @@ func TestStatuses(t *testing.T) {
 		{BodyTooLarge(10), 413, CodeBodyTooLarge},
 		{UnsupportedMediaType(), 415, CodeUnsupportedMediaType},
 		{Validation(), 422, CodeValidationFailed},
-		{RateLimited(0), 429, CodeRateLimited},
+		{RateLimited(0), 429, CodeTooMany},
 		{Internal(nil), 500, CodeInternal},
 		{Unavailable("x"), 503, CodeUnavailable},
 		{Timeout(), 503, CodeTimeout},

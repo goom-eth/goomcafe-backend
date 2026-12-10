@@ -52,7 +52,7 @@ const (
 	CodeConflict             Code = "conflict"
 	CodeBodyTooLarge         Code = "body_too_large"
 	CodeUnsupportedMediaType Code = "unsupported_media_type"
-	CodeRateLimited          Code = "rate_limited"
+	CodeTooMany              Code = "too_many"
 	CodeInternal             Code = "internal_error"
 	CodeUnavailable          Code = "unavailable"
 	CodeTimeout              Code = "timeout"
@@ -204,7 +204,7 @@ func UnsupportedMediaType() *Error {
 
 // RateLimited: too many requests. The client may try again after retryAfter.
 func RateLimited(retryAfter time.Duration) *Error {
-	e := New(http.StatusTooManyRequests, CodeRateLimited, "Too many requests. Try again shortly.")
+	e := New(http.StatusTooManyRequests, CodeTooMany, "Too many requests. Try again shortly.")
 	if retryAfter > 0 {
 		secs := int((retryAfter + time.Second - 1) / time.Second)
 		e = e.WithHeader("Retry-After", strconv.Itoa(secs))

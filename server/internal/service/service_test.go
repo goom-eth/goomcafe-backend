@@ -829,7 +829,7 @@ func TestOrdersAreLimited(t *testing.T) {
 		c.sendOrder(p, order(line(c.tibs, 1, nil)))
 	}
 	a := c.send(nil, p, "POST", "/guest/orders", order(line(c.tibs, 1, nil)))
-	if a.status != 429 || a.code() != "rate_limited" || a.header.Get("Retry-After") == "" {
+	if a.status != 429 || a.code() != "too_many" || a.header.Get("Retry-After") == "" {
 		t.Errorf("the seventh order in a minute: %d %s", a.status, a.body)
 	}
 	// Sending the same order again is not a new one, and is not limited.

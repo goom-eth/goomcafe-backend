@@ -134,7 +134,7 @@ func (l *Limiter) sweep(now time.Time) {
 	}
 }
 
-// PerAddress is middleware that answers 429 rate_limited, with Retry-After,
+// PerAddress is middleware that answers 429 too_many, with Retry-After,
 // to a client over its allowance.
 func (l *Limiter) PerAddress(p Proxies) httpx.Middleware {
 	return func(next http.Handler) http.Handler {
