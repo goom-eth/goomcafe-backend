@@ -1,84 +1,27 @@
 package goomverify
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"goomcafe.et/server/internal/goomverify/faketest"
 	"goomcafe.et/server/internal/platform/logx"
 )
 
-// FakeURLVar names the fake Goom Verify these tests run against
-// (fake-goomverify/README.md). CI starts it; on a developer's machine:
-//
-//	cd fake-goomverify && go run ./cmd/fake-goomverify
-//	GOOMCAFE_TEST_GOOMVERIFY_URL=http://127.0.0.1:8090 go test ./internal/goomverify/
-const FakeURLVar = "GOOMCAFE_TEST_GOOMVERIFY_URL"
-
-// fakeKey is the partner key the fake accepts unless told another.
-const fakeKey = "fake-partner-key"
-
-// fake is the fake Goom Verify, reset for this test. Without its address
-// the test is skipped, except in CI, where a skipped test would hide it.
-type fake struct {
-	t    *testing.T
-	base string
-}
-
-func useFake(t *testing.T) *fake {
-	t.Helper()
-	base := os.Getenv(FakeURLVar)
-	if base == "" {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("%s is not set: CI starts the fake Goom Verify for these tests", FakeURLVar)
-		}
-		t.Skipf("no fake Goom Verify: set %s", FakeURLVar)
-	}
-	f := &fake{t: t, base: base}
-	f.do("POST", "/_fake/reset", nil, nil)
-	t.Cleanup(func() { f.do("POST", "/_fake/reset", nil, nil) })
-	return f
-}
-
-func (f *fake) client() *Client {
-	return New(f.base, func(context.Context) (logx.Secret, error) { return fakeKey, nil })
-}
-
-// do calls one of the fake's switches.
-func (f *fake) do(method, path string, in, out any) {
-	f.t.Helper()
-	var body bytes.Buffer
-	if in != nil {
-		_ = json.NewEncoder(&body).Encode(in)
-	}
-	req, _ := http.NewRequest(method, f.base+path, &body)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		f.t.Fatalf("the fake Goom Verify at %s: %v", f.base, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		f.t.Fatalf("%s %s: %d", method, path, resp.StatusCode)
-	}
-	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			f.t.Fatal(err)
-		}
-	}
+// fakeClient is a client of the fake, with the key it accepts.
+func fakeClient(f *faketest.Fake) *Client {
+	return New(f.URL, f.Key)
 }
 
 // Each answer of a check, against the fake (GOO-112's done-when; the same
 // receipts as the test scenarios, GOO-130).
 func TestEveryAnswerAgainstTheFake(t *testing.T) {
-	f := useFake(t)
-	c := f.client()
+	f := faketest.Use(t)
+	c := fakeClient(f)
 	ctx := context.Background()
 	branch := uuid.New()
 	check := func(provider, ref string, more ...func(*CheckRequest)) CheckResult {
@@ -104,7 +47,7 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 	var held struct {
 		Accounts []Account `json:"accounts"`
 	}
-	f.do("GET", "/_fake/accounts", nil, &held)
+	f.Do("GET", "/_fake/accounts", nil, &held)
 	if len(held.Accounts) != 2 || held.Accounts[0].BranchID != nil || *held.Accounts[1].BranchID != branch {
 		t.Errorf("the fake holds %+v", held.Accounts)
 	}
@@ -143,7 +86,7 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 	}
 
 	// A bank that is down: in the list, and in a check there.
-	f.do("PUT", "/_fake/banks/dashen", map[string]bool{"down": true}, nil)
+	f.Do("PUT", "/_fake/banks/dashen", map[string]bool{"down": true}, nil)
 	banks, err := c.Banks(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +109,7 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 			FromBank  string     `json:"from_bank"`
 		} `json:"checks"`
 	}
-	f.do("GET", "/_fake/checks", nil, &sent)
+	f.Do("GET", "/_fake/checks", nil, &sent)
 	if len(sent.Checks) != 9 {
 		t.Fatalf("the fake got %d checks, want 9", len(sent.Checks))
 	}
@@ -179,36 +122,36 @@ func TestEveryAnswerAgainstTheFake(t *testing.T) {
 }
 
 func TestRefusalsAgainstTheFake(t *testing.T) {
-	f := useFake(t)
+	f := faketest.Use(t)
 	ctx := context.Background()
 	req := CheckRequest{BranchID: uuid.New(), Provider: "telebirr", Channel: "qr", QueryRef: "FT24ABC123"}
 
-	wrongKey := New(f.base, func(context.Context) (logx.Secret, error) { return "not-the-partner-key", nil })
+	wrongKey := New(f.URL, func(context.Context) (logx.Secret, error) { return "not-the-partner-key", nil })
 	var r *Refused
 	if _, err := wrongKey.Check(ctx, req); !errors.As(err, &r) || r.Status != 401 || r.Code != KeyInvalid {
 		t.Errorf("a wrong key: %v", err)
 	}
 	for code, status := range map[string]int{ChecksOff: 403, AddressNotAllowed: 403, OverLimit: 429, KeyInvalid: 401} {
-		f.do("PUT", "/_fake/refuse", map[string]string{"code": code}, nil)
-		_, err := f.client().Check(ctx, req)
+		f.Do("PUT", "/_fake/refuse", map[string]string{"code": code}, nil)
+		_, err := fakeClient(f).Check(ctx, req)
 		if !errors.As(err, &r) || r.Status != status || r.Code != code || (code == OverLimit) != (r.RetryAfter > 0) {
 			t.Errorf("%s: %v", code, err)
 		}
 	}
-	f.do("PUT", "/_fake/refuse", map[string]string{"code": ""}, nil)
+	f.Do("PUT", "/_fake/refuse", map[string]string{"code": ""}, nil)
 
 	// A first try's time older than 30 minutes is a request Goom Verify
 	// does not take.
 	old := time.Now().Add(-time.Hour)
 	stale := req
 	stale.ScannedAt = &old
-	if _, err := f.client().Check(ctx, stale); !errors.As(err, &r) || r.Code != ValidationFailed {
+	if _, err := fakeClient(f).Check(ctx, stale); !errors.As(err, &r) || r.Code != ValidationFailed {
 		t.Errorf("a first try an hour ago: %v", err)
 	}
 
 	// Slower than the time limit: no answer.
-	f.do("PUT", "/_fake/delay", map[string]int{"ms": 1500}, nil)
-	c := f.client()
+	f.Do("PUT", "/_fake/delay", map[string]int{"ms": 1500}, nil)
+	c := fakeClient(f)
 	c.checkLimit = 200 * time.Millisecond
 	if _, err := c.Check(ctx, req); !errors.Is(err, ErrUnreachable) {
 		t.Errorf("a slow answer: %v", err)

@@ -45,7 +45,8 @@ jobs:
       # instead of being skipped.
       GOOMCAFE_TEST_DATABASE_URL: postgres://goomcafe:goomcafe@127.0.0.1:5432/goomcafe?sslmode=disable
       # The fake Goom Verify, started below from this commit's source. The
-      # Goom Verify client's tests run against it, and fail in CI without it.
+      # Goom Verify client's tests and the payment tests run against it, and
+      # fail in CI without it.
       GOOMCAFE_TEST_GOOMVERIFY_URL: http://127.0.0.1:8090
 
     steps:
