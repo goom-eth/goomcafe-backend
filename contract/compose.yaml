@@ -1,0 +1,24 @@
+# A mock of the API, made from the contract, for the waiter app and the web
+# pages to build against before (or without) the real server:
+#
+#   docker compose -f contract/compose.yaml up -d
+#   curl http://127.0.0.1:4010/meta
+#
+# Its base address, http://127.0.0.1:4010, stands for the real server's
+# https://<server>/api/v1: Prism serves the paths at its root.
+#
+# Prism answers every endpoint of contract/openapi.yaml with the contract's
+# examples, and refuses a request the contract does not allow, with the
+# reason. It keeps no data: an "add" is not there on the next "list".
+# Reload after a contract change: docker compose -f contract/compose.yaml restart
+name: goomcafe-mock
+
+services:
+  mock:
+    image: stoplight/prism:5.15.10
+    # One process: Prism's multi-process mode fails on the Node of its image.
+    command: mock --host 0.0.0.0 --port 4010 --multiprocess false /contract/openapi.yaml
+    volumes:
+      - ./openapi.yaml:/contract/openapi.yaml:ro
+    ports:
+      - "127.0.0.1:${GOOMCAFE_MOCK_PORT:-4010}:4010"

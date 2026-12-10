@@ -1,0 +1,2 @@
+# Generated clients (contract/tools/generate.sh). CI keeps them as an artifact.
+/contract/build/

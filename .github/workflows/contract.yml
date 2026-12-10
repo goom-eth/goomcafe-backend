@@ -1,0 +1,102 @@
+# The contract's checks. ci.yml runs this file when a pull request touches
+# contract/, and on every push to main.
+#
+# 1. The contract is valid: Redocly CLI's rules (contract/redocly.yaml). Any
+#    error fails.
+# 2. The clients generate and compile: the waiter app's Dart package and the
+#    web pages' TypeScript types, both from contract/tools/generate.sh. They
+#    are kept as this run's artifact "goomcafe-api-clients".
+# 3. The mock answers: Prism, from contract/compose.yaml, serves the contract.
+name: contract
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  REDOCLY: "@redocly/cli@2.89.0"
+  TYPESCRIPT: "typescript@5.9.3"
+
+jobs:
+  lint:
+    name: The contract is valid
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Lint
+        run: npx --yes "$REDOCLY" lint --config contract/redocly.yaml --format github-actions contract/openapi.yaml
+
+  clients:
+    name: The clients generate and compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dart-lang/setup-dart@v1.8.2
+        with:
+          sdk: stable
+
+      - name: Generate
+        run: contract/tools/generate.sh "$RUNNER_TEMP/clients"
+
+      - name: The Dart package compiles
+        working-directory: ${{ runner.temp }}/clients/dart/goomcafe_api
+        run: |
+          dart pub get
+          # Errors fail; the generator's own style warnings do not.
+          dart analyze --no-fatal-warnings lib
+
+      - name: The TypeScript types compile
+        working-directory: ${{ runner.temp }}/clients/typescript
+        run: npx --yes --package "$TYPESCRIPT" tsc --noEmit --strict goomcafe-api.d.ts
+
+      - name: Keep the clients
+        uses: actions/upload-artifact@v7
+        with:
+          name: goomcafe-api-clients
+          path: ${{ runner.temp }}/clients
+          retention-days: 90
+          if-no-files-found: error
+
+  mock:
+    name: The mock answers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start the mock
+        run: docker compose -f contract/compose.yaml up -d
+      - name: It answers as the contract says
+        run: |
+          # The mock serves the paths at its root: its base address stands
+          # for the real server's https://<server>/api/v1.
+          base=http://127.0.0.1:4010
+          for _ in $(seq 1 30); do
+            if curl --silent --output /dev/null "$base/meta"; then break; fi
+            sleep 1
+          done
+          # A public endpoint, with the contract's example.
+          curl --fail --silent --show-error "$base/meta" | jq --exit-status '.service'
+          # A login, then an endpoint that needs one.
+          token="$(curl --fail --silent --show-error \
+            --header 'Content-Type: application/json' \
+            --data '{"phone":"0911234567","password":"a password of the owner"}' \
+            "$base/auth/login/owner" | jq --raw-output --exit-status '.token')"
+          curl --fail --silent --show-error --header "Authorization: Bearer $token" "$base/me" | jq --exit-status '.role'
+          # A request the contract does not allow is refused.
+          status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --header 'Content-Type: application/json' --data '{}' "$base/auth/login/owner")"
+          echo "An empty login: $status"
+          [ "$status" = 422 ] || [ "$status" = 400 ]
+      - name: The mock's log
+        if: always()
+        run: docker compose -f contract/compose.yaml logs

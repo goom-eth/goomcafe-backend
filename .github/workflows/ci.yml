@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       server: ${{ steps.parts.outputs.server }}
+      contract: ${{ steps.parts.outputs.contract }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -78,6 +79,7 @@ jobs:
           }
           # The server's tests compare its routes with the contract.
           part server server contract
+          part contract contract
 
   server:
     name: server
@@ -85,9 +87,15 @@ jobs:
     if: needs.changes.outputs.server == 'true'
     uses: ./.github/workflows/server.yml
 
+  contract:
+    name: contract
+    needs: changes
+    if: needs.changes.outputs.contract == 'true'
+    uses: ./.github/workflows/contract.yml
+
   done:
     name: All checks pass
-    needs: [changes, server]
+    needs: [changes, server, contract]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
