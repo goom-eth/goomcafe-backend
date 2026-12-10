@@ -36,7 +36,7 @@ server/
 │   ├── system/            /healthz, /readyz, /api/v1/meta; also the model of a feature package
 │   ├── auth/              the two logins, the token, and the check on every request
 │   ├── setup/             creates the cafe and the first owner ("goomcafe setup")
-│   ├── audit/             the audit log: one entry per change, in the change's transaction
+│   ├── audit/             the audit log: one entry per change, in its transaction; reading it in pages
 │   ├── staff/             the managers and waiters of each branch; who may manage whom
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
@@ -62,7 +62,6 @@ only, so they can be shared with the relay as they are.
 
 | Piece | Package | Comes with |
 |---|---|---|
-| Reading the audit log (`GET /audit-log`) | `internal/audit` (writing it is there already) | GOO-87 |
 | Tables, menus, shifts, orders, requests, payments, stock, ratings, reports | one package each under `internal/` | their own tasks |
 | Events and the open lines (`/events`) | `internal/events` | Sprint 6 |
 | Background jobs runner | `internal/platform/jobs` | with the first job |

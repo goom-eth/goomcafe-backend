@@ -12,6 +12,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const branchExists = `-- name: BranchExists :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1)
+`
+
+func (q *Queries) BranchExists(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, branchExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insert = `-- name: Insert :one
 INSERT INTO audit_log (at, staff_id, staff_name, staff_role, branch_id, action, thing_type, thing_id, details)
 SELECT $1::timestamptz,
@@ -54,4 +65,100 @@ func (q *Queries) Insert(ctx context.Context, arg InsertParams) (uuid.UUID, erro
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const listBranchEntries = `-- name: ListBranchEntries :many
+SELECT id, seq, at, staff_id, staff_name, staff_role, branch_id, action, thing_type, thing_id, details
+FROM audit_log
+WHERE branch_id = $1::uuid
+  AND seq < $2::bigint
+ORDER BY seq DESC
+LIMIT $3::int
+`
+
+type ListBranchEntriesParams struct {
+	BranchID uuid.UUID
+	Before   int64
+	MaxRows  int32
+}
+
+// One page of one branch's log, newest first.
+func (q *Queries) ListBranchEntries(ctx context.Context, arg ListBranchEntriesParams) ([]AuditLog, error) {
+	rows, err := q.db.Query(ctx, listBranchEntries, arg.BranchID, arg.Before, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditLog{}
+	for rows.Next() {
+		var i AuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.At,
+			&i.StaffID,
+			&i.StaffName,
+			&i.StaffRole,
+			&i.BranchID,
+			&i.Action,
+			&i.ThingType,
+			&i.ThingID,
+			&i.Details,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEntries = `-- name: ListEntries :many
+SELECT id, seq, at, staff_id, staff_name, staff_role, branch_id, action, thing_type, thing_id, details
+FROM audit_log
+WHERE seq < $1::bigint
+ORDER BY seq DESC
+LIMIT $2::int
+`
+
+type ListEntriesParams struct {
+	Before  int64
+	MaxRows int32
+}
+
+// One page of the whole log, newest first: the entries before the one
+// numbered before. Asking for one more than a page tells whether there is
+// a next page.
+func (q *Queries) ListEntries(ctx context.Context, arg ListEntriesParams) ([]AuditLog, error) {
+	rows, err := q.db.Query(ctx, listEntries, arg.Before, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditLog{}
+	for rows.Next() {
+		var i AuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.At,
+			&i.StaffID,
+			&i.StaffName,
+			&i.StaffRole,
+			&i.BranchID,
+			&i.Action,
+			&i.ThingType,
+			&i.ThingID,
+			&i.Details,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

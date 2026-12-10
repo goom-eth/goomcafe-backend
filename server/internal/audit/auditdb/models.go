@@ -3,3 +3,23 @@
 //   sqlc v1.31.1
 
 package auditdb
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type AuditLog struct {
+	ID        uuid.UUID
+	Seq       *int64
+	At        time.Time
+	StaffID   uuid.UUID
+	StaffName string
+	StaffRole string
+	BranchID  *uuid.UUID
+	Action    string
+	ThingType string
+	ThingID   *uuid.UUID
+	Details   []byte
+}

@@ -23,7 +23,8 @@
 // mistake.
 //
 // The log is only added to: the database refuses to change or delete an
-// entry (migrations/00005_audit_log.sql).
+// entry (migrations/00005_audit_log.sql). The owner reads all of it, and a
+// manager his own branch's part, through the routes in read.go.
 //
 // Every feature imports this package, the one exception to "features do not
 // import each other" (ARCHITECTURE.md, section 2.1). It must therefore never

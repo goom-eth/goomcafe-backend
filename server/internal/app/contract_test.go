@@ -65,9 +65,6 @@ var notBuiltYet = []string{
 	"PUT /api/v1/shifts/{shift_id}/assignments",
 	"POST /api/v1/shifts/{shift_id}/close",
 	"POST /api/v1/shifts/{shift_id}/open",
-	// The audit log: GOO-87.
-	"GET /api/v1/audit-log",
-	"GET /api/v1/branches/{branch_id}/audit-log",
 	// The guest page's first part, with the tables: GOO-123.
 	"GET /api/v1/guest/tables/{sticker_code}",
 }
