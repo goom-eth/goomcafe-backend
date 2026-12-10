@@ -36,6 +36,10 @@ type Actor struct {
 	// BranchID is the branch a manager or a waiter works in. It is uuid.Nil
 	// for the owner, who belongs to no branch and reaches all of them.
 	BranchID uuid.UUID
+	// DeviceID is the joined phone the login came from (staff_devices): a
+	// waiter's. It is uuid.Nil for a login with no phone, a manager's or the
+	// owner's.
+	DeviceID uuid.UUID
 }
 
 // IsOwner reports whether the caller is the owner.

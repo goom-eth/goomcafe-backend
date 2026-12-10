@@ -171,6 +171,8 @@ has a default, so the server runs with none set.
 | `GOOMCAFE_DB_MAX_CONNS` | `10` | The largest number of database connections kept open |
 | `GOOMCAFE_AUTH_KEY` | a public key in dev; **required** in test and prod | Signs the login tokens; at least 32 characters. A secret: whoever has it can log in as anyone, and changing it logs everyone out. Make one with `openssl rand -base64 48` |
 | `GOOMCAFE_AUTH_TOKEN_TTL` | `12h` | How long a login lasts by itself, from `5m` to `720h` |
+| `GOOMCAFE_BUZZ_URL` | none: buzzes are off | The buzz relay's address, such as `https://buzz.goomcafe.et`. Needs `GOOMCAFE_BUZZ_KEY` |
+| `GOOMCAFE_BUZZ_KEY` | none | This cafe's key at the relay; at least 32 characters. A secret |
 
 - **On your machine:** copy `.env.example` to `.env` and edit it. The server reads `.env`
   at start. A variable set in your shell wins over the file. `.env` is ignored by git.

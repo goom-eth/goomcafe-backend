@@ -20,6 +20,7 @@ import (
 
 	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/auth"
+	"goomcafe.et/server/internal/buzz"
 	"goomcafe.et/server/internal/config"
 	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/platform/access"
@@ -47,6 +48,9 @@ type Deps struct {
 	// Clock tells the time. Nil means the real clock; a test passes one it
 	// can set.
 	Clock clock.Clock
+	// Buzz takes buzzes to phones. Nil means the relay the settings name,
+	// or none: buzzes are off. A test passes a stand-in.
+	Buzz buzz.Sender
 }
 
 // App is the assembled server.
@@ -62,6 +66,7 @@ type App struct {
 	events  *events.Log
 	hub     *events.Hub
 	service *service.Service
+	buzz    *buzz.Buzzes
 	jobs    *jobs.Runner
 	health  *system.Health
 	api     *access.Router
@@ -103,6 +108,14 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	a.jobs = jobs.New(a.log)
 	a.jobs.Add(jobs.Job{Name: "events.delete_old", Every: 10 * time.Minute, Run: a.hub.DeleteOld})
 	a.jobs.Add(jobs.Job{Name: "service.end_quiet", Every: service.QuietEvery, Run: a.service.EndQuiet})
+	sender := deps.Buzz
+	if sender == nil && cfg.BuzzURL != "" {
+		sender = buzz.NewRelay(cfg.BuzzURL, cfg.BuzzKey)
+	}
+	a.buzz = buzz.New(a.db, sender, a.log, a.clock)
+	if sender != nil {
+		a.jobs.Add(jobs.Job{Name: "buzz.send", Every: buzz.RunEvery, Run: a.buzz.Run})
+	}
 	a.health.Add("db", a.db.Check)
 	a.handler = a.routes()
 	return a
