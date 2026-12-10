@@ -61,7 +61,59 @@ RETURNING *;
 
 -- name: VisitPayments :many
 -- Oldest first; a row of a move after the payment it moved.
-SELECT * FROM payments WHERE visit_id = $1 ORDER BY taken_at, moved_at NULLS FIRST, id;
+SELECT * FROM payments WHERE visit_id = @visit_id::uuid ORDER BY taken_at, moved_at NULLS FIRST, id;
+
+-- --- Pay groups --------------------------------------------------------------
+
+-- name: GetGroup :one
+SELECT * FROM pay_groups WHERE id = $1;
+
+-- name: GroupOf :one
+-- The group a visit pays with: the one that was not undone.
+SELECT g.* FROM pay_groups g
+JOIN pay_group_visits gv ON gv.pay_group_id = g.id
+WHERE gv.visit_id = $1 AND g.state <> 'undone';
+
+-- name: GroupVisits :many
+-- A group's visits, as paying reads a visit, in the order they were given.
+SELECT v.id, v.branch_id, v.table_id, t.number AS table_number, v.state
+FROM pay_group_visits gv
+JOIN table_visits v ON v.id = gv.visit_id
+JOIN tables t ON t.id = v.table_id
+WHERE gv.pay_group_id = $1
+ORDER BY gv.position;
+
+-- name: GroupPayments :many
+SELECT * FROM payments WHERE pay_group_id = @pay_group_id::uuid ORDER BY taken_at, id;
+
+-- name: AddGroup :one
+INSERT INTO pay_groups (id, branch_id, made_by, made_at) VALUES ($1, $2, $3, $4) RETURNING *;
+
+-- name: AddGroupVisit :exec
+INSERT INTO pay_group_visits (pay_group_id, branch_id, visit_id, position) VALUES ($1, $2, $3, $4);
+
+-- name: CloseGroup :exec
+-- An open group, settled or closed unpaid with its visits.
+UPDATE pay_groups SET state = @state WHERE id = @id AND state = 'open';
+
+-- name: UndoGroup :exec
+UPDATE pay_groups SET state = 'undone', undone_by = @undone_by::uuid, undone_at = @undone_at::timestamptz
+WHERE id = @id AND state = 'open';
+
+-- --- The guest's bill --------------------------------------------------------
+
+-- name: GuestVisit :one
+-- The visit a guest's phone sees.
+SELECT visit_id FROM guest_devices WHERE id = $1;
+
+-- name: GuestAccounts :many
+-- The accounts a guest pays into: the branch's and the cafe's, at banks
+-- that are not down.
+SELECT a.bank, b.name AS bank_name, a.number
+FROM bank_accounts a
+JOIN banks b ON b.code = a.bank
+WHERE (a.branch_id IS NULL OR a.branch_id = @branch_id::uuid) AND NOT b.down
+ORDER BY a.position;
 
 -- --- Discounts ---------------------------------------------------------------
 
@@ -111,10 +163,10 @@ ORDER BY at
 LIMIT 1;
 
 -- name: AddTry :exec
-INSERT INTO check_tries (branch_id, visit_id, staff_id, client_id, bank, from_bank, channel, query_ref,
+INSERT INTO check_tries (branch_id, visit_id, pay_group_id, staff_id, client_id, bank, from_bank, channel, query_ref,
                          result, first_try_at, at, payment_id)
-VALUES (@branch_id, @visit_id, @staff_id, @client_id, @bank, sqlc.narg(from_bank), @channel, @query_ref,
-        @result, @first_try_at, @at, sqlc.narg(payment_id));
+VALUES (@branch_id, sqlc.narg(visit_id), sqlc.narg(pay_group_id), @staff_id, @client_id, @bank, sqlc.narg(from_bank),
+        @channel, @query_ref, @result, @first_try_at, @at, sqlc.narg(payment_id));
 
 -- name: UseReceipt :execrows
 -- Takes the receipt for a payment about to be written. Of two at the same
@@ -123,20 +175,22 @@ INSERT INTO used_receipts (bank, reference, payment_id) VALUES ($1, $2, $3)
 ON CONFLICT DO NOTHING;
 
 -- name: WhereUsed :one
--- Where a receipt paid: when, at which table of which branch, and by whom.
+-- Where a receipt paid: when, at which table of which branch (a group's
+-- first), and by whom.
 SELECT p.id, p.taken_by, p.client_id, p.taken_at, t.number AS table_number, b.name AS branch_name
 FROM used_receipts u
 JOIN payments p ON p.id = u.payment_id
-JOIN table_visits v ON v.id = p.visit_id
+JOIN table_visits v ON v.id = coalesce(p.visit_id, (
+    SELECT gv.visit_id FROM pay_group_visits gv WHERE gv.pay_group_id = p.pay_group_id ORDER BY gv.position LIMIT 1))
 JOIN tables t ON t.id = v.table_id
 JOIN branches b ON b.id = p.branch_id
 WHERE u.bank = $1 AND u.reference = $2;
 
 -- name: AddPayment :one
-INSERT INTO payments (id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents,
+INSERT INTO payments (id, branch_id, visit_id, pay_group_id, kind, client_id, amount_cents, sales_cents, rounding_cents,
                       tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at,
                       moved_payment_id, moved_by, moved_at, move_reason)
-VALUES (@id, @branch_id, @visit_id, @kind, sqlc.narg(client_id), @amount_cents, @sales_cents, @rounding_cents,
+VALUES (@id, @branch_id, sqlc.narg(visit_id), sqlc.narg(pay_group_id), @kind, sqlc.narg(client_id), @amount_cents, @sales_cents, @rounding_cents,
         @tip_cents, sqlc.narg(bank), sqlc.narg(reference), sqlc.narg(paid_at), sqlc.narg(payer_name),
         @taken_by, @taken_at, sqlc.narg(moved_payment_id), sqlc.narg(moved_by), sqlc.narg(moved_at),
         sqlc.narg(move_reason))

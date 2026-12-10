@@ -23,10 +23,20 @@ type Discount struct {
 	GivenAt     time.Time
 }
 
+type PayGroup struct {
+	ID       uuid.UUID
+	BranchID uuid.UUID
+	State    string
+	MadeBy   uuid.UUID
+	MadeAt   time.Time
+	UndoneBy *uuid.UUID
+	UndoneAt *time.Time
+}
+
 type Payment struct {
 	ID             uuid.UUID
 	BranchID       uuid.UUID
-	VisitID        uuid.UUID
+	VisitID        *uuid.UUID
 	Kind           string
 	ClientID       *uuid.UUID
 	AmountCents    int64
@@ -43,6 +53,7 @@ type Payment struct {
 	MovedBy        *uuid.UUID
 	MovedAt        *time.Time
 	MoveReason     *string
+	PayGroupID     *uuid.UUID
 }
 
 type PrintedReceipt struct {

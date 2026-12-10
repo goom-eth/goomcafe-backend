@@ -78,7 +78,26 @@ func (p *Payments) readBill(ctx context.Context, id uuid.UUID) (Bill, error) {
 	return out, err
 }
 
-// workOut works out a visit's bill from what the database holds:
+// workOut works out a visit's bill: its own (ownBill), and the group it
+// pays with, if any. Once that group is settled, the visit owes nothing.
+func workOut(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) {
+	b, err := ownBill(ctx, q, v)
+	if err != nil {
+		return b, err
+	}
+	switch g, err := q.GroupOf(ctx, v.ID); {
+	case err == nil:
+		b.PayGroupID = &g.ID
+		if g.State == groupSettled {
+			b.DueCents = 0
+		}
+	case !db.IsNoRows(err):
+		return Bill{}, err
+	}
+	return b, nil
+}
+
+// ownBill works out a visit's own bill from what the database holds:
 //
 //	billed = the printed receipt's total, plus the items confirmed after it   (with a printed receipt)
 //	      or the confirmed items that are not cancelled, less the discounts  (without one)
@@ -86,8 +105,8 @@ func (p *Payments) readBill(ctx context.Context, id uuid.UUID) (Bill, error) {
 //
 // The discounts that count are on the whole visit, or on an item that is
 // not cancelled. With a printed receipt, its total wins, and they are not
-// counted: discount_cents is then 0.
-func workOut(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) {
+// counted: discount_cents is then 0. A group's payments are not the visit's.
+func ownBill(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) {
 	items, err := q.ItemsCents(ctx, v.ID)
 	if err != nil {
 		return Bill{}, err

@@ -83,12 +83,9 @@ func (p *Payments) savePrintedReceipt(w http.ResponseWriter, r *http.Request) er
 	}
 	err = p.db.InTx(ctx, func(tx db.Tx) error {
 		q := paymentsdb.New(tx)
-		ok, err := lockPayable(ctx, q, visit)
+		pe, err := lockOwn(ctx, q, visit)
 		if err != nil {
 			return err
-		}
-		if !ok {
-			return alreadySettled()
 		}
 		var before *paymentsdb.PrintedReceipt
 		switch r, err := q.PrintedReceipt(ctx, visit.ID); {
@@ -120,7 +117,7 @@ func (p *Payments) savePrintedReceipt(w http.ResponseWriter, r *http.Request) er
 		if err != nil {
 			return err
 		}
-		made, err := p.billChanged(ctx, tx, visit, by)
+		made, err := p.billChanged(ctx, tx, pe, by)
 		if err != nil {
 			return err
 		}

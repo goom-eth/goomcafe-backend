@@ -71,7 +71,10 @@ func (p *Payments) movePayment(w http.ResponseWriter, r *http.Request) error {
 	if err := access.RequireBranch(ctx, pay.BranchID); err != nil {
 		return noSuchPayment()
 	}
-	from, err := q.GetVisit(ctx, pay.VisitID)
+	if pay.PayGroupID != nil {
+		return apierr.Conflict(apierr.CodeConflict, "This payment is a pay group's: it does not move.")
+	}
+	from, err := q.GetVisit(ctx, *pay.VisitID)
 	if err != nil {
 		return err
 	}
@@ -99,12 +102,14 @@ func (p *Payments) movePayment(w http.ResponseWriter, r *http.Request) error {
 		case moved:
 			return apierr.Conflict(apierr.CodeConflict, "This payment was already moved.")
 		}
-		state, err := q.VisitState(ctx, to.ID)
-		if err != nil {
+		switch _, err := q.GroupOf(ctx, from.ID); {
+		case err == nil:
+			return apierr.Conflict(CodeVisitInPayGroup, "The table this payment is on pays with its group.")
+		case !db.IsNoRows(err):
 			return err
 		}
-		if !payable(state) {
-			return apierr.Conflict(CodeVisitAlreadySettled, "The visit it goes to is already paid, or was closed unpaid.")
+		if err := alone(to).refusal(ctx, q); err != nil {
+			return err
 		}
 
 		now := p.now()
@@ -113,7 +118,7 @@ func (p *Payments) movePayment(w http.ResponseWriter, r *http.Request) error {
 			TakenBy: pay.TakenBy, TakenAt: pay.TakenAt, MovedPaymentID: &pay.ID, MovedBy: &by, MovedAt: &now, MoveReason: &reason,
 		}
 		off := move
-		off.ID, off.VisitID = uuid.New(), from.ID
+		off.ID, off.VisitID = uuid.New(), &from.ID
 		off.AmountCents, off.SalesCents, off.RoundingCents, off.TipCents = -pay.AmountCents, -pay.SalesCents, -pay.RoundingCents, -pay.TipCents
 		if _, err := q.AddPayment(ctx, off); err != nil {
 			return err
@@ -123,8 +128,8 @@ func (p *Payments) movePayment(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		on := move
-		on.ID, on.VisitID, on.AmountCents = uuid.New(), to.ID, pay.AmountCents
-		_, got, err := p.take(ctx, tx, to, on, eventPaymentMoved)
+		on.ID, on.AmountCents = uuid.New(), pay.AmountCents
+		_, got, err := p.take(ctx, tx, alone(to), on, eventPaymentMoved)
 		if err != nil {
 			return err
 		}

@@ -61,21 +61,74 @@ func (q *Queries) AddDiscount(ctx context.Context, arg AddDiscountParams) (Disco
 	return i, err
 }
 
+const addGroup = `-- name: AddGroup :one
+INSERT INTO pay_groups (id, branch_id, made_by, made_at) VALUES ($1, $2, $3, $4) RETURNING id, branch_id, state, made_by, made_at, undone_by, undone_at
+`
+
+type AddGroupParams struct {
+	ID       uuid.UUID
+	BranchID uuid.UUID
+	MadeBy   uuid.UUID
+	MadeAt   time.Time
+}
+
+func (q *Queries) AddGroup(ctx context.Context, arg AddGroupParams) (PayGroup, error) {
+	row := q.db.QueryRow(ctx, addGroup,
+		arg.ID,
+		arg.BranchID,
+		arg.MadeBy,
+		arg.MadeAt,
+	)
+	var i PayGroup
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.State,
+		&i.MadeBy,
+		&i.MadeAt,
+		&i.UndoneBy,
+		&i.UndoneAt,
+	)
+	return i, err
+}
+
+const addGroupVisit = `-- name: AddGroupVisit :exec
+INSERT INTO pay_group_visits (pay_group_id, branch_id, visit_id, position) VALUES ($1, $2, $3, $4)
+`
+
+type AddGroupVisitParams struct {
+	PayGroupID uuid.UUID
+	BranchID   uuid.UUID
+	VisitID    uuid.UUID
+	Position   int32
+}
+
+func (q *Queries) AddGroupVisit(ctx context.Context, arg AddGroupVisitParams) error {
+	_, err := q.db.Exec(ctx, addGroupVisit,
+		arg.PayGroupID,
+		arg.BranchID,
+		arg.VisitID,
+		arg.Position,
+	)
+	return err
+}
+
 const addPayment = `-- name: AddPayment :one
-INSERT INTO payments (id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents,
+INSERT INTO payments (id, branch_id, visit_id, pay_group_id, kind, client_id, amount_cents, sales_cents, rounding_cents,
                       tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at,
                       moved_payment_id, moved_by, moved_at, move_reason)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11, $12, $13,
-        $14, $15, $16, $17, $18,
-        $19)
-RETURNING id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+        $10, $11, $12, $13, $14,
+        $15, $16, $17, $18, $19,
+        $20)
+RETURNING id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason, pay_group_id
 `
 
 type AddPaymentParams struct {
 	ID             uuid.UUID
 	BranchID       uuid.UUID
-	VisitID        uuid.UUID
+	VisitID        *uuid.UUID
+	PayGroupID     *uuid.UUID
 	Kind           string
 	ClientID       *uuid.UUID
 	AmountCents    int64
@@ -99,6 +152,7 @@ func (q *Queries) AddPayment(ctx context.Context, arg AddPaymentParams) (Payment
 		arg.ID,
 		arg.BranchID,
 		arg.VisitID,
+		arg.PayGroupID,
 		arg.Kind,
 		arg.ClientID,
 		arg.AmountCents,
@@ -137,20 +191,22 @@ func (q *Queries) AddPayment(ctx context.Context, arg AddPaymentParams) (Payment
 		&i.MovedBy,
 		&i.MovedAt,
 		&i.MoveReason,
+		&i.PayGroupID,
 	)
 	return i, err
 }
 
 const addTry = `-- name: AddTry :exec
-INSERT INTO check_tries (branch_id, visit_id, staff_id, client_id, bank, from_bank, channel, query_ref,
+INSERT INTO check_tries (branch_id, visit_id, pay_group_id, staff_id, client_id, bank, from_bank, channel, query_ref,
                          result, first_try_at, at, payment_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11, $12)
+VALUES ($1, $2, $3, $4, $5, $6, $7,
+        $8, $9, $10, $11, $12, $13)
 `
 
 type AddTryParams struct {
 	BranchID   uuid.UUID
-	VisitID    uuid.UUID
+	VisitID    *uuid.UUID
+	PayGroupID *uuid.UUID
 	StaffID    uuid.UUID
 	ClientID   uuid.UUID
 	Bank       string
@@ -167,6 +223,7 @@ func (q *Queries) AddTry(ctx context.Context, arg AddTryParams) error {
 	_, err := q.db.Exec(ctx, addTry,
 		arg.BranchID,
 		arg.VisitID,
+		arg.PayGroupID,
 		arg.StaffID,
 		arg.ClientID,
 		arg.Bank,
@@ -178,6 +235,21 @@ func (q *Queries) AddTry(ctx context.Context, arg AddTryParams) error {
 		arg.At,
 		arg.PaymentID,
 	)
+	return err
+}
+
+const closeGroup = `-- name: CloseGroup :exec
+UPDATE pay_groups SET state = $1 WHERE id = $2 AND state = 'open'
+`
+
+type CloseGroupParams struct {
+	State string
+	ID    uuid.UUID
+}
+
+// An open group, settled or closed unpaid with its visits.
+func (q *Queries) CloseGroup(ctx context.Context, arg CloseGroupParams) error {
+	_, err := q.db.Exec(ctx, closeGroup, arg.State, arg.ID)
 	return err
 }
 
@@ -228,9 +300,30 @@ func (q *Queries) FirstTry(ctx context.Context, arg FirstTryParams) (FirstTryRow
 	return i, err
 }
 
+const getGroup = `-- name: GetGroup :one
+
+SELECT id, branch_id, state, made_by, made_at, undone_by, undone_at FROM pay_groups WHERE id = $1
+`
+
+// --- Pay groups --------------------------------------------------------------
+func (q *Queries) GetGroup(ctx context.Context, id uuid.UUID) (PayGroup, error) {
+	row := q.db.QueryRow(ctx, getGroup, id)
+	var i PayGroup
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.State,
+		&i.MadeBy,
+		&i.MadeAt,
+		&i.UndoneBy,
+		&i.UndoneAt,
+	)
+	return i, err
+}
+
 const getPayment = `-- name: GetPayment :one
 
-SELECT id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason FROM payments WHERE id = $1
+SELECT id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason, pay_group_id FROM payments WHERE id = $1
 `
 
 // --- Moves -------------------------------------------------------------------
@@ -257,6 +350,7 @@ func (q *Queries) GetPayment(ctx context.Context, id uuid.UUID) (Payment, error)
 		&i.MovedBy,
 		&i.MovedAt,
 		&i.MoveReason,
+		&i.PayGroupID,
 	)
 	return i, err
 }
@@ -289,6 +383,167 @@ func (q *Queries) GetVisit(ctx context.Context, id uuid.UUID) (GetVisitRow, erro
 		&i.State,
 	)
 	return i, err
+}
+
+const groupOf = `-- name: GroupOf :one
+SELECT g.id, g.branch_id, g.state, g.made_by, g.made_at, g.undone_by, g.undone_at FROM pay_groups g
+JOIN pay_group_visits gv ON gv.pay_group_id = g.id
+WHERE gv.visit_id = $1 AND g.state <> 'undone'
+`
+
+// The group a visit pays with: the one that was not undone.
+func (q *Queries) GroupOf(ctx context.Context, visitID uuid.UUID) (PayGroup, error) {
+	row := q.db.QueryRow(ctx, groupOf, visitID)
+	var i PayGroup
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.State,
+		&i.MadeBy,
+		&i.MadeAt,
+		&i.UndoneBy,
+		&i.UndoneAt,
+	)
+	return i, err
+}
+
+const groupPayments = `-- name: GroupPayments :many
+SELECT id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason, pay_group_id FROM payments WHERE pay_group_id = $1::uuid ORDER BY taken_at, id
+`
+
+func (q *Queries) GroupPayments(ctx context.Context, payGroupID uuid.UUID) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, groupPayments, payGroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Payment{}
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.VisitID,
+			&i.Kind,
+			&i.ClientID,
+			&i.AmountCents,
+			&i.SalesCents,
+			&i.RoundingCents,
+			&i.TipCents,
+			&i.Bank,
+			&i.Reference,
+			&i.PaidAt,
+			&i.PayerName,
+			&i.TakenBy,
+			&i.TakenAt,
+			&i.MovedPaymentID,
+			&i.MovedBy,
+			&i.MovedAt,
+			&i.MoveReason,
+			&i.PayGroupID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const groupVisits = `-- name: GroupVisits :many
+SELECT v.id, v.branch_id, v.table_id, t.number AS table_number, v.state
+FROM pay_group_visits gv
+JOIN table_visits v ON v.id = gv.visit_id
+JOIN tables t ON t.id = v.table_id
+WHERE gv.pay_group_id = $1
+ORDER BY gv.position
+`
+
+type GroupVisitsRow struct {
+	ID          uuid.UUID
+	BranchID    uuid.UUID
+	TableID     uuid.UUID
+	TableNumber int32
+	State       string
+}
+
+// A group's visits, as paying reads a visit, in the order they were given.
+func (q *Queries) GroupVisits(ctx context.Context, payGroupID uuid.UUID) ([]GroupVisitsRow, error) {
+	rows, err := q.db.Query(ctx, groupVisits, payGroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GroupVisitsRow{}
+	for rows.Next() {
+		var i GroupVisitsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.TableID,
+			&i.TableNumber,
+			&i.State,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const guestAccounts = `-- name: GuestAccounts :many
+SELECT a.bank, b.name AS bank_name, a.number
+FROM bank_accounts a
+JOIN banks b ON b.code = a.bank
+WHERE (a.branch_id IS NULL OR a.branch_id = $1::uuid) AND NOT b.down
+ORDER BY a.position
+`
+
+type GuestAccountsRow struct {
+	Bank     string
+	BankName string
+	Number   string
+}
+
+// The accounts a guest pays into: the branch's and the cafe's, at banks
+// that are not down.
+func (q *Queries) GuestAccounts(ctx context.Context, branchID uuid.UUID) ([]GuestAccountsRow, error) {
+	rows, err := q.db.Query(ctx, guestAccounts, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GuestAccountsRow{}
+	for rows.Next() {
+		var i GuestAccountsRow
+		if err := rows.Scan(&i.Bank, &i.BankName, &i.Number); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const guestVisit = `-- name: GuestVisit :one
+
+SELECT visit_id FROM guest_devices WHERE id = $1
+`
+
+// --- The guest's bill --------------------------------------------------------
+// The visit a guest's phone sees.
+func (q *Queries) GuestVisit(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, guestVisit, id)
+	var visit_id *uuid.UUID
+	err := row.Scan(&visit_id)
+	return visit_id, err
 }
 
 const isBank = `-- name: IsBank :one
@@ -473,7 +728,7 @@ func (q *Queries) OtherOpenVisit(ctx context.Context, arg OtherOpenVisitParams) 
 
 const paymentByClient = `-- name: PaymentByClient :one
 
-SELECT id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason FROM payments WHERE taken_by = $1 AND client_id = $2::uuid
+SELECT id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason, pay_group_id FROM payments WHERE taken_by = $1 AND client_id = $2::uuid
 `
 
 type PaymentByClientParams struct {
@@ -505,6 +760,7 @@ func (q *Queries) PaymentByClient(ctx context.Context, arg PaymentByClientParams
 		&i.MovedBy,
 		&i.MovedAt,
 		&i.MoveReason,
+		&i.PayGroupID,
 	)
 	return i, err
 }
@@ -572,6 +828,22 @@ func (q *Queries) SavePrintedReceipt(ctx context.Context, arg SavePrintedReceipt
 		&i.SavedAt,
 	)
 	return i, err
+}
+
+const undoGroup = `-- name: UndoGroup :exec
+UPDATE pay_groups SET state = 'undone', undone_by = $1::uuid, undone_at = $2::timestamptz
+WHERE id = $3 AND state = 'open'
+`
+
+type UndoGroupParams struct {
+	UndoneBy uuid.UUID
+	UndoneAt time.Time
+	ID       uuid.UUID
+}
+
+func (q *Queries) UndoGroup(ctx context.Context, arg UndoGroupParams) error {
+	_, err := q.db.Exec(ctx, undoGroup, arg.UndoneBy, arg.UndoneAt, arg.ID)
+	return err
 }
 
 const useReceipt = `-- name: UseReceipt :execrows
@@ -676,7 +948,7 @@ func (q *Queries) VisitItem(ctx context.Context, arg VisitItemParams) (VisitItem
 }
 
 const visitPayments = `-- name: VisitPayments :many
-SELECT id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason FROM payments WHERE visit_id = $1 ORDER BY taken_at, moved_at NULLS FIRST, id
+SELECT id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason, pay_group_id FROM payments WHERE visit_id = $1::uuid ORDER BY taken_at, moved_at NULLS FIRST, id
 `
 
 // Oldest first; a row of a move after the payment it moved.
@@ -709,6 +981,7 @@ func (q *Queries) VisitPayments(ctx context.Context, visitID uuid.UUID) ([]Payme
 			&i.MovedBy,
 			&i.MovedAt,
 			&i.MoveReason,
+			&i.PayGroupID,
 		); err != nil {
 			return nil, err
 		}
@@ -746,7 +1019,8 @@ const whereUsed = `-- name: WhereUsed :one
 SELECT p.id, p.taken_by, p.client_id, p.taken_at, t.number AS table_number, b.name AS branch_name
 FROM used_receipts u
 JOIN payments p ON p.id = u.payment_id
-JOIN table_visits v ON v.id = p.visit_id
+JOIN table_visits v ON v.id = coalesce(p.visit_id, (
+    SELECT gv.visit_id FROM pay_group_visits gv WHERE gv.pay_group_id = p.pay_group_id ORDER BY gv.position LIMIT 1))
 JOIN tables t ON t.id = v.table_id
 JOIN branches b ON b.id = p.branch_id
 WHERE u.bank = $1 AND u.reference = $2
@@ -766,7 +1040,8 @@ type WhereUsedRow struct {
 	BranchName  string
 }
 
-// Where a receipt paid: when, at which table of which branch, and by whom.
+// Where a receipt paid: when, at which table of which branch (a group's
+// first), and by whom.
 func (q *Queries) WhereUsed(ctx context.Context, arg WhereUsedParams) (WhereUsedRow, error) {
 	row := q.db.QueryRow(ctx, whereUsed, arg.Bank, arg.Reference)
 	var i WhereUsedRow
