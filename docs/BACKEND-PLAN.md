@@ -481,7 +481,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-152 | Menus, part 2: sizes, options, sold out, photos *(built: `server/internal/menus` and `server/internal/platform/photos`. Photos are kept in `GOOMCAFE_DATA_DIR`; a replaced or removed photo's file stays, because a branch's copy may still name it)* | C | 5 | Bethe | — | An item with 2 sizes and 3 options is saved; an oversized photo is refused. |
 | GOO-154 | **Write the phase 2 API contract** | I | 5 | Bethe | — | Approved by all four; mocks regenerated. |
 | GOO-155 | **Partner accounts, banks, meter and limit** *(in the Goom Verify repositories)* | H | 5 | Abreham | — | Accounts update per branch; the limit refuses a flood; the meter counts correctly. |
-| GOO-153 | Shifts and table assignments (server side) | C | 5 | Bisrat Beriso | — | Assigning T1–T6 to a waiter for a shift is saved and logged. |
+| GOO-153 | Shifts and table assignments (server side) *(built: `server/internal/shifts`, migration 00008. A manager opens and closes a shift (point 8). Switching a table or a waiter off, or moving a waiter, takes them off every shift that is not closed)* | C | 5 | Bisrat Beriso | — | Assigning T1–T6 to a waiter for a shift is saved and logged. |
 
 ### Exit
 

@@ -23,17 +23,7 @@ import (
 // Add an entry, "GET /api/v1/tables", in the pull request that adds the
 // endpoint to the contract, and remove it in the one that builds it. The
 // test below fails if a built endpoint is still listed here.
-var notBuiltYet = []string{
-	// Shifts and table assignments: GOO-153.
-	"GET /api/v1/branches/{branch_id}/shifts",
-	"POST /api/v1/branches/{branch_id}/shifts",
-	"GET /api/v1/branches/{branch_id}/shifts/current",
-	"GET /api/v1/shifts/{shift_id}",
-	"PATCH /api/v1/shifts/{shift_id}",
-	"PUT /api/v1/shifts/{shift_id}/assignments",
-	"POST /api/v1/shifts/{shift_id}/close",
-	"POST /api/v1/shifts/{shift_id}/open",
-}
+var notBuiltYet = []string{}
 
 var (
 	contractServer = regexp.MustCompile(`^  - url: (/\S*)\s*$`)

@@ -11,6 +11,7 @@ import (
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/ratelimit"
+	"goomcafe.et/server/internal/shifts"
 	"goomcafe.et/server/internal/staff"
 	"goomcafe.et/server/internal/system"
 	"goomcafe.et/server/internal/tables"
@@ -67,9 +68,12 @@ func (a *App) routes() http.Handler {
 	devices.Register(api, a.db, a.audit, devices.Options{PublicURL: a.cfg.PublicURL, Proxies: a.cfg.TrustedProxies, Clock: a.clock})
 	guest.Register(api, a.db)
 	menus.Register(api, a.db, a.audit, a.photos)
-	staff.Register(api, a.db, a.audit)
+	// Switching a table or a person off takes it off the shifts.
+	rota := shifts.New(a.db, a.audit, a.clock)
+	rota.Register(api)
+	staff.Register(api, a.db, a.audit, rota)
 	system.Register(root, api, a.health, a.build)
-	tables.Register(api, a.db, a.audit, a.cfg.PublicURL)
+	tables.Register(api, a.db, a.audit, a.cfg.PublicURL, rota)
 	a.photos.Register(root)
 
 	// Outermost first: every request is observed, a panic becomes a 500

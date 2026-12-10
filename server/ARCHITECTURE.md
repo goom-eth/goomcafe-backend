@@ -43,6 +43,7 @@ server/
 │   ├── staff/             the managers and waiters of each branch; who may manage whom
 │   ├── tables/            the areas and tables of each branch, and the codes on their stickers
 │   ├── menus/             shared menus, each branch's copy, categories, items, sizes, options, photos; giving a menu
+│   ├── shifts/            each branch's shifts, opened and closed by a manager; which waiter has which tables
 │   ├── guest/             what a guest's phone reads with no login: the table a sticker opens, and its menu
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
