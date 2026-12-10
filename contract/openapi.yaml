@@ -2553,9 +2553,10 @@ paths:
           branch; the owner, every branch.
         - Each event is three lines: `id:` its number, `event:` its kind, `data:` an
           `Event` as JSON. A blank line ends it.
-        - The first event is `ready`. Its `id` is the last number the server holds, and its
-          data is `{"last_event_id": 1041}`. A screen that opened the line with no
-          `Last-Event-ID` reads what it shows after `ready`, so that it misses nothing.
+        - With `Last-Event-ID`, the line starts with every event the screen missed.
+        - Then comes `ready`. Its `id` is the last number the server holds, and its data is
+          `{"last_event_id": 1041}`. A screen that opened the line with no `Last-Event-ID`
+          reads what it shows after `ready`, so that it misses nothing.
         - `reload` means the events since `Last-Event-ID` are no longer kept: read
           everything again and open a new line with no `Last-Event-ID`.
         - A line that starts with `:` is a comment that keeps the line alive. Skip it.
