@@ -318,17 +318,29 @@ func (s *Service) addOrder(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	status := http.StatusCreated
-	var out Order
+	out, again, err := s.takeByMouth(ctx, a.StaffID, tableID, client, lines)
+	if err != nil {
+		return err
+	}
+	if again {
+		return httpx.JSON(w, http.StatusOK, out)
+	}
+	return httpx.JSON(w, http.StatusCreated, out)
+}
+
+// takeByMouth adds an order a guest gave aloud, confirmed at once by the
+// waiter given. The waiter's client ID seen before answers the order it
+// made, with again true.
+func (s *Service) takeByMouth(ctx context.Context, by, tableID, client uuid.UUID, lines []line) (out Order, again bool, err error) {
 	err = s.db.InTx(ctx, func(tx db.Tx) error {
 		q := servicedb.New(tx)
 		table, err := lockTable(ctx, q, tableID)
 		if err != nil {
 			return err
 		}
-		existing, err := q.WaiterOrderByClient(ctx, servicedb.WaiterOrderByClientParams{SentBy: a.StaffID, ClientID: client})
+		existing, err := q.WaiterOrderByClient(ctx, servicedb.WaiterOrderByClientParams{SentBy: by, ClientID: client})
 		if err == nil {
-			status = http.StatusOK
+			again = true
 			out, err = oneOrder(ctx, q, existing)
 			return err
 		}
@@ -341,13 +353,13 @@ func (s *Service) addOrder(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		now := s.now()
-		visit, opened, err := s.visitFor(ctx, q, table, a.StaffID, now)
+		visit, opened, err := s.visitFor(ctx, q, table, by, now)
 		if err != nil {
 			return err
 		}
 		order, err := q.AddWaiterOrder(ctx, servicedb.AddWaiterOrderParams{
 			BranchID: table.BranchID, TableID: table.ID, VisitID: visit.ID, ClientID: client,
-			SentBy: a.StaffID, Now: now,
+			SentBy: by, Now: now,
 		})
 		if err != nil {
 			return err
@@ -369,10 +381,7 @@ func (s *Service) addOrder(w http.ResponseWriter, r *http.Request) error {
 		list = append(list, events.Event{Kind: eventOrderAdded, BranchID: table.BranchID, TableID: table.ID, VisitID: visit.ID, OrderID: order.ID, To: to})
 		return s.record(ctx, tx, list...)
 	})
-	if err != nil {
-		return err
-	}
-	return httpx.JSON(w, status, out)
+	return out, again, err
 }
 
 // lockTable locks the table of the path, if the caller works in its branch.
@@ -622,8 +631,12 @@ func (c *confirming) confirm(ctx context.Context, order servicedb.Order, refused
 	if err != nil {
 		return err
 	}
+	// A line the waiter app took off before (refused, as "other") stays so.
 	all := true
 	for _, it := range items {
+		if it.State != stateWaiting {
+			continue
+		}
 		reason, ok := refused[it.ID]
 		if !ok {
 			all = false

@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/payments"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/waiterapp"
@@ -31,6 +32,23 @@ func (o owed) Owed(ctx context.Context, tx db.Tx, visit uuid.UUID) (waiterapp.Ow
 		}
 	}
 	return out, nil
+}
+
+// bills gives live service what paying says of a visit's bill
+// (service.Bills): what it still owes, its group's when it pays together;
+// and what follows a change of it.
+type bills struct{ p *payments.Payments }
+
+func (b bills) Left(ctx context.Context, tx db.Tx, visit uuid.UUID) (int64, error) {
+	own, g, err := b.p.Owed(ctx, tx, visit)
+	if g != nil {
+		return g.DueCents, err
+	}
+	return own.DueCents, err
+}
+
+func (b bills) Changed(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error) {
+	return b.p.BillChanged(ctx, tx, visit, by)
 }
 
 func paid(list []payments.Payment) []waiterapp.Payment {

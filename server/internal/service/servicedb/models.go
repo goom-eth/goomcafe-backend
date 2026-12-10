@@ -11,18 +11,19 @@ import (
 )
 
 type Order struct {
-	ID            uuid.UUID
-	BranchID      uuid.UUID
-	TableID       uuid.UUID
-	VisitID       *uuid.UUID
-	Source        string
-	ClientID      uuid.UUID
-	GuestDeviceID *uuid.UUID
-	SentBy        *uuid.UUID
-	State         string
-	SentAt        time.Time
-	HandledBy     *uuid.UUID
-	HandledAt     *time.Time
+	ID             uuid.UUID
+	BranchID       uuid.UUID
+	TableID        uuid.UUID
+	VisitID        *uuid.UUID
+	Source         string
+	ClientID       uuid.UUID
+	GuestDeviceID  *uuid.UUID
+	SentBy         *uuid.UUID
+	State          string
+	SentAt         time.Time
+	HandledBy      *uuid.UUID
+	HandledAt      *time.Time
+	HandledRequest *uuid.UUID
 }
 
 type OrderItem struct {

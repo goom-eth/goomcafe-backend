@@ -58,6 +58,99 @@ func (q *Queries) Alerts(ctx context.Context, branchID uuid.UUID) ([]AlertsRow, 
 	return items, nil
 }
 
+const menu = `-- name: Menu :many
+SELECT c.id AS category_id, c.name AS category_name, coalesce(c.name_am, '')::text AS category_name_am,
+       i.id, i.name, coalesce(i.name_am, '')::text AS name_am, i.price_cents, i.sold_out
+FROM menus m
+JOIN menu_categories c ON c.menu_id = m.id AND c.active
+JOIN menu_items i      ON i.category_id = c.id AND i.active
+WHERE m.branch_id = $1::uuid AND m.active
+ORDER BY c.sort_order, c.name, c.id, i.sort_order, i.name, i.id
+`
+
+type MenuRow struct {
+	CategoryID     uuid.UUID
+	CategoryName   string
+	CategoryNameAm string
+	ID             uuid.UUID
+	Name           string
+	NameAm         string
+	PriceCents     int64
+	SoldOut        bool
+}
+
+// The branch's menu that is switched on: its items that are switched on, in
+// categories that are switched on, in the order the menu shows them.
+func (q *Queries) Menu(ctx context.Context, branchID uuid.UUID) ([]MenuRow, error) {
+	rows, err := q.db.Query(ctx, menu, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MenuRow{}
+	for rows.Next() {
+		var i MenuRow
+		if err := rows.Scan(
+			&i.CategoryID,
+			&i.CategoryName,
+			&i.CategoryNameAm,
+			&i.ID,
+			&i.Name,
+			&i.NameAm,
+			&i.PriceCents,
+			&i.SoldOut,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const menuSizes = `-- name: MenuSizes :many
+SELECT id, item_id, name, coalesce(name_am, '')::text AS name_am, price_cents
+FROM item_sizes
+WHERE active AND item_id = ANY ($1::uuid[])
+ORDER BY sort_order, name, id
+`
+
+type MenuSizesRow struct {
+	ID         uuid.UUID
+	ItemID     uuid.UUID
+	Name       string
+	NameAm     string
+	PriceCents int64
+}
+
+func (q *Queries) MenuSizes(ctx context.Context, itemIds []uuid.UUID) ([]MenuSizesRow, error) {
+	rows, err := q.db.Query(ctx, menuSizes, itemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MenuSizesRow{}
+	for rows.Next() {
+		var i MenuSizesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.Name,
+			&i.NameAm,
+			&i.PriceCents,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const openRequests = `-- name: OpenRequests :many
 SELECT table_id, kind, taps, opened_at
 FROM requests
@@ -102,6 +195,7 @@ const orderLines = `-- name: OrderLines :many
 SELECT id, order_id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, state
 FROM order_items
 WHERE order_id = ANY($1::uuid[])
+  AND (state <> 'refused' OR refused_reason = 'sold_out')
 ORDER BY order_id, position
 `
 
@@ -119,7 +213,9 @@ type OrderLinesRow struct {
 }
 
 // The lines of the orders, in their order. A line's name and price are as
-// they were when it was sent; its price includes its options.
+// they were when it was sent; its price includes its options. A line
+// refused for another reason than sold out is not on the order for the
+// app: the waiter took it off before confirming.
 func (q *Queries) OrderLines(ctx context.Context, orderIds []uuid.UUID) ([]OrderLinesRow, error) {
 	rows, err := q.db.Query(ctx, orderLines, orderIds)
 	if err != nil {

@@ -124,6 +124,12 @@ UPDATE menu_items SET sold_out = true
 WHERE id = $1 AND NOT sold_out
 RETURNING id;
 
+-- name: MarkBackOnMenu :one
+-- A waiter marks an item sold out no longer.
+UPDATE menu_items SET sold_out = false
+WHERE id = $1 AND sold_out
+RETURNING id;
+
 -- --- Orders -----------------------------------------------------------------
 
 -- name: GuestOrderByClient :one
@@ -205,6 +211,22 @@ ORDER BY sent_at, id;
 
 -- name: OrderItems :many
 SELECT * FROM order_items WHERE order_id = ANY (@ids::uuid[]) ORDER BY order_id, position;
+
+-- name: LockLine :one
+-- A line of an order, locked: the waiter app changes how many of it.
+SELECT * FROM order_items WHERE id = $1 FOR UPDATE;
+
+-- name: SetQuantity :exec
+UPDATE order_items SET quantity = @quantity::integer WHERE id = @id;
+
+-- name: TakeLineOff :exec
+-- A line not confirmed yet, taken off before it was: refused, as "other".
+UPDATE order_items SET state = 'refused', refused_reason = 'other'
+WHERE id = $1 AND state = 'waiting';
+
+-- name: KeepHandledRequest :exec
+-- The Idempotency-Key the waiter app confirmed or refused the order with.
+UPDATE orders SET handled_request = @request::uuid WHERE id = @id;
 
 -- --- Requests ---------------------------------------------------------------
 

@@ -618,6 +618,40 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("paying together: %+v, then %+v", together, paidTogether)
 	}
 
+	// --- The waiter app's line changes, with paying's own bill (GOO-166) ------
+	// Dawit adds three large drinks by mouth at table 8 from the app, and
+	// takes 32 ETB in cash. One drink is not available. Taking off both
+	// others would leave less than was paid; taking off one more leaves the
+	// bill paid, and the table is settled.
+	api.ok(dawitIn, "POST", "/tables/"+table[8]+"/by-mouth", map[string]any{"lines": []map[string]any{
+		{"item_id": drink.ID, "size_id": drink.Sizes[1].ID, "qty": 3},
+	}}, 204)
+	var eight struct {
+		Visit struct {
+			ID string `json:"id"`
+		} `json:"visit"`
+		Orders []struct {
+			ID    string `json:"id"`
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+		} `json:"orders"`
+	}
+	api.ok(dawitIn, "GET", "/tables/"+table[8]+"/service", nil, 200).decode(&eight)
+	api.ok(dawitIn, "POST", "/visits/"+eight.Visit.ID+"/payments", map[string]any{"client_id": uuid.NewString(), "kind": "cash", "amount_cents": 3200}, 201)
+	drinksLine := "/tables/" + table[8] + "/orders/" + eight.Orders[0].ID + "/lines/" + eight.Orders[0].Items[0].ID
+	api.ok(dawitIn, "PUT", drinksLine, map[string]any{"qty": 2}, 204)
+	if a := api.ok(dawitIn, "PUT", drinksLine, map[string]any{"qty": 0}, 409); a.field("code") != "already_paid" {
+		t.Errorf("the paid drinks, taken off: %s", a.body)
+	}
+	api.ok(dawitIn, "PUT", drinksLine, map[string]any{"qty": 1}, 204)
+	var settled struct {
+		Visit *struct{} `json:"visit"`
+	}
+	if api.ok(dawitIn, "GET", "/tables/"+table[8]+"/service", nil, 200).decode(&settled); settled.Visit != nil {
+		t.Error("table 8 is not settled at 0")
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -660,6 +694,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"menu_item.sold_out", "order_item.cancelled", "request.cleared",
 		"bank_accounts.replaced",
 		"discount.given", "payment.moved", "visit.closed_unpaid", "pay_group.made",
+		"order_item.changed", "order_item.changed",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -691,8 +726,8 @@ func TestSettingUpACafe(t *testing.T) {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 54 {
-		t.Errorf("Bole's log has %d entries, want 54: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 56 {
+		t.Errorf("Bole's log has %d entries, want 56: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

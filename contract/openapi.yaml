@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.10.0
+  version: 0.11.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -111,6 +111,14 @@ info:
     |---|---|---|
     | 404 | `no_table` | No such table in the caller's branch, or it is switched off |
     | 409 | `assigned_table` | The table is the waiter's own in the shift: only a manager moves it |
+    | 404 | `no_order` | No such order at the table, or no such line of it that the table's screen shows (0.11.0, GOO-166) |
+    | 409 | `already_confirmed` | The order was confirmed or refused first; or more of a confirmed line, which is a new order |
+    | 409 | `already_paid` | The change would take the bill below what is paid already |
+    | 404 | `no_item` | No such item on the branch's menu that is switched on |
+    | 409 | `sold_out` | An item is marked sold out |
+
+    The waiter app's paths answer any body or parameter outside the schema with
+    `bad_request` (400), whatever was wrong with it, and send no `fields`.
 
     The own codes of phase 3, paying:
 
@@ -282,6 +290,18 @@ info:
       sales part of the payments toward it.
     - The stock is not kept until phase 5: every line's stock is `ok`, with no count, and
       `GET /stock-warnings` answers an empty list.
+    - **The Idempotency-Key header** (0.11.0) is one per waiter action; the app sends the
+      same key again when it retries the action. A repeated key of the same waiter is
+      answered as the first time was, and nothing is done twice. Confirming keeps the key's
+      ID with the order; by mouth makes the order's `client_id` from it. A key takes up to
+      1024 characters: the app's own keys name the table and the order, or carry the
+      receipt.
+    - **A line changes** while the waiter helps the guest (decided by Bisrat Beriso, 10
+      Dec 2026). A line that waits takes any number from 1 to 99, and 0 takes it off: it
+      is refused as `other`, and the app's screens no longer show it. A confirmed line
+      only goes down and the bill follows; 0 cancels it as "Not available". A bill paid
+      in part that a smaller line brings to 0 is settled, as after a discount. A line
+      holds up to 99 (it was 50); a guest's order still sends at most 50 of a line.
 
     ### The open line
 
@@ -1054,6 +1074,174 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/WaiterStockWarning"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/orders/{order_id}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+      - $ref: "#/components/parameters/OrderID"
+    post:
+      tags: [waiter-app]
+      operationId: confirmWaiterOrder
+      summary: Confirm a waiting order; the lines named are refused as sold out
+      x-access-level: staff
+      description: |
+        The prices are those the order was sent with. The first confirmation opens the
+        table's visit. A line refused as sold out marks its item sold out on the menu
+        (point 13); the guest sees it. When every line is refused, the order is refused.
+        The body may be left out: then nothing is sold out.
+
+        The same waiter's same Idempotency-Key answers 204 again, and does nothing.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `bad_request` | A line named is not a line of the order |
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 404 | `no_order` | No such order at the table |
+        | 409 | `already_confirmed` | The order was confirmed or refused first |
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterConfirmRequest"
+      responses:
+        "204":
+          description: Confirmed
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/orders/{order_id}/lines/{line_id}:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+      - $ref: "#/components/parameters/OrderID"
+      - $ref: "#/components/parameters/LineID"
+    put:
+      tags: [waiter-app]
+      operationId: changeWaiterLine
+      summary: How many of a line the guest gets; 0 takes it off
+      x-access-level: staff
+      description: |
+        See "A line changes" at the top. The guest's phone and every waiter's screen are
+        told (`order.changed`); a confirmed line's change of the bill too (`bill.changed`,
+        and `visit.settled` when it settles the visit). An order that waits with no line
+        left is refused (`order.refused`). Setting the number the line has changes
+        nothing.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `bad_request` | `qty` is missing, or not from 0 to 99 |
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 404 | `no_order` | No such order at the table, or no such line of it; or the line is refused or cancelled, or its visit is over |
+        | 409 | `already_confirmed` | More of a confirmed line: that is a new order |
+        | 409 | `already_paid` | The bill would be less than what is paid already |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterLineRequest"
+      responses:
+        "204":
+          description: Changed
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/by-mouth:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [waiter-app]
+      operationId: addWaiterOrderByMouth
+      summary: What the guest said aloud, confirmed at once
+      x-access-level: staff
+      description: |
+        As `POST /tables/{table_id}/orders`, in the app's words: it opens the table's visit
+        when it has none. The Idempotency-Key makes the order's `client_id`: the same
+        waiter's same key answers 204 again and adds nothing. Without a key, every request
+        adds an order.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `bad_request` | No line or more than 50; `qty` not from 1 to 99; a size missing for an item with sizes, or not a size of its item |
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 404 | `no_item` | An item is not on the branch's menu, or is switched off |
+        | 409 | `sold_out` | An item is marked sold out |
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterByMouthRequest"
+      responses:
+        "204":
+          description: Added and confirmed
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menu:
+    get:
+      tags: [waiter-app]
+      operationId: getWaiterMenu
+      summary: The branch's menu, each item with what the stock says
+      x-access-level: staff
+      description: |
+        The branch's menu that is switched on: its categories that have items switched on,
+        in the menu's order. An item with sizes costs its smallest size's price. Options
+        are not offered: the app has no place for them. A branch with no menu answers an
+        empty list; the owner, who has no branch, gets 403 `forbidden`.
+      responses:
+        "200":
+          description: The categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WaiterMenuCategory"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /menu/items/{item_id}/sold-out:
+    parameters:
+      - $ref: "#/components/parameters/ItemID"
+    put:
+      tags: [waiter-app]
+      operationId: setWaiterSoldOut
+      summary: Mark a menu item sold out, or back
+      x-access-level: staff
+      description: |
+        Any waiter of the branch, or its manager (decided by Bisrat Beriso, 10 Dec 2026).
+        Guests cannot order it while it is sold out. Every waiter and every guest's phone
+        reads the menu again (`menu.changed`). Marking it as it is changes nothing. The
+        owner, who has no branch, gets 403 `forbidden`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `bad_request` | `sold_out` is missing |
+        | 404 | `no_item` | No such item on the branch's menu, or it is switched off |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterSoldOutRequest"
+      responses:
+        "204":
+          description: Saved
         default:
           $ref: "#/components/responses/Error"
 
@@ -4273,7 +4461,8 @@ paths:
         | `item_option.created`, `item_option.updated` | `item_option` | |
         | `shift.created`, `shift.updated`, `shift.assignments_set` | `shift` | |
         | `shift.opened`, `shift.closed` | `shift` | |
-        | `menu_item.sold_out` | `menu_item` | A waiter refused an item as sold out, which marked it sold out (point 13) |
+        | `menu_item.sold_out` | `menu_item` | A waiter refused an item as sold out, which marked it sold out (point 13); or a waiter marked it sold out, or back on the menu (`details.sold_out`) |
+        | `order_item.changed` | `order_item` | The waiter app changed how many of a line the guest gets, or took it off (`details.quantity`, and `details.state` when it is off) |
         | `order_item.cancelled` | `order_item` | A manager cancelled a confirmed item |
         | `request.cleared` | `request` | A manager cleared a request |
         | `bank_accounts.replaced` | `cafe` | The owner replaced the cafe's bank accounts. `details.accounts` holds the list before and after |
@@ -5018,6 +5207,24 @@ components:
       schema:
         type: string
         format: uuid
+    LineID:
+      name: line_id
+      in: path
+      required: true
+      description: A line of an order
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        One per waiter action; a retry of the same action sends the same key. The same
+        waiter's same key is answered as the first time was, and nothing is done twice.
+      schema:
+        type: string
+        maxLength: 1024
     OrderItemID:
       name: order_item_id
       in: path
@@ -6858,6 +7065,7 @@ components:
         - order.refused
         - order.added
         - order_item.cancelled
+        - order.changed
         - visit.opened
         - visit.bill
         - request.opened
@@ -6881,6 +7089,7 @@ components:
         | `order.refused` | Every item of an order was refused |
         | `order.added` | A waiter added an order by mouth |
         | `order_item.cancelled` | A manager cancelled a confirmed item |
+        | `order.changed` | The waiter app changed how many of a line the guest gets, or took it off |
         | `visit.opened` | A table's first confirmation opened its visit |
         | `visit.bill` | The bill was asked for |
         | `request.opened` | A guest's order, call or "bill please" made a request |
@@ -6888,7 +7097,7 @@ components:
         | `request.alert` | The third tap: it reached every waiter |
         | `request.ended` | A request ended, or a manager cleared its alert |
         | `tables.changed` | Who serves which table changed: a shift opened or closed, tables moved, a waiter helps |
-        | `menu.changed` | An item was marked sold out |
+        | `menu.changed` | An item was marked sold out, or back on the menu |
         | `payment.made` | A payment was saved: a bank check, cash or "paid, not checked" |
         | `payment.moved` | A manager moved a payment. One event for each of the two visits |
         | `bill.changed` | What a visit owes changed otherwise: a discount, a printed receipt, a pay group made or undone |
@@ -7214,6 +7423,125 @@ components:
           type: string
           nullable: true
           description: The table's waiter in the open shift
+
+    WaiterConfirmRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        sold_out:
+          type: array
+          description: The lines refused as sold out. The guest sees them
+          items:
+            type: string
+            format: uuid
+
+    WaiterLineRequest:
+      type: object
+      additionalProperties: false
+      required: [qty]
+      properties:
+        qty:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 99
+
+    WaiterByMouthRequest:
+      type: object
+      additionalProperties: false
+      required: [lines]
+      properties:
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/WaiterByMouthLine"
+
+    WaiterByMouthLine:
+      type: object
+      additionalProperties: false
+      required: [item_id, qty]
+      properties:
+        item_id:
+          type: string
+          format: uuid
+        size_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Required when the item has sizes
+        qty:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 99
+
+    WaiterSoldOutRequest:
+      type: object
+      additionalProperties: false
+      required: [sold_out]
+      properties:
+        sold_out:
+          type: boolean
+
+    WaiterMenuCategory:
+      type: object
+      additionalProperties: false
+      required: [name, name_am, items]
+      properties:
+        name:
+          type: string
+        name_am:
+          type: string
+          description: '`""` when it has no Amharic name'
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WaiterMenuItem"
+
+    WaiterMenuItem:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am, price, sizes, sold_out, stock]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+        price:
+          type: integer
+          format: int64
+          description: In santim. With sizes, the smallest size's
+        sizes:
+          type: array
+          items:
+            $ref: "#/components/schemas/WaiterMenuSize"
+        sold_out:
+          type: boolean
+          description: Marked sold out; it cannot be added
+        stock:
+          $ref: "#/components/schemas/WaiterStock"
+
+    WaiterMenuSize:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am, price]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Large
+        name_am:
+          type: string
+        price:
+          type: integer
+          format: int64
 
     WaiterEventKind:
       type: string

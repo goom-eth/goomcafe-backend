@@ -77,6 +77,7 @@ const (
 const (
 	actionSoldOut        = "menu_item.sold_out"
 	actionItemCancelled  = "order_item.cancelled"
+	actionLineChanged    = "order_item.changed"
 	actionRequestCleared = "request.cleared"
 	thingMenuItem        = "menu_item"
 	thingOrderItem       = "order_item"
@@ -90,6 +91,7 @@ const (
 	eventOrderRefused   = "order.refused"
 	eventOrderAdded     = "order.added"
 	eventItemCancelled  = "order_item.cancelled"
+	eventOrderChanged   = "order.changed"
 	eventVisitOpened    = "visit.opened"
 	eventVisitBill      = "visit.bill"
 	eventRequestOpened  = "request.opened"
@@ -160,6 +162,8 @@ type Service struct {
 	events *events.Log
 	hub    *events.Hub
 	clock  clock.Clock
+	// bills is what paying says a visit owes (UseBills).
+	bills Bills
 	// perPhone and perTable limit what guests' phones send.
 	perPhone *ratelimit.Limiter
 	perTable *ratelimit.Limiter
@@ -201,6 +205,10 @@ func (s *Service) Register(api, stream *access.Router) {
 	api.Post(access.Staff, "/my-tables/{table_id}", s.addMyTable)
 	api.Delete(access.Staff, "/my-tables/{table_id}", s.removeMyTable)
 	api.Post(access.Staff, "/alerts/{table_id}/handled", s.alertHandled)
+	api.Post(access.Staff, "/tables/{table_id}/orders/{order_id}/confirm", s.appConfirm)
+	api.Put(access.Staff, "/tables/{table_id}/orders/{order_id}/lines/{line_id}", s.changeLine)
+	api.Post(access.Staff, "/tables/{table_id}/by-mouth", s.byMouth)
+	api.Put(access.Staff, "/menu/items/{item_id}/sold-out", s.setSoldOut)
 	api.Get(access.Manager, "/branches/{branch_id}/service", s.branchService)
 }
 

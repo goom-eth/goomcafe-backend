@@ -103,6 +103,8 @@ func newCafe(t *testing.T) *cafe {
 		($1, 0, $2, 'Tibs', 1, 48000, 'confirmed', NULL), ($1, 1, $2, 'Juice', 1, 9000, 'refused', 'sold_out')`, c.o2, c.menuItem())
 	c.exec(`INSERT INTO orders (id, branch_id, table_id, visit_id, source, client_id, guest_device_id, state, sent_at)
 		VALUES ($1, $2, $3, $4, 'guest', gen_random_uuid(), $5, 'waiting', $6)`, c.o3, c.bole, c.table[2], c.visit2, phone, now.Add(-10*time.Minute))
+	c.exec(`INSERT INTO order_items (order_id, position, item_id, name, quantity, unit_price_cents, state) VALUES ($1, 0, $2, 'Water', 1, 2000, 'waiting')`,
+		c.o3, c.menuItem())
 	c.exec(`INSERT INTO requests (branch_id, table_id, visit_id, kind, order_id, waiter_id, opened_at, last_tap_at) VALUES ($1, $2, $3, 'order', $4, $5, $6, $6)`,
 		c.bole, c.table[2], c.visit2, c.o3, c.dawit.StaffID, now.Add(-10*time.Minute))
 	c.exec(`INSERT INTO requests (branch_id, table_id, visit_id, kind, waiter_id, opened_at, last_tap_at) VALUES ($1, $2, $3, 'bill', $4, $5, $5)`,
@@ -316,5 +318,68 @@ func TestTheAlertsAndTheStock(t *testing.T) {
 	}
 	if a := c.get(c.dawit, "/stock-warnings"); a.status != http.StatusOK || string(a.body) != "[]\n" {
 		t.Errorf("the stock warnings: %d %s", a.status, a.body)
+	}
+}
+
+func TestTheMenu(t *testing.T) {
+	c := newCafe(t)
+	// newCafe's items are on menus of no branch. Bole's menu: drinks and
+	// food, in that order, with one item switched off and one category
+	// switched off.
+	menu, drinks, food, winter := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	c.exec(`INSERT INTO menus (id, branch_id, name) VALUES ($1, $2, 'Bole menu')`, menu, c.bole)
+	c.exec(`INSERT INTO menu_categories (id, menu_id, name, name_am, sort_order, active) VALUES
+		($1, $4, 'Food', NULL, 2, true), ($2, $4, 'Drinks', 'መጠጥ', 1, true), ($3, $4, 'Winter', NULL, 0, false)`, food, drinks, winter, menu)
+	macchiato, tibs, shiro := uuid.New(), uuid.New(), uuid.New()
+	c.exec(`INSERT INTO menu_items (id, menu_id, category_id, name, name_am, price_cents, sold_out, active) VALUES
+		($1, $4, $5, 'Macchiato', 'ማኪያቶ', 5000, false, true),
+		($2, $4, $6, 'Tibs', NULL, 48000, false, true),
+		($3, $4, $6, 'Shiro', NULL, 30000, true, true),
+		(gen_random_uuid(), $4, $6, 'Kitfo', NULL, 52000, false, false),
+		(gen_random_uuid(), $4, $7, 'Mulled wine', NULL, 9000, false, true)`,
+		macchiato, tibs, shiro, menu, drinks, food, winter)
+	small, large := uuid.New(), uuid.New()
+	c.exec(`INSERT INTO item_sizes (id, menu_id, item_id, name, name_am, price_cents, sort_order, active) VALUES
+		($1, $3, $4, 'Large', 'ትልቅ', 6000, 2, true), ($2, $3, $4, 'Small', NULL, 4000, 1, true),
+		(gen_random_uuid(), $3, $4, 'Tiny', NULL, 1000, 0, false)`, large, small, menu, macchiato)
+
+	a := c.get(c.dawit, "/menu")
+	var got []waiterapp.MenuCategory
+	a.decode(&got)
+	ok := waiterapp.Stock{Level: "ok"}
+	want := []waiterapp.MenuCategory{
+		{Name: "Drinks", NameAm: "መጠጥ", Items: []waiterapp.MenuItem{{ID: macchiato, Name: "Macchiato", NameAm: "ማኪያቶ", Price: 4000, Stock: ok,
+			Sizes: []waiterapp.MenuSize{{ID: small, Name: "Small", Price: 4000}, {ID: large, Name: "Large", NameAm: "ትልቅ", Price: 6000}}}}},
+		{Name: "Food", Items: []waiterapp.MenuItem{
+			{ID: shiro, Name: "Shiro", Price: 30000, Sizes: []waiterapp.MenuSize{}, SoldOut: true, Stock: ok},
+			{ID: tibs, Name: "Tibs", Price: 48000, Sizes: []waiterapp.MenuSize{}, Stock: ok},
+		}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the menu:\n%+v\nwant\n%+v", got, want)
+	}
+	if a := c.get(c.hana, "/menu"); a.status != http.StatusOK || string(a.body) != "[]\n" {
+		t.Errorf("Piassa has no menu: %d %s", a.status, a.body)
+	}
+	if a := c.get(c.owner, "/menu"); a.status != http.StatusForbidden {
+		t.Errorf("the owner: %d %s", a.status, a.body)
+	}
+}
+
+// A line the waiter took off before confirming is not on the table's
+// screen, and nor is an order with no line left.
+func TestALineTakenOff(t *testing.T) {
+	c := newCafe(t)
+	c.exec(`INSERT INTO order_items (order_id, position, item_id, name, quantity, unit_price_cents, state, refused_reason)
+		VALUES ($1, 1, $2, 'Water', 1, 2000, 'refused', 'other')`, c.o1, c.menuItem())
+	c.exec(`UPDATE order_items SET state = 'refused', refused_reason = 'other' WHERE order_id = $1`, c.o3)
+	var d1, d2 waiterapp.TableDetail
+	c.get(c.dawit, "/tables/"+c.table[1].String()).decode(&d1)
+	c.get(c.dawit, "/tables/"+c.table[2].String()).decode(&d2)
+	if len(d1.Orders) != 1 || len(d1.Orders[0].Lines) != 1 || d1.Orders[0].Lines[0].Name != "Macchiato (Extra shot)" {
+		t.Errorf("table 1: %+v", d1.Orders)
+	}
+	if len(d2.Orders) != 1 || d2.Orders[0].ID != c.o2 {
+		t.Errorf("table 2: %+v", d2.Orders)
 	}
 }

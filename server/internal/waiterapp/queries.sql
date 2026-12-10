@@ -33,10 +33,13 @@ ORDER BY sent_at, id;
 
 -- name: OrderLines :many
 -- The lines of the orders, in their order. A line's name and price are as
--- they were when it was sent; its price includes its options.
+-- they were when it was sent; its price includes its options. A line
+-- refused for another reason than sold out is not on the order for the
+-- app: the waiter took it off before confirming.
 SELECT id, order_id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, state
 FROM order_items
 WHERE order_id = ANY(sqlc.arg(order_ids)::uuid[])
+  AND (state <> 'refused' OR refused_reason = 'sold_out')
 ORDER BY order_id, position;
 
 -- name: Alerts :many
@@ -54,3 +57,20 @@ ORDER BY r.table_id, r.alert_at;
 
 -- name: StaffNames :many
 SELECT id, name FROM staff WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: Menu :many
+-- The branch's menu that is switched on: its items that are switched on, in
+-- categories that are switched on, in the order the menu shows them.
+SELECT c.id AS category_id, c.name AS category_name, coalesce(c.name_am, '')::text AS category_name_am,
+       i.id, i.name, coalesce(i.name_am, '')::text AS name_am, i.price_cents, i.sold_out
+FROM menus m
+JOIN menu_categories c ON c.menu_id = m.id AND c.active
+JOIN menu_items i      ON i.category_id = c.id AND i.active
+WHERE m.branch_id = @branch_id::uuid AND m.active
+ORDER BY c.sort_order, c.name, c.id, i.sort_order, i.name, i.id;
+
+-- name: MenuSizes :many
+SELECT id, item_id, name, coalesce(name_am, '')::text AS name_am, price_cents
+FROM item_sizes
+WHERE active AND item_id = ANY (@item_ids::uuid[])
+ORDER BY sort_order, name, id;
