@@ -54,7 +54,7 @@ func newCafe(t *testing.T) *cafe {
 		partner: partnertest.New(t), service: &settler{settled: map[uuid.UUID]uuid.UUID{}},
 		bole: uuid.New(), piassa: uuid.New(), boleArea: uuid.New(), piassaArea: uuid.New(), item: uuid.New(),
 	}
-	c.start(c.partner)
+	c.start(c.partner.Client())
 	c.exec(`INSERT INTO cafe (name, calendar, vat_rate_bp) VALUES ('Entoto Cafe', 'ethiopian', 1500)`)
 	c.exec(`INSERT INTO branches (id, name) VALUES ($1, 'Bole'), ($2, 'Piassa')`, c.bole, c.piassa)
 	c.exec(`INSERT INTO areas (id, branch_id, name) VALUES ($1, $2, 'Hall'), ($3, $4, 'Hall')`, c.boleArea, c.bole, c.piassaArea, c.piassa)
@@ -85,14 +85,10 @@ func newCafe(t *testing.T) *cafe {
 	return c
 }
 
-// start serves paying with this Goom Verify (nil: none).
-func (c *cafe) start(partner *partnertest.Partner) {
+// start serves paying with this Goom Verify client (nil: none).
+func (c *cafe) start(gv *goomverify.Client) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if partner == nil {
-		c.payments = payments.New(c.db, audit.New(c.clock), events.New(c.clock), c.service, c, nil, log, c.clock)
-		return
-	}
-	c.payments = payments.New(c.db, audit.New(c.clock), events.New(c.clock), c.service, c, partner.Client(), log, c.clock)
+	c.payments = payments.New(c.db, audit.New(c.clock), events.New(c.clock), c.service, c, gv, log, c.clock)
 }
 
 func (c *cafe) exec(sql string, args ...any) {
