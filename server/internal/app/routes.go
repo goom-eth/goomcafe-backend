@@ -34,8 +34,8 @@ import (
 // feature name, so that two people adding features rarely touch the same
 // line.
 //
-// Every API route is registered with its level (access.Public, Staff,
-// Manager, Owner): who may call it. Routes lists them all.
+// Every API route is registered with its level (access.Public, Guest,
+// Staff, Manager, Owner): who may call it. Routes lists them all.
 //
 // Every route of level public is limited per address (the contract, "Who
 // may call what"): publicPerMinute requests a minute, publicBurst at once.
@@ -44,12 +44,16 @@ import (
 func (a *App) routes() http.Handler {
 	root := httpx.NewRouter()
 	public := ratelimit.NewLimiter(a.clock, publicPerMinute, publicBurst).PerAddress(a.cfg.TrustedProxies)
+	// A guest's phone is guarded by live service, a person by the login.
 	guard := func(level access.Level) httpx.Middleware {
-		check := a.auth.Guard(level)
-		if level != access.Public {
-			return check
+		switch level {
+		case access.Guest:
+			return a.service.Guard()
+		case access.Public:
+			check := a.auth.Guard(level)
+			return func(next http.Handler) http.Handler { return public(check(next)) }
 		}
-		return func(next http.Handler) http.Handler { return public(check(next)) }
+		return a.auth.Guard(level)
 	}
 
 	// Every normal API route: never cached, and limited in time. The
@@ -73,6 +77,7 @@ func (a *App) routes() http.Handler {
 	a.hub.Register(stream, a.auth.Recheck)
 	guest.Register(api, a.db)
 	menus.Register(api, a.db, a.audit, a.photos)
+	a.service.Register(api, stream)
 	// Switching a table or a person off takes it off the shifts.
 	rota := shifts.New(a.db, a.audit, a.clock)
 	rota.Register(api)

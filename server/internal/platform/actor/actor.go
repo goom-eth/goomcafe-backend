@@ -1,6 +1,7 @@
 // Package actor is the caller of a request: who is logged in, in which role,
 // for which branch. The login middleware (internal/auth) puts it into the
-// request's context; a handler reads it with From or Must.
+// request's context; a handler reads it with From or Must. A guest's phone
+// is a caller too, of another kind: Guest, read with GuestFrom or MustGuest.
 //
 // It holds IDs only. A name never travels in the context, so it cannot reach
 // a log line by accident.
@@ -87,4 +88,47 @@ func Must(ctx context.Context) Actor {
 		panic("actor: no caller in the context; is the route registered as public?")
 	}
 	return a
+}
+
+// Guest is a guest's phone: the caller of a route of the guest level. It
+// holds IDs only, like Actor. The guest guard (internal/service) puts it
+// into the request's context.
+type Guest struct {
+	// PhoneID is the phone's row (guest_devices).
+	PhoneID uuid.UUID
+	// BranchID and TableID are the table whose sticker the phone opened.
+	BranchID uuid.UUID
+	TableID  uuid.UUID
+}
+
+// LogValue lets a Guest be logged whole: IDs only.
+func (g Guest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("guest_phone_id", g.PhoneID.String()),
+		slog.String("branch_id", g.BranchID.String()),
+		slog.String("table_id", g.TableID.String()),
+	)
+}
+
+type guestKey struct{}
+
+// WithGuest returns a context that carries the guest's phone.
+func WithGuest(ctx context.Context, g Guest) context.Context {
+	return context.WithValue(ctx, guestKey{}, g)
+}
+
+// GuestFrom returns the guest's phone, and false when the caller is none.
+func GuestFrom(ctx context.Context) (Guest, bool) {
+	g, ok := ctx.Value(guestKey{}).(Guest)
+	return g, ok
+}
+
+// MustGuest returns the guest's phone. It panics when there is none: a
+// handler behind the guest level always has one.
+func MustGuest(ctx context.Context) Guest {
+	g, ok := GuestFrom(ctx)
+	if !ok {
+		panic("actor: no guest phone in the context; is the route registered as guest?")
+	}
+	return g
 }

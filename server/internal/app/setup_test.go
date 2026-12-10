@@ -346,6 +346,62 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("the current shift: %+v", cur.Shift)
 	}
 
+	// --- Service: a guest orders, Dawit confirms, Sara cancels (GOO-8) ------
+	// A guest's phone opens table 3's sticker: Dawit's table on Saturday.
+	var code3 string
+	for _, s := range sheet.Stickers {
+		if s.Number == 3 {
+			_, code3, _ = strings.Cut(s.URL, "/t/")
+		}
+	}
+	guest := api.guestJoin(code3)
+	drink, dish, soldOut := boleMenu.Items[0], boleMenu.Items[11], boleMenu.Items[10]
+	// Dish 1 is sold out on Bole's menu: the page asks for another.
+	api.ok(guest, "POST", "/guest/orders", map[string]any{"client_id": uuid.NewString(), "items": []map[string]any{
+		{"item_id": soldOut.ID, "quantity": 1},
+	}}, 409)
+	// Two large drinks, and Dish 2 with extra injera, at the prices shown.
+	order := map[string]any{"client_id": uuid.NewString(), "items": []map[string]any{
+		{"item_id": drink.ID, "size_id": drink.Sizes[1].ID, "quantity": 2},
+		{"item_id": dish.ID, "option_ids": []string{dish.Options[0].ID}, "quantity": 1, "note": " Well done "},
+	}}
+	type sentOrder struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+		Items []struct {
+			ID             string  `json:"id"`
+			UnitPriceCents int     `json:"unit_price_cents"`
+			Note           *string `json:"note"`
+		} `json:"items"`
+	}
+	var sent sentOrder
+	api.ok(guest, "POST", "/guest/orders", order, 201).decode(&sent)
+	if sent.State != "waiting" || len(sent.Items) != 2 || sent.Items[0].UnitPriceCents != 3200 ||
+		sent.Items[1].UnitPriceCents != 22000 || sent.Items[1].Note == nil || *sent.Items[1].Note != "Well done" {
+		t.Errorf("the order sent: %+v", sent)
+	}
+	// Dawit confirms it, refusing the dish as sold out: Bole's menu marks
+	// it sold out, in Dawit's name (point 13).
+	api.ok(dawitIn, "POST", "/orders/"+sent.ID+"/confirm", map[string]any{"refused": []map[string]any{
+		{"item_id": sent.Items[1].ID, "reason": "sold_out"},
+	}}, 200)
+	// Sara takes the drinks off the bill.
+	api.ok(sara, "POST", "/order-items/"+sent.Items[0].ID+"/cancel", map[string]any{"reason": "Spilled at the table"}, 200)
+	var visit struct {
+		Orders []struct {
+			State string `json:"state"`
+			Items []struct {
+				State string `json:"state"`
+			} `json:"items"`
+		} `json:"orders"`
+		TotalCents int `json:"total_cents"`
+	}
+	api.ok(guest, "GET", "/guest/visit", nil, 200).decode(&visit)
+	if len(visit.Orders) != 1 || visit.Orders[0].State != "confirmed" || visit.TotalCents != 0 ||
+		visit.Orders[0].Items[0].State != "cancelled" || visit.Orders[0].Items[1].State != "refused" {
+		t.Errorf("the guest's phone shows %+v", visit)
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -387,6 +443,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"table.updated", "shift.assignments_set",
 		"shift.closed",
 		"shift.created", "shift.assignments_set", "shift.opened",
+		"menu_item.sold_out", "order_item.cancelled",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -411,14 +468,14 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("GET /audit-log says %v (next %v)", read, whole.Next)
 	}
 	// Sara reads Bole's part: the people Sara and the owner changed there
-	// (9), the phones (9), its areas and tables (19), its menu (5) and its
-	// shifts (9). The shared menu belongs to no branch.
+	// (9), the phones (9), its areas and tables (19), its menu (5), its
+	// shifts (9) and its service (2). The shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 51 {
-		t.Errorf("Bole's log has %d entries, want 51: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 53 {
+		t.Errorf("Bole's log has %d entries, want 53: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 
@@ -445,10 +502,11 @@ type call struct {
 	entries []uuid.UUID // who made each entry the call added
 }
 
-// person is somebody who is logged in.
+// person is somebody who is logged in, or a guest's phone with its cookie.
 type person struct {
-	id    string
-	token string
+	id     string
+	token  string
+	cookie *http.Cookie
 }
 
 type answer struct {
@@ -570,6 +628,9 @@ func (c *client) send(who person, method, path string, body any) answer {
 	if who.token != "" {
 		req.Header.Set("Authorization", "Bearer "+who.token)
 	}
+	if who.cookie != nil {
+		req.AddCookie(who.cookie)
+	}
 
 	before := c.lastSeq()
 	resp, err := http.DefaultClient.Do(req)
@@ -675,6 +736,29 @@ func (c *client) join(code, label string) phone {
 }
 
 // withToken is who, with the token of a login answer.
+// guestJoin opens a sticker as a new guest's phone, and returns the phone
+// with its cookie. The cookie is Secure, which a cookie jar keeps off
+// http://, so the phone carries it itself.
+func (c *client) guestJoin(sticker string) person {
+	c.t.Helper()
+	req, err := http.NewRequest("POST", c.base+"/api/v1/guest/tables/"+sticker+"/join", nil)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	resp.Body.Close()
+	for _, ck := range resp.Cookies() {
+		if ck.Name == "goomcafe_guest" && resp.StatusCode == http.StatusOK {
+			return person{cookie: &http.Cookie{Name: ck.Name, Value: ck.Value}}
+		}
+	}
+	c.t.Fatalf("opening the sticker %s: status %d, cookies %v", sticker, resp.StatusCode, resp.Cookies())
+	return person{}
+}
+
 func (c *client) withToken(who person, a answer) person {
 	c.t.Helper()
 	var res struct {

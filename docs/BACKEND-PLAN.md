@@ -509,8 +509,8 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 
 ## 6. Phase B3 · Live service
 
-**Goal:** the heart of service works live. A guest orders; the waiter's locked phone buzzes; he
-confirms; every screen updates at once. Calls, "bill please" and the safety net work, and a phone
+**Goal:** the heart of service works live. A guest orders; the waiter's locked phone buzzes; the
+waiter confirms; every screen updates at once. Calls, "bill please" and the safety net work, and a phone
 that drops loses nothing.
 
 **Product phase 2 · Sprints 6–9.** Bethe builds the core side. Abreham builds the buzz relay,
@@ -521,7 +521,7 @@ releases the partner API on Goom Verify staging and runs the load test.
 | Class | Package | Detail |
 |---|---|---|
 | D | `events` | The numbered events, written in the transaction of each change. The hub that sends them. `GET /events`: the open line. |
-| D | `visits` | A table's visit: open, bill asked, settled, closed unpaid. Opened by the first confirmation. |
+| D | `visits` | A table's visit: open, bill asked, settled, closed unpaid. Opened by the first confirmation. *(Built as one package, `service`, with orders, requests and the guest's phone: each of their actions changes the others in one transaction, and features never import each other.)* |
 | D | `orders` | A guest's order waits; the waiter confirms it or refuses items; the waiter adds items "by mouth"; a manager cancels a confirmed item. |
 | D | `requests` | Order to confirm, call waiter, bill please. Who receives each one. The safety net. |
 | D | `buzz` | The waiter's setting, one buzz a minute with grouping, and sending through the relay. |
@@ -546,10 +546,10 @@ releases the partner API on Goom Verify staging and runs the load test.
 
    | Screen | Receives |
    |---|---|
-   | Waiter | His tables and the ones he added, plus requests that reached all waiters of his branch |
-   | Branch manager | Everything in his branch |
+   | Waiter | Their tables and the ones they added, plus requests that reached all waiters of their branch |
+   | Branch manager | Everything in their branch |
    | Owner | Every branch |
-   | Guest | Only his own visit |
+   | Guest | Only their own visit |
 
 6. **After a drop** the screen sends the number of the last event it saw (`Last-Event-ID`), and
    gets everything after it. Events are kept for 24 hours. A screen that was away longer is told
@@ -569,7 +569,7 @@ releases the partner API on Goom Verify staging and runs the load test.
 | `orders`, `order_items` | An order is `waiting`, `confirmed` or `refused`. Each item keeps its size, its options and **its price**, which never changes afterwards. Who confirmed or refused, and why. A cancelled item stays, marked with who and why. The phone's own ID for an order is unique per phone. |
 | `guest_devices` | A random code per guest phone, and the visit it is attached to. |
 | `requests` | The kind; the table's waiter at that moment; the number of taps; the last tap; when it was reminded; when it reached all waiters; who handled it; when and why it ended. |
-| `table_assignments` | A second kind: a table a waiter added himself, for the shift. |
+| `table_assignments` | A second kind: a table a waiter added themselves, for the shift. |
 | The buzzes waiting to be sent | Kept in the database, so that a restart loses no buzz. |
 
 ### API
@@ -603,8 +603,8 @@ releases the partner API on Goom Verify staging and runs the load test.
 
 - A request goes to **the table's waiter for the current shift**. A table with no waiter sends it
   to **every waiter of the branch**, and it shows on the manager's page.
-- A table a waiter **added himself** shows on his screen. Its requests still go to the table's
-  own waiter.
+- A table a waiter **added themselves** shows on their screen. Its requests still go to the
+  table's own waiter.
 - When the manager **moves a table to another waiter**, its open requests go with it.
 - A request **ends when its next step happens**: the order is confirmed, the bill is settled.
 
@@ -636,7 +636,7 @@ releases the partner API on Goom Verify staging and runs the load test.
 
 **Guests**
 
-- A guest reads **only his own visit**.
+- A guest reads **only their own visit**.
 - **Limits per table and per phone** for orders and calls, so nobody can flood a waiter.
 - The guest's code is a cookie that scripts cannot read and that other sites cannot send.
 
@@ -654,7 +654,7 @@ releases the partner API on Goom Verify staging and runs the load test.
 
 ### Tests that prove it
 
-- A guest orders from a sticker code; the request reaches the right waiter; he confirms; the
+- A guest orders from a sticker code; the request reaches the right waiter, who confirms; the
   guest's line and the manager's line receive the events in order.
 - A sold-out item is refused, and the guest orders another.
 - All three taps, and all three endings of an alert.
@@ -675,7 +675,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | Issue | Task | Class | Sprint | Does | Needs | Done when |
 |---|---|---|---|---|---|---|
 | GOO-6 | **Live updates: events and SSE** *(built: `server/internal/events` and `server/internal/platform/jobs`, migration 00009. `GET /api/v1/events` is the staff line; the guest's line comes with its login, in GOO-8. The staff pages may keep their login in a cookie (point 3), and `POST /auth/logout` ends it. A line asks again every 20 seconds whether its login holds)* | D | 6 | Bethe | GOO-154 | A client that reconnects with its last event id receives everything it missed. |
-| GOO-8 | **Orders** | D | 6 | Bethe | — | Tests cover confirm, refuse, by mouth and cancel; prices do not change after confirmation. |
+| GOO-8 | **Orders** *(built: `server/internal/service`, migration 00010: guest phones, visits, orders and their requests; `GET /guest/events`. Points 12, 13 and 15 as the contract proposes them)* | D | 6 | Bethe | — | Tests cover confirm, refuse, by mouth and cancel; prices do not change after confirmation. |
 | GOO-12 | **Buzz relay, part 1** | H | 6 | Abreham | — | The relay accepts a buzz from the test server and refuses an unknown server. |
 | GOO-15 | **Partner API tests in Goom Verify** *(in the Goom Verify repositories)* | H | 6 | Abreham | — | The tests run in Goom Verify’s suite and pass. |
 | GOO-32 | **Requests and routing** | D | 7 | Bethe | — | Tests cover assigned and unassigned tables. |
@@ -690,8 +690,8 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 
 ### Exit
 
-- [ ] A guest orders from the sticker; the waiter's **locked** phone buzzes; he confirms; the
-      guest's page and the manager's page update at once.
+- [ ] A guest orders from the sticker; the waiter's **locked** phone buzzes; the waiter confirms;
+      the guest's page and the manager's page update at once.
 - [ ] A sold-out item is refused and the guest chooses another.
 - [ ] A guest's third call buzzes all waiters of the branch and shows red for the manager.
 - [ ] A phone that loses signal for 30 seconds catches up with nothing lost.
@@ -1248,7 +1248,7 @@ server.
 | 9 | **Giving the shared menu to a branch that already has its copy.** Replace the copy, add what is new, or refuse. | Product | B1, in the phase 1 contract | Add what is new, and leave the branch's own prices and edits. Never replace without asking. |
 | 10 | **Where the sticker sheet is made.** On the server, which then needs a PDF package; or on the manager's page, from QR pictures the server gives. | Abreham | B2 | On the page, as the reports are. The server then needs no PDF package at all. |
 | 11 | **What Goom Verify answers when it refuses a key:** switched off, over the hourly limit, or used from another address. The core must tell these apart from a slow bank, and version 1 of the partner API never changes once it is released. | Abreham | B2, before the partner API reaches staging | Three separate codes. The core shows "checks are off" for the first, "try again" for the second, and raises an alert for the third. |
-| 12 | **Which price an order item keeps.** The price when the guest ordered, or the price when the waiter confirmed. | Product | B2, in the phase 2 contract | The price the guest saw when he ordered. *(Written into the phase 2 contract, 0.4.0, as a proposal to confirm.)* |
+| 12 | **Which price an order item keeps.** The price when the guest ordered, or the price when the waiter confirmed. | Product | B2, in the phase 2 contract | The price the guest saw when they ordered. *(Written into the phase 2 contract, 0.4.0, as a proposal to confirm. Built in GOO-8.)* |
 | 13 | **A waiter refuses an item as "sold out". Is the item then marked sold out on the menu?** If not, the next guest orders it too. | Product | B2, in the phase 2 contract | Yes, for that branch, until a manager marks it available again. It is logged with the waiter's name. *(Written into the phase 2 contract, 0.4.0, as a proposal to confirm.)* |
 | 14 | **When a call that nobody tapped again counts as handled.** Without an end, a call an hour later counts as "called again" against the waiter. | Product | B2, in the phase 2 contract | 3 minutes after the 2-minute rest, with no new tap: the same 3 minutes that end an all-waiters alert. A later tap starts a new call. *(Written into the phase 2 contract, 0.4.0, as a proposal to confirm.)* |
 | 15 | **What a guest phone may see.** The sticker's address is the only key, and an earlier guest still has it. | Product | B2, in the phase 2 contract | A phone is attached to one visit: the one open when it opened the sticker. It keeps that visit after it closes (Paid, the rating), and reaches the table's next visit only by opening the sticker again. A sticker that is abused is replaced. *(Written into the phase 2 contract, 0.4.0, as a proposal to confirm.)* |

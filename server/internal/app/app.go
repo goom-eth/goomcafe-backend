@@ -28,6 +28,7 @@ import (
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/jobs"
 	"goomcafe.et/server/internal/platform/photos"
+	"goomcafe.et/server/internal/service"
 	"goomcafe.et/server/internal/system"
 )
 
@@ -58,7 +59,9 @@ type App struct {
 	clock   clock.Clock
 	audit   *audit.Log
 	auth    *auth.Service
+	events  *events.Log
 	hub     *events.Hub
+	service *service.Service
 	jobs    *jobs.Runner
 	health  *system.Health
 	api     *access.Router
@@ -94,7 +97,9 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		Audit:    a.audit,
 		Proxies:  cfg.TrustedProxies,
 	})
+	a.events = events.New(a.clock)
 	a.hub = events.NewHub(a.db, a.log, events.Options{Clock: a.clock})
+	a.service = service.New(a.db, a.audit, a.events, a.hub, a.clock)
 	a.jobs = jobs.New(a.log)
 	a.jobs.Add(jobs.Job{Name: "events.delete_old", Every: 10 * time.Minute, Run: a.hub.DeleteOld})
 	a.health.Add("db", a.db.Check)

@@ -324,22 +324,23 @@ func required(fields ...field) error {
 
 // --- Every other request ----------------------------------------------------
 
-// Guard is the access.Guard of the server: the middleware that lets a
-// request through when its caller passes the level.
+// Guard is the middleware that lets a person's request through when they
+// pass the level.
 //
 //   - public: everyone passes, and no token is read.
 //   - staff, manager, owner: the request needs a token that still holds.
 //     Without one the answer is 401 unauthorized; with one of too low a role
 //     it is 403 forbidden.
-//   - guest: built in phase B3. A route that asks for it today stops the
-//     server at start, not a guest at night.
+//
+// The guest level is a guest's phone, not a person: package service guards
+// it. Asking this guard for it stops the server at start.
 func (s *Service) Guard(level access.Level) httpx.Middleware {
 	switch level {
 	case access.Public:
 		return func(next http.Handler) http.Handler { return next }
 	case access.Staff, access.Manager, access.Owner:
 	default:
-		panic("auth: the level " + level.String() + " is not built yet")
+		panic("auth: the level " + level.String() + " is not a person's")
 	}
 	return func(next http.Handler) http.Handler {
 		return httpx.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
@@ -364,7 +365,7 @@ func (s *Service) authenticate(r *http.Request) (actor.Actor, error) {
 	if !ok {
 		return actor.Actor{}, unauthorized("Log in first.")
 	}
-	if byCookie && crossSite(r) {
+	if byCookie && httpx.CrossSite(r) {
 		return actor.Actor{}, apierr.Forbidden("Another site may not use this login.")
 	}
 	d, err := s.tokens.parse(raw)
