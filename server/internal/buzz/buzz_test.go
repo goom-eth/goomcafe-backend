@@ -536,7 +536,9 @@ func TestTheRelay(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	relay := buzz.NewRelay(srv.URL, logx.Secret(key))
+	stored := logx.Secret(key)
+	var storeErr error
+	relay := buzz.NewRelay(srv.URL, func(context.Context) (logx.Secret, error) { return stored, storeErr })
 	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling"); err != nil {
 		t.Fatal(err)
 	}
@@ -545,9 +547,22 @@ func TestTheRelay(t *testing.T) {
 		t.Errorf("the relay got %+v", got)
 	}
 
+	// A key stored again is used from the next buzz.
+	stored = key + "-new"
+	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling"); err != nil || got.auth != "Bearer "+key+"-new" {
+		t.Errorf("after a new key: err %v, sent with another key", err)
+	}
+
 	status = http.StatusUnauthorized
 	err := relay.Send(context.Background(), "tok-abel", "Table 2: calling")
 	if err == nil || strings.Contains(err.Error(), "tok-abel") || strings.Contains(err.Error(), key) {
 		t.Errorf("a refusal: %v", err)
+	}
+
+	// No key stored: nothing is sent, and the error says how to store one.
+	got.path, storeErr = "", errors.New("the key is not stored")
+	err = relay.Send(context.Background(), "tok-abel", "Table 2: calling")
+	if err == nil || !strings.Contains(err.Error(), "goomcafe keys set buzz") || got.path != "" {
+		t.Errorf("no key: err %v, the relay got %q", err, got.path)
 	}
 }

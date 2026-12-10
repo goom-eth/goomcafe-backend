@@ -29,6 +29,8 @@ x-server: &server
     GOOMCAFE_ENV: test
     GOOMCAFE_DATABASE_URL: postgres://goomcafe:${GOOMCAFE_TEST_DB_PASSWORD:?set it in deploy/test/.env}@db:5432/goomcafe?sslmode=disable
     GOOMCAFE_AUTH_KEY: ${GOOMCAFE_TEST_AUTH_KEY:?set it in deploy/test/.env}
+    # Seals the keys the server stores ("goomcafe keys set", README.md).
+    GOOMCAFE_SECRET_KEY: ${GOOMCAFE_TEST_SECRET_KEY:?set it in deploy/test/.env}
     # The address the stickers open: the one Caddy answers at.
     GOOMCAFE_PUBLIC_URL: https://${GOOMCAFE_TEST_HOST:-localhost}:${GOOMCAFE_TEST_HTTPS_PORT:-8443}
     # Caddy's fixed address on the project's network (below): the only sender
@@ -37,10 +39,9 @@ x-server: &server
     # The menu's photos, on the server-data volume (below).
     GOOMCAFE_DATA_DIR: /data
     # The relay below, as its development cafe: the server reaches it over
-    # this project's private network. relay/README.md says how to send to a
-    # real phone.
+    # this project's private network. The cafe's key there is stored once
+    # (README.md); relay/README.md says how to send to a real phone.
     GOOMCAFE_BUZZ_URL: http://relay:8091
-    GOOMCAFE_BUZZ_KEY: ${GOOMCAFE_TEST_BUZZ_KEY:-dev-buzz-key-for-this-machine-only}
 
 services:
   db:

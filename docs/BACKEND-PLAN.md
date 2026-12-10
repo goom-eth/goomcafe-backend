@@ -645,7 +645,7 @@ releases the partner API on Goom Verify staging and runs the load test.
 | Setting | For |
 |---|---|
 | `GOOMCAFE_BUZZ_URL` | The buzz relay's address |
-| `GOOMCAFE_BUZZ_KEY` | The buzz key, as a setting on the test server only. B4 moves it into the database, encrypted, and this setting goes away |
+| `GOOMCAFE_BUZZ_KEY` | The buzz key, as a setting on the test server only. B4 moves it into the database, encrypted, and this setting goes away *(gone since GOO-117: the key is stored with `goomcafe keys set buzz`)* |
 
 ### New error codes
 
@@ -806,7 +806,7 @@ never added to what is due.
 | `discounts` | For a visit or for one item. An amount or a percent. Who gave it, and a reason that may not be empty. |
 | `pay_groups` | The visits in it; who merged them and when; when it was undone. A visit is in at most one open group. |
 | `bank_accounts` | Cafe-wide, or one branch. The bank; the number or the phone. Whether Goom Verify has received it. |
-| `cafe` (two more columns) | The hidden key and the buzz key, encrypted. |
+| `cafe` (two more columns) | The hidden key and the buzz key, encrypted. *(Built as a table of their own, `cafe_keys`, so that no query of the cafe carries them.)* |
 | Each try of a check | Who, when, which visit, which bank, the result, and the time of the first try. No payer name. |
 
 ### API
@@ -912,7 +912,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 |---|---|---|---|---|---|---|
 | GOO-114 | **Used receipts, tip, rounding, split and closing** | E | 10 | Bethe | — | 870 on 860 is rounding; 900 on 860 is a 40 tip; the same receipt twice says “Already used”. |
 | GOO-112 | **Payment check through Goom Verify** *(the client built: `server/internal/goomverify`, the check, the accounts and the banks, with the partner key read at each call and a time limit; every answer and refusal tested against a stand-in and against the fake, which CI starts beside the server's tests. The check endpoint comes with GOO-114; staging waits for GOO-67)* | H | 10 | Abreham | GOO-67, GOO-96 | Each answer is covered by a test against the fake and seen once against staging. |
-| GOO-117 | Encrypt the hidden key and the buzz key on the server | A | 10 | Abreham | — | Neither key appears in logs, API answers or the database in plain text. |
+| GOO-117 | Encrypt the hidden key and the buzz key on the server *(built: `platform/secretbox`, AES-256-GCM with a key made from `GOOMCAFE_SECRET_KEY`; package `keys` and migration 00013, the table `cafe_keys`; `goomcafe keys set goomverify\|buzz` and `goomcafe keys status`; the relay client reads the stored key at each buzz)* | A | 10 | Abreham | — | Neither key appears in logs, API answers or the database in plain text. |
 | GOO-120 | Fix what the first real checks show in the partner API *(in the Goom Verify repositories)* | H | 10 | Abreham | — | No open partner API bugs from the first staging checks. |
 | GOO-144 | Cash and paid-not-checked | E | 11 | Bethe | — | Both close a table and are clearly marked in its history. |
 | GOO-145 | Printed receipt | E | 11 | Bethe | — | 760 printed on an 860 order changes what is due and records −100. |

@@ -54,17 +54,20 @@ const DevPublicURL = "http://localhost:8080"
 // the folder the server is started from.
 const DevDataDir = "data"
 
+// DevSecretKey seals the stored keys on a developer's machine only. It is
+// public, so what it seals is not secret anywhere else.
+const DevSecretKey = "dev-only-secret-key-do-not-use-outside-dev"
+
 // MinAuthKeyLen is the shortest signing key accepted.
 const MinAuthKeyLen = 32
 
-// MinBuzzKeyLen is the shortest buzz key the server takes.
-const MinBuzzKeyLen = 32
+// MinSecretKeyLen is the shortest key accepted for sealing the stored keys.
+const MinSecretKeyLen = 32
 
 // Config is every setting of the server.
 //
-// When a secret is added (the key that encrypts the Goom Verify and buzz
-// keys), give it the type logx.Secret so that it cannot be printed, and
-// leave it out of LogValue.
+// A secret has the type logx.Secret, so that it cannot be printed, and is
+// left out of LogValue.
 type Config struct {
 	Env      Env
 	HTTPAddr string
@@ -95,12 +98,15 @@ type Config struct {
 	// AuthTokenTTL is how long a login lasts by itself.
 	AuthTokenTTL time.Duration
 
+	// SecretKey seals the keys stored in the database: the cafe's keys at
+	// Goom Verify and at the buzz relay (package keys). Changing it makes
+	// them unreadable: store them again with "goomcafe keys set".
+	SecretKey logx.Secret
+
 	// BuzzURL is the buzz relay's address. Empty, buzzes are off; the
-	// waiters' settings and phones' tokens are still kept.
+	// waiters' settings and phones' tokens are still kept. The cafe's key
+	// there is stored with "goomcafe keys set buzz".
 	BuzzURL string
-	// BuzzKey is this cafe's key at the relay: a secret. Phase 4 moves it
-	// into the database, encrypted, and the setting goes away.
-	BuzzKey logx.Secret
 }
 
 // Keys lists every variable Load reads, without the prefix.
@@ -119,8 +125,8 @@ func Keys() []string {
 		"DB_MAX_CONNS",
 		"AUTH_KEY",
 		"AUTH_TOKEN_TTL",
+		"SECRET_KEY",
 		"BUZZ_URL",
-		"BUZZ_KEY",
 	}
 }
 
@@ -173,6 +179,42 @@ func LoadDatabase(lookup LookupFunc) (Database, error) {
 	return Database{Env: env, URL: logx.Secret(address)}, nil
 }
 
+// Secrets is the part of the settings that "goomcafe keys" needs: the
+// database, and the key that seals what is stored there.
+type Secrets struct {
+	Database
+	SecretKey logx.Secret
+}
+
+// SecretsFromEnv is FromEnv for "goomcafe keys".
+func SecretsFromEnv() (Secrets, error) {
+	if err := LoadDotEnv(".env"); err != nil {
+		return Secrets{}, err
+	}
+	return LoadSecrets(os.LookupEnv)
+}
+
+// LoadSecrets reads and checks only ENV, DATABASE_URL and SECRET_KEY.
+func LoadSecrets(lookup LookupFunc) (Secrets, error) {
+	r := reader{lookup: lookup}
+	env, address := r.database()
+	key := r.secretKey(env)
+	if err := r.err(); err != nil {
+		return Secrets{}, err
+	}
+	return Secrets{Database: Database{Env: env, URL: logx.Secret(address)}, SecretKey: logx.Secret(key)}, nil
+}
+
+// secretKey reads the key that seals the stored keys. Like the database, it
+// has a default in dev only: a public one.
+func (r *reader) secretKey(env Env) string {
+	def := ""
+	if env == EnvDev {
+		def = DevSecretKey
+	}
+	return r.secret("SECRET_KEY", def, MinSecretKeyLen)
+}
+
 // database reads where the program runs and which database it uses.
 func (r *reader) database() (Env, string) {
 	env := Env(r.oneOf("ENV", string(EnvDev), string(EnvDev), string(EnvTest), string(EnvProd)))
@@ -207,6 +249,7 @@ func Load(lookup LookupFunc) (Config, error) {
 		defaultKey = DevAuthKey
 	}
 	cfg.AuthKey = logx.Secret(r.secret("AUTH_KEY", defaultKey, MinAuthKeyLen))
+	cfg.SecretKey = logx.Secret(r.secretKey(cfg.Env))
 
 	// The public address too: a wrong one prints stickers that open nothing.
 	defaultURL := ""
@@ -225,12 +268,13 @@ func Load(lookup LookupFunc) (Config, error) {
 	}
 	cfg.DataDir = r.folder("DATA_DIR", defaultDir)
 
-	// Buzzes need the relay's address and the cafe's key there, together.
 	if _, ok := r.get("BUZZ_URL"); ok {
 		cfg.BuzzURL = r.siteURL("BUZZ_URL", "", "https://buzz.goomcafe.et")
-		cfg.BuzzKey = logx.Secret(r.secret("BUZZ_KEY", "", MinBuzzKeyLen))
-	} else if _, ok := r.get("BUZZ_KEY"); ok {
-		r.fail("BUZZ_KEY", errors.New("is set without GOOMCAFE_BUZZ_URL"))
+	}
+	// The buzz key was a setting until phase 4. Still set, it would be
+	// ignored while buzzes fail for want of a stored key.
+	if _, ok := r.get("BUZZ_KEY"); ok {
+		r.fail("BUZZ_KEY", errors.New(`is no longer a setting: store the key with "goomcafe keys set buzz", then remove it`))
 	}
 
 	cfg.LogLevel = slog.LevelInfo
