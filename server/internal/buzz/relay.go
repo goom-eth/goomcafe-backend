@@ -16,13 +16,13 @@ import (
 // in an error.
 type Relay struct {
 	url    string
-	key    logx.Secret
+	key    func(context.Context) (logx.Secret, error)
 	client *http.Client
 }
 
-// NewRelay returns the relay at url ("https://buzz.goomcafe.et"), reached
-// with the cafe's key.
-func NewRelay(url string, key logx.Secret) *Relay {
+// NewRelay returns the relay at url ("https://buzz.goomcafe.et"). key gives
+// the cafe's key there at each send: the stored one (package keys).
+func NewRelay(url string, key func(context.Context) (logx.Secret, error)) *Relay {
 	return &Relay{url: url, key: key, client: &http.Client{Timeout: sendTimeout}}
 }
 
@@ -34,6 +34,10 @@ type relayBuzz struct {
 // Send hands one buzz to the relay. The relay answers 202 once Google took
 // it.
 func (r *Relay) Send(ctx context.Context, token, text string) error {
+	key, err := r.key(ctx)
+	if err != nil {
+		return fmt.Errorf(`the buzz key ("goomcafe keys set buzz"): %w`, err)
+	}
 	body, err := json.Marshal(relayBuzz{Token: token, Text: text})
 	if err != nil {
 		return err
@@ -43,7 +47,7 @@ func (r *Relay) Send(ctx context.Context, token, text string) error {
 		return fmt.Errorf("the relay's address: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+r.key.Reveal())
+	req.Header.Set("Authorization", "Bearer "+key.Reveal())
 	resp, err := r.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("the relay did not answer: %w", err)

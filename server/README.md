@@ -171,8 +171,8 @@ has a default, so the server runs with none set.
 | `GOOMCAFE_DB_MAX_CONNS` | `10` | The largest number of database connections kept open |
 | `GOOMCAFE_AUTH_KEY` | a public key in dev; **required** in test and prod | Signs the login tokens; at least 32 characters. A secret: whoever has it can log in as anyone, and changing it logs everyone out. Make one with `openssl rand -base64 48` |
 | `GOOMCAFE_AUTH_TOKEN_TTL` | `12h` | How long a login lasts by itself, from `5m` to `720h` |
-| `GOOMCAFE_BUZZ_URL` | none: buzzes are off | The buzz relay's address, such as `https://buzz.goomcafe.et`. Needs `GOOMCAFE_BUZZ_KEY` |
-| `GOOMCAFE_BUZZ_KEY` | none | This cafe's key at the relay; at least 32 characters. A secret |
+| `GOOMCAFE_SECRET_KEY` | a public key in dev; **required** in test and prod | Seals the keys the server stores (below); at least 32 characters. A secret. Changing it makes them unreadable: store them again. Make one with `openssl rand -base64 48` |
+| `GOOMCAFE_BUZZ_URL` | none: buzzes are off | The buzz relay's address, such as `https://buzz.goomcafe.et`. The cafe's key there is stored, below |
 
 - **On your machine:** copy `.env.example` to `.env` and edit it. The server reads `.env`
   at start. A variable set in your shell wins over the file. `.env` is ignored by git.
@@ -180,13 +180,31 @@ has a default, so the server runs with none set.
   that is wrong.
 - **A variable that starts with `GOOMCAFE_` but is not a setting** gets a warning at start.
   It is almost always a spelling mistake.
-- **`migrate` and `setup` read only `GOOMCAFE_ENV` and `GOOMCAFE_DATABASE_URL`.** They are
-  not given the signing key, because they have no use for it.
+- **`migrate` and `setup` read only `GOOMCAFE_ENV` and `GOOMCAFE_DATABASE_URL`;** `keys`
+  reads `GOOMCAFE_SECRET_KEY` too. None is given the signing key, because none has a use for
+  it.
 - **The database's password is never printed.** When the database cannot be reached, the
   log names the host and the database, so that you can see which one failed.
 
 Two more variables are read by the tools, not by the server: `GOOMCAFE_TEST_DATABASE_URL`
 (the tests) and `GOOMCAFE_DEV_DB_PORT` (`compose.yaml`).
+
+### The stored keys
+
+The cafe's two keys to the outside are not settings. They are typed on the server once, and
+kept in the database sealed with `GOOMCAFE_SECRET_KEY` (AES-256-GCM), so that a copy of the
+database does not give them away:
+
+```
+goomcafe keys set goomverify     the cafe's partner key at Goom Verify, for payment checks
+goomcafe keys set buzz           the cafe's key at the buzz relay
+goomcafe keys status             which are stored, never their values
+```
+
+`set` reads the key from standard input: type or paste it and press Enter, or pipe it in. A key
+stored while the server runs is used from the next check or buzz on. On your machine the local
+relay's key is `dev-buzz-key-for-this-machine-only`:
+`echo dev-buzz-key-for-this-machine-only | go run ./cmd/goomcafe keys set buzz`.
 
 ## Commands
 
@@ -196,6 +214,7 @@ goomcafe migrate up       bring the database to this program's version
 goomcafe migrate status   list the migrations and which are applied
 goomcafe migrate down     undo the newest migration; it deletes data (never in prod)
 goomcafe setup            create the cafe and its owner, once; "goomcafe setup -h" lists what it asks
+goomcafe keys             store the cafe's keys to Goom Verify and the buzz relay; "goomcafe keys -h"
 goomcafe version          print the version
 goomcafe healthcheck      ask a running server whether it is alive (exit code 0 = alive)
 ```
@@ -212,13 +231,15 @@ go build -trimpath -ldflags "-s -w -X goomcafe.et/server/internal/platform/build
 docker build -t goomcafe-server --build-arg VERSION=0.1.0 .
 docker run --rm -e GOOMCAFE_DATABASE_URL=… goomcafe-server migrate up
 docker run --rm -e GOOMCAFE_DATABASE_URL=… goomcafe-server setup -cafe … -calendar … -vat … -owner … -phone …
-docker run --rm -e GOOMCAFE_DATABASE_URL=… -e GOOMCAFE_AUTH_KEY=… -e GOOMCAFE_PUBLIC_URL=… -e GOOMCAFE_TRUSTED_PROXY=… -e GOOMCAFE_DATA_DIR=/data -v goomcafe-data:/data -p 8080:8080 goomcafe-server
+docker run --rm -i -e GOOMCAFE_DATABASE_URL=… -e GOOMCAFE_SECRET_KEY=… goomcafe-server keys set goomverify
+docker run --rm -e GOOMCAFE_DATABASE_URL=… -e GOOMCAFE_AUTH_KEY=… -e GOOMCAFE_SECRET_KEY=… -e GOOMCAFE_PUBLIC_URL=… -e GOOMCAFE_TRUSTED_PROXY=… -e GOOMCAFE_DATA_DIR=/data -v goomcafe-data:/data -p 8080:8080 goomcafe-server
 ```
 
 The image holds only the program, with the migrations inside it. It has no shell and does
 not run as root. Its health check is the program's own `healthcheck` command. It runs as
 `prod`, so it does not start without `GOOMCAFE_DATABASE_URL`, `GOOMCAFE_AUTH_KEY`,
-`GOOMCAFE_PUBLIC_URL`, `GOOMCAFE_TRUSTED_PROXY` and `GOOMCAFE_DATA_DIR`. Its `/data` folder
+`GOOMCAFE_SECRET_KEY`, `GOOMCAFE_PUBLIC_URL`, `GOOMCAFE_TRUSTED_PROXY` and
+`GOOMCAFE_DATA_DIR`. Its `/data` folder
 belongs to the user it runs as, so a volume mounted there can be written.
 
 To reach the development database from a container on your machine, use the host

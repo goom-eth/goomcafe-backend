@@ -13,11 +13,14 @@ import (
 	"github.com/google/uuid"
 
 	"goomcafe.et/server/internal/config"
+	"goomcafe.et/server/internal/keys"
 	"goomcafe.et/server/internal/platform/logx"
+	"goomcafe.et/server/internal/platform/secretbox"
 )
 
 // A buzz through the real server (GOO-36): a guest's first order at a table
-// reaches its waiter's phone, through the relay the settings name.
+// reaches its waiter's phone, through the relay the settings name, with the
+// key stored while the server runs (GOO-117).
 func TestABuzzThroughTheServer(t *testing.T) {
 	const key = "a-buzz-key-of-thirty-two-letters"
 	got := make(chan string, 4)
@@ -32,13 +35,17 @@ func TestABuzzThroughTheServer(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer relay.Close()
+	var secret logx.Secret
 	base, _, _, database := startServerWith(t, func(c *config.Config) {
-		c.BuzzURL, c.BuzzKey = relay.URL, logx.Secret(key)
+		c.BuzzURL, secret = relay.URL, c.SecretKey
 	})
+	ctx := context.Background()
+	if err := keys.New(database, secretbox.New(secret.Reveal())).Set(ctx, keys.Buzz, key); err != nil {
+		t.Fatal(err)
+	}
 
 	// Bole: Dawit serves table 7 in the open shift, and Dawit's phone gave its
 	// token.
-	ctx := context.Background()
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := database.Exec(ctx, sql, args...); err != nil {

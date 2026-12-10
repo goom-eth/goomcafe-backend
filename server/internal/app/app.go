@@ -23,12 +23,14 @@ import (
 	"goomcafe.et/server/internal/buzz"
 	"goomcafe.et/server/internal/config"
 	"goomcafe.et/server/internal/events"
+	"goomcafe.et/server/internal/keys"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/buildinfo"
 	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/jobs"
 	"goomcafe.et/server/internal/platform/photos"
+	"goomcafe.et/server/internal/platform/secretbox"
 	"goomcafe.et/server/internal/service"
 	"goomcafe.et/server/internal/system"
 )
@@ -62,6 +64,7 @@ type App struct {
 	photos  *photos.Store
 	clock   clock.Clock
 	audit   *audit.Log
+	keys    *keys.Store
 	auth    *auth.Service
 	events  *events.Log
 	hub     *events.Hub
@@ -95,6 +98,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		health: system.NewHealth(),
 	}
 	a.audit = audit.New(a.clock)
+	a.keys = keys.New(a.db, secretbox.New(cfg.SecretKey.Reveal()))
 	a.auth = auth.New(a.db, auth.Options{
 		Key:      []byte(cfg.AuthKey.Reveal()),
 		TokenTTL: cfg.AuthTokenTTL,
@@ -110,7 +114,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	a.jobs.Add(jobs.Job{Name: "service.end_quiet", Every: service.QuietEvery, Run: a.service.EndQuiet})
 	sender := deps.Buzz
 	if sender == nil && cfg.BuzzURL != "" {
-		sender = buzz.NewRelay(cfg.BuzzURL, cfg.BuzzKey)
+		sender = buzz.NewRelay(cfg.BuzzURL, a.keys.Func(keys.Buzz))
 	}
 	a.buzz = buzz.New(a.db, sender, a.log, a.clock)
 	if sender != nil {
