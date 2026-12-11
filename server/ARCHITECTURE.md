@@ -49,6 +49,8 @@ server/
 │   ├── guest/             what a guest's phone reads with no login: the table a sticker opens, and its menu
 │   ├── service/           live service: guests' phones and their guard, visits, orders, requests, helping
 │   ├── buzz/              what buzzes a waiter's phone: settings, push tokens, the buzzes read from the events, the relay client
+│   ├── reports/           the report queries, read only: the money by way and bank, what each person did, discounts, printed receipts that differ, tables closed unpaid or open
+│   ├── yeardata/          a year of a cafe's service, made for tests: the report queries are timed on it
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited

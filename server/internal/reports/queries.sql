@@ -1,0 +1,154 @@
+-- The report queries (GOO-49): what the night report, the owner's numbers
+-- and the shift cash check are made from.
+--
+-- Each one reads some branches (branch_ids) over a time, from since up to
+-- until. Where a branch's day begins and ends is the caller's to say
+-- (point 24): these queries only read a time. They decide no rule: what a
+-- table owes is paying's, and is asked of it.
+--
+-- They read the tables of other features, and change nothing.
+
+-- name: Money :many
+-- The money taken, by branch, way, bank and the bank it reached: the
+-- night report's lines, and the owner's "today". A payment counts at the
+-- time it was taken (point 24). A moved payment's two rows carry its time,
+-- way and bank, so a move changes no total: only which visit it paid.
+-- payments counts the payments taken, not the rows of moves.
+SELECT p.branch_id, p.kind, p.bank, p.into_bank,
+       (count(*) FILTER (WHERE p.moved_payment_id IS NULL))::int AS payments,
+       sum(p.amount_cents)::bigint AS amount_cents,
+       sum(p.sales_cents)::bigint AS sales_cents,
+       sum(p.rounding_cents)::bigint AS rounding_cents,
+       sum(p.tip_cents)::bigint AS tip_cents
+FROM payments p
+WHERE p.branch_id = ANY (@branch_ids::uuid[])
+  AND p.taken_at >= @since::timestamptz AND p.taken_at < @until::timestamptz
+GROUP BY p.branch_id, p.kind, p.bank, p.into_bank
+ORDER BY p.branch_id, p.kind, p.bank NULLS FIRST, p.into_bank NULLS FIRST;
+
+-- name: People :many
+-- What each person did, by branch: the orders they confirmed and their
+-- items' worth, how long guests' orders waited for them, the tables their
+-- payments settled, the calls a guest had to make again, and the money
+-- they took, its tips and its cash. The same rules as the waiter app's
+-- "My day" (payments.MyWork), for everyone at once. A person appears when
+-- they did any of it.
+WITH confirmed AS (
+    SELECT o.branch_id, o.handled_by AS staff_id,
+           count(*) AS orders,
+           sum((SELECT coalesce(sum(i.quantity * i.unit_price_cents), 0)
+                FROM order_items i
+                WHERE i.order_id = o.id AND i.state = 'confirmed')) AS confirmed_cents,
+           avg(extract(epoch FROM o.handled_at - o.sent_at)) FILTER (WHERE o.source = 'guest') AS confirm_seconds
+    FROM orders o
+    WHERE o.branch_id = ANY (@branch_ids::uuid[]) AND o.state = 'confirmed'
+      AND o.handled_at >= @since::timestamptz AND o.handled_at < @until::timestamptz
+    GROUP BY o.branch_id, o.handled_by
+), settled AS (
+    SELECT v.branch_id, v.closed_by AS staff_id, count(*) AS tables_settled
+    FROM table_visits v
+    WHERE v.branch_id = ANY (@branch_ids::uuid[]) AND v.state = 'settled' AND v.closed_by IS NOT NULL
+      AND v.closed_at >= @since::timestamptz AND v.closed_at < @until::timestamptz
+    GROUP BY v.branch_id, v.closed_by
+), calls AS (
+    SELECT r.branch_id, r.waiter_id AS staff_id, count(*) FILTER (WHERE r.taps >= 2) AS called_again
+    FROM requests r
+    WHERE r.branch_id = ANY (@branch_ids::uuid[]) AND r.kind = 'call' AND r.waiter_id IS NOT NULL
+      AND r.opened_at >= @since::timestamptz AND r.opened_at < @until::timestamptz
+    GROUP BY r.branch_id, r.waiter_id
+), taken AS (
+    SELECT p.branch_id, p.taken_by AS staff_id,
+           count(*) FILTER (WHERE p.moved_payment_id IS NULL) AS payments,
+           sum(p.amount_cents) AS amount_cents,
+           sum(p.tip_cents) AS tip_cents,
+           coalesce(sum(p.amount_cents) FILTER (WHERE p.kind = 'cash'), 0) AS cash_cents
+    FROM payments p
+    WHERE p.branch_id = ANY (@branch_ids::uuid[])
+      AND p.taken_at >= @since::timestamptz AND p.taken_at < @until::timestamptz
+    GROUP BY p.branch_id, p.taken_by
+), people AS (
+    SELECT branch_id, staff_id FROM confirmed
+    UNION SELECT branch_id, staff_id FROM settled
+    UNION SELECT branch_id, staff_id FROM calls
+    UNION SELECT branch_id, staff_id FROM taken
+)
+SELECT pe.branch_id, s.id AS staff_id, s.name, s.role,
+       coalesce(c.orders, 0)::int AS orders_confirmed,
+       coalesce(c.confirmed_cents, 0)::bigint AS confirmed_cents,
+       coalesce(round(c.confirm_seconds), 0)::int AS average_confirm_seconds,
+       coalesce(st.tables_settled, 0)::int AS tables_settled,
+       coalesce(ca.called_again, 0)::int AS called_again,
+       coalesce(t.payments, 0)::int AS payments,
+       coalesce(t.amount_cents, 0)::bigint AS amount_cents,
+       coalesce(t.tip_cents, 0)::bigint AS tip_cents,
+       coalesce(t.cash_cents, 0)::bigint AS cash_cents
+FROM people pe
+JOIN staff s ON s.id = pe.staff_id
+LEFT JOIN confirmed c ON c.branch_id = pe.branch_id AND c.staff_id = pe.staff_id
+LEFT JOIN settled st ON st.branch_id = pe.branch_id AND st.staff_id = pe.staff_id
+LEFT JOIN calls ca ON ca.branch_id = pe.branch_id AND ca.staff_id = pe.staff_id
+LEFT JOIN taken t ON t.branch_id = pe.branch_id AND t.staff_id = pe.staff_id
+ORDER BY pe.branch_id, s.name, s.id;
+
+-- name: Discounts :many
+-- The discounts given, oldest first: on which table and item, how much,
+-- why, who gave it and on whose screen.
+SELECT d.id, d.branch_id, d.visit_id, t.name AS table_name,
+       d.order_item_id, i.name AS item_name,
+       d.amount_cents, d.percent, d.reason,
+       d.given_by, g.name AS given_by_name, d.asked_by, a.name AS asked_by_name, d.given_at
+FROM discounts d
+JOIN table_visits v ON v.id = d.visit_id
+JOIN tables t ON t.id = v.table_id
+LEFT JOIN order_items i ON i.id = d.order_item_id
+JOIN staff g ON g.id = d.given_by
+JOIN staff a ON a.id = d.asked_by
+WHERE d.branch_id = ANY (@branch_ids::uuid[])
+  AND d.given_at >= @since::timestamptz AND d.given_at < @until::timestamptz
+ORDER BY d.given_at, d.id;
+
+-- name: ReceiptDifferences :many
+-- The printed receipts saved in the time that differ from the order: a
+-- total that is not the order's (difference_cents, below 0 when it is
+-- less), no number, or a total the waiter changed from the one the phone
+-- read. Oldest first. A receipt counts at the time it was last saved.
+SELECT r.visit_id, r.branch_id, t.name AS table_name, v.state AS visit_state,
+       r.number, r.total_cents, r.order_cents, (r.total_cents - r.order_cents)::bigint AS difference_cents,
+       r.edited, r.saved_by, s.name AS saved_by_name, r.saved_at
+FROM printed_receipts r
+JOIN table_visits v ON v.id = r.visit_id
+JOIN tables t ON t.id = v.table_id
+JOIN staff s ON s.id = r.saved_by
+WHERE r.branch_id = ANY (@branch_ids::uuid[])
+  AND r.saved_at >= @since::timestamptz AND r.saved_at < @until::timestamptz
+  AND (r.total_cents <> r.order_cents OR r.number = '' OR r.edited)
+ORDER BY r.saved_at, r.visit_id;
+
+-- name: ClosedUnpaid :many
+-- The visits closed unpaid in the time, oldest first, and who closed them.
+-- What each owed is paying's to say.
+SELECT v.id AS visit_id, v.branch_id, t.name AS table_name, v.opened_at, v.closed_at,
+       v.closed_by, s.name AS closed_by_name
+FROM table_visits v
+JOIN tables t ON t.id = v.table_id
+LEFT JOIN staff s ON s.id = v.closed_by
+WHERE v.branch_id = ANY (@branch_ids::uuid[]) AND v.state = 'closed_unpaid'
+  AND v.closed_at >= @since::timestamptz AND v.closed_at < @until::timestamptz
+ORDER BY v.closed_at, v.id;
+
+-- name: OpenAt :many
+-- The visits that were open at a moment: opened before it, and closed
+-- after it or not yet. At the end of a day, the tables still open; for a
+-- day long gone, the same list as on that night. By branch and table.
+-- What each owes is paying's to say. The range is the expression of the
+-- index table_visits_open_range_idx (migration 00026), exactly: a visit
+-- closed before it opened is open at no moment.
+SELECT v.id AS visit_id, v.branch_id, t.name AS table_name, t.number AS table_number,
+       v.opened_at, v.bill_asked_at, v.opened_by, s.name AS opened_by_name
+FROM table_visits v
+JOIN tables t ON t.id = v.table_id
+JOIN staff s ON s.id = v.opened_by
+WHERE v.branch_id = ANY (@branch_ids::uuid[])
+  AND tstzrange(v.opened_at, CASE WHEN v.closed_at < v.opened_at THEN v.opened_at ELSE v.closed_at END, '[)')
+      @> @at::timestamptz
+ORDER BY v.branch_id, t.number, v.opened_at;
