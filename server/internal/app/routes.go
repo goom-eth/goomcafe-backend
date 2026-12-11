@@ -15,6 +15,7 @@ import (
 	"goomcafe.et/server/internal/releases"
 	"goomcafe.et/server/internal/shifts"
 	"goomcafe.et/server/internal/staff"
+	"goomcafe.et/server/internal/stock"
 	"goomcafe.et/server/internal/system"
 	"goomcafe.et/server/internal/tables"
 	"goomcafe.et/server/internal/waiterapp"
@@ -90,6 +91,7 @@ func (a *App) routes() http.Handler {
 	rota := shifts.New(a.db, a.audit, a.clock, a.service)
 	rota.Register(api)
 	staff.Register(api, a.db, a.audit, rota)
+	stock.New(a.db, a.audit).Register(api)
 	system.Register(root, api, a.health, a.build)
 	tables.Register(api, a.db, a.audit, a.cfg.PublicURL, rota)
 	waiterapp.New(a.db, owed{a.payments}).Register(api)

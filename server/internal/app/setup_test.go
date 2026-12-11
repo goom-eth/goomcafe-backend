@@ -298,6 +298,38 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("Piassa's copy changed with Bole's: %+v", items)
 	}
 
+	// --- Ingredients and recipes (GOO-47) --------------------------------------
+	// Sara enters Bole's ingredients and what a dish uses: 250 g beef, 1
+	// onion, 2 injera; "No onion" gives the onion back; a large drink has
+	// lines of its own.
+	ingredients := "/branches/" + bole + "/ingredients"
+	beef := api.ok(sara, "POST", ingredients, map[string]any{"name": "Beef", "name_am": "ሥጋ", "unit": "g", "warn_at": 2000}, 201).id()
+	onion := api.ok(sara, "POST", ingredients, map[string]any{"name": "Onion", "unit": "piece"}, 201).id()
+	injera := api.ok(sara, "POST", ingredients, map[string]any{"name": "Injera", "unit": "piece", "warn_at": 20}, 201).id()
+	coffee := api.ok(sara, "POST", ingredients, map[string]any{"name": "Coffee", "unit": "g"}, 201).id()
+	api.ok(sara, "PATCH", "/ingredients/"+beef, map[string]any{"warn_at": 3000}, 200)
+	dish := boleMenu.Items[10]
+	api.ok(sara, "PUT", "/menu-items/"+dish.ID+"/recipe", map[string]any{"lines": []map[string]any{
+		{"ingredient_id": beef, "amount": 250}, {"ingredient_id": onion, "amount": 1}, {"ingredient_id": injera, "amount": 2},
+	}}, 200)
+	api.ok(sara, "PUT", "/item-options/"+dish.Options[1].ID+"/recipe", map[string]any{"lines": []map[string]any{
+		{"ingredient_id": onion, "amount": -1},
+	}}, 200)
+	api.ok(sara, "PUT", "/item-sizes/"+boleMenu.Items[0].Sizes[1].ID+"/recipe", map[string]any{"lines": []map[string]any{
+		{"ingredient_id": coffee, "amount": 18},
+	}}, 200)
+	var recipe struct {
+		Lines   []struct{ Amount int } `json:"lines"`
+		Options []struct {
+			Lines []struct{ Amount int } `json:"lines"`
+		} `json:"options"`
+	}
+	api.ok(sara, "GET", "/menu-items/"+dish.ID+"/recipe", nil, 200).decode(&recipe)
+	if len(recipe.Lines) != 3 || len(recipe.Options) != 2 || len(recipe.Options[1].Lines) != 1 || recipe.Options[1].Lines[0].Amount != -1 {
+		t.Errorf("the dish's recipe: %+v", recipe)
+	}
+	api.ok(sara, "GET", ingredients, nil, 200)
+
 	// --- Shifts: who serves which tables (GOO-153) -----------------------------
 	// Bole's second waiter. The evening gives tables 1 to 6 to Dawit (the
 	// task's "done when") and 7 to 12 to Yared.
@@ -757,6 +789,8 @@ func TestSettingUpACafe(t *testing.T) {
 		"menu.updated",
 		"menu.given", "menu.given",
 		"menu_item.updated", "menu_item.updated", "menu_item.photo_removed", "menu_item.photo_set",
+		"ingredient.created", "ingredient.created", "ingredient.created", "ingredient.created", "ingredient.updated",
+		"recipe.set", "recipe.set", "recipe.set",
 		"staff.created",
 		"shift.created", "shift.updated", "shift.assignments_set", "shift.opened",
 		"table.updated", "shift.assignments_set",
@@ -793,14 +827,14 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (5), its areas and tables (19), its menu (5), its
-	// shifts (9), its service (3) and its payments (4). The shared menu
-	// belongs to no branch.
+	// ingredients and recipes (8), its shifts (9), its service (3) and its
+	// payments (4). The shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 60 {
-		t.Errorf("Bole's log has %d entries, want 60: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 68 {
+		t.Errorf("Bole's log has %d entries, want 68: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 
