@@ -33,8 +33,8 @@ type DayPayment struct {
 	By        *string   `json:"by"`
 }
 
-// MyDay matches the WaiterMyDay schema. The guests' stars come with
-// ratings, in phase B5 (GOO-55): until then there are none.
+// MyDay matches the WaiterMyDay schema. Its stars are the ones guests gave
+// the caller in the day (GOO-55), to one decimal: null before the first.
 type MyDay struct {
 	Sales                 int64        `json:"sales"`
 	Tips                  int64        `json:"tips"`
@@ -123,7 +123,10 @@ func (p *Payments) myDay(w http.ResponseWriter, r *http.Request) error {
 		}
 		out = MyDay{
 			Sales: work.SalesCents, TablesSettled: work.TablesSettled, AverageConfirmSeconds: work.AverageConfirmSeconds,
-			CalledAgain: work.CalledAgain, Recent: list[:min(len(list), recentPayments)],
+			CalledAgain: work.CalledAgain, Ratings: work.Ratings, Recent: list[:min(len(list), recentPayments)],
+		}
+		if work.Ratings > 0 {
+			out.Stars = &work.StarsAverage
 		}
 		for _, pay := range list {
 			out.Tips += pay.Tip

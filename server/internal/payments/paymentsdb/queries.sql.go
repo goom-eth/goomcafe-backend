@@ -768,7 +768,15 @@ SELECT
     (SELECT count(*)
      FROM requests r
      WHERE r.waiter_id = $1::uuid AND r.branch_id = $2::uuid AND r.kind = 'call' AND r.taps >= 2
-       AND r.opened_at >= $3::timestamptz AND r.opened_at < $4::timestamptz)::int AS called_again
+       AND r.opened_at >= $3::timestamptz AND r.opened_at < $4::timestamptz)::int AS called_again,
+    (SELECT count(*)
+     FROM ratings g
+     WHERE g.waiter_id = $1::uuid AND g.branch_id = $2::uuid
+       AND g.rated_at >= $3::timestamptz AND g.rated_at < $4::timestamptz)::int AS ratings,
+    (SELECT coalesce(round(avg(g.stars), 1), 0)
+     FROM ratings g
+     WHERE g.waiter_id = $1::uuid AND g.branch_id = $2::uuid
+       AND g.rated_at >= $3::timestamptz AND g.rated_at < $4::timestamptz)::float8 AS stars_average
 `
 
 type MyWorkParams struct {
@@ -783,12 +791,15 @@ type MyWorkRow struct {
 	TablesSettled         int32
 	AverageConfirmSeconds int32
 	CalledAgain           int32
+	Ratings               int32
+	StarsAverage          float64
 }
 
 // What a person did in a branch in a time, beside their payments: the
 // sales of the orders they confirmed, the visits their payments settled,
-// how long guests' orders waited for them on average, and how often a
-// guest had to call them again.
+// how long guests' orders waited for them on average, how often a guest
+// had to call them again, and the stars guests gave them (ratings, GOO-55):
+// how many, and their average to one decimal (0 with none).
 func (q *Queries) MyWork(ctx context.Context, arg MyWorkParams) (MyWorkRow, error) {
 	row := q.db.QueryRow(ctx, myWork,
 		arg.StaffID,
@@ -802,6 +813,8 @@ func (q *Queries) MyWork(ctx context.Context, arg MyWorkParams) (MyWorkRow, erro
 		&i.TablesSettled,
 		&i.AverageConfirmSeconds,
 		&i.CalledAgain,
+		&i.Ratings,
+		&i.StarsAverage,
 	)
 	return i, err
 }

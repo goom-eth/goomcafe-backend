@@ -1,6 +1,7 @@
 package payments_test
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -101,5 +102,38 @@ func TestMyDay(t *testing.T) {
 	}
 	if got := c.myPayments(c.dawit, "?day=yesterday"); len(got) != 4 {
 		t.Errorf("yesterday's payments = %+v", got)
+	}
+}
+
+// The guests' stars on My day (GOO-55): the ones given to the caller in the
+// day, their average to one decimal. Yesterday's and another person's are
+// not the caller's day.
+func TestMyDaysStars(t *testing.T) {
+	c := newCafe(t)
+	seven := c.visit(c.bole, 7, 86000)
+	var table uuid.UUID
+	if err := c.db.QueryRow(context.Background(), `SELECT table_id FROM table_visits WHERE id = $1`, seven).Scan(&table); err != nil {
+		t.Fatal(err)
+	}
+	now := c.clock.Now()
+	for _, r := range []struct {
+		waiter uuid.UUID
+		stars  int
+		at     time.Time
+	}{
+		{c.dawit.StaffID, 5, now}, {c.dawit.StaffID, 4, now}, {c.dawit.StaffID, 4, now.Add(-time.Hour)},
+		{c.dawit.StaffID, 1, now.AddDate(0, 0, -1)}, {c.sara.StaffID, 1, now},
+	} {
+		phone := uuid.New()
+		c.exec(`INSERT INTO guest_devices (id, code_hash, branch_id, table_id, sticker_code, visit_id, seen_at)
+			VALUES ($1, $2, $3, $4, 'sticker', $5, $6)`, phone, phone.String(), c.bole, table, seven, now)
+		c.exec(`INSERT INTO ratings (branch_id, visit_id, guest_device_id, waiter_id, stars, rated_at)
+			VALUES ($1, $2, $3, $4, $5, $6)`, c.bole, seven, phone, r.waiter, r.stars, r.at)
+	}
+	if got := c.myDay(c.dawit, ""); got.Stars == nil || *got.Stars != 4.3 || got.Ratings != 3 {
+		t.Errorf("today: %v stars from %d ratings", got.Stars, got.Ratings)
+	}
+	if got := c.myDay(c.dawit, "?day=yesterday"); got.Stars == nil || *got.Stars != 1 || got.Ratings != 1 {
+		t.Errorf("yesterday: %v stars from %d ratings", got.Stars, got.Ratings)
 	}
 }

@@ -244,8 +244,9 @@ ORDER BY p.taken_at DESC, p.id DESC;
 -- name: MyWork :one
 -- What a person did in a branch in a time, beside their payments: the
 -- sales of the orders they confirmed, the visits their payments settled,
--- how long guests' orders waited for them on average, and how often a
--- guest had to call them again.
+-- how long guests' orders waited for them on average, how often a guest
+-- had to call them again, and the stars guests gave them (ratings, GOO-55):
+-- how many, and their average to one decimal (0 with none).
 SELECT
     (SELECT coalesce(sum(i.quantity * i.unit_price_cents), 0)
      FROM order_items i
@@ -263,7 +264,15 @@ SELECT
     (SELECT count(*)
      FROM requests r
      WHERE r.waiter_id = @staff_id::uuid AND r.branch_id = @branch_id::uuid AND r.kind = 'call' AND r.taps >= 2
-       AND r.opened_at >= @since::timestamptz AND r.opened_at < @until::timestamptz)::int AS called_again;
+       AND r.opened_at >= @since::timestamptz AND r.opened_at < @until::timestamptz)::int AS called_again,
+    (SELECT count(*)
+     FROM ratings g
+     WHERE g.waiter_id = @staff_id::uuid AND g.branch_id = @branch_id::uuid
+       AND g.rated_at >= @since::timestamptz AND g.rated_at < @until::timestamptz)::int AS ratings,
+    (SELECT coalesce(round(avg(g.stars), 1), 0)
+     FROM ratings g
+     WHERE g.waiter_id = @staff_id::uuid AND g.branch_id = @branch_id::uuid
+       AND g.rated_at >= @since::timestamptz AND g.rated_at < @until::timestamptz)::float8 AS stars_average;
 
 -- --- Payers' names ------------------------------------------------------------
 

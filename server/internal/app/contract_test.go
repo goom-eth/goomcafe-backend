@@ -35,10 +35,6 @@ var notBuiltYet = []string{
 	"GET /api/v1/ingredients/{ingredient_id}/movements",
 	"POST /api/v1/branches/{branch_id}/stock-entries",
 	"GET /api/v1/branches/{branch_id}/stock-warnings",
-	"GET /api/v1/branches/{branch_id}/ratings",
-	"GET /api/v1/guest/rating",
-	"POST /api/v1/guest/rating/stars",
-	"POST /api/v1/guest/rating/dishes",
 }
 
 var (
