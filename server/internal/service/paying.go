@@ -29,7 +29,7 @@ func (s *Service) Audience(ctx context.Context, tx db.Tx, table, visit uuid.UUID
 func (s *Service) Settle(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error) {
 	q := servicedb.New(tx)
 	now := s.now()
-	v, err := q.SettleVisit(ctx, servicedb.SettleVisitParams{Now: now, ID: visit})
+	v, err := q.SettleVisit(ctx, servicedb.SettleVisitParams{Now: now, By: by, ID: visit})
 	if db.IsNoRows(err) {
 		return nil, fmt.Errorf("service: settle visit %s: it is not open", visit)
 	}
@@ -45,7 +45,7 @@ func (s *Service) Settle(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]
 func (s *Service) CloseUnpaid(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error) {
 	q := servicedb.New(tx)
 	now := s.now()
-	v, err := q.CloseVisitUnpaid(ctx, servicedb.CloseVisitUnpaidParams{Now: now, ID: visit})
+	v, err := q.CloseVisitUnpaid(ctx, servicedb.CloseVisitUnpaidParams{Now: now, By: by, ID: visit})
 	if db.IsNoRows(err) {
 		return nil, fmt.Errorf("service: close visit %s unpaid: it is not open", visit)
 	}

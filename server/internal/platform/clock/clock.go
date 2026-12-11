@@ -49,3 +49,15 @@ func (f *Fake) Advance(d time.Duration) {
 	f.now = f.now.Add(d)
 	f.mu.Unlock()
 }
+
+// CafeZone is the cafe's time: Africa/Addis_Ababa, three hours ahead of UTC
+// all year, with no summer time.
+var CafeZone = time.FixedZone("EAT", 3*60*60)
+
+// Day is the cafe's day that holds t, or one so many days back: from its
+// midnight to the next, in UTC.
+func Day(t time.Time, back int) (from, to time.Time) {
+	local := t.In(CafeZone)
+	start := time.Date(local.Year(), local.Month(), local.Day()-back, 0, 0, 0, 0, CafeZone)
+	return start.UTC(), start.AddDate(0, 0, 1).UTC()
+}

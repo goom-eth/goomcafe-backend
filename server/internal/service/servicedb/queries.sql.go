@@ -208,7 +208,7 @@ func (q *Queries) AddRequest(ctx context.Context, arg AddRequestParams) (Request
 const addVisit = `-- name: AddVisit :one
 INSERT INTO table_visits (branch_id, table_id, opened_at, opened_by)
 VALUES ($1, $2, $3, $4)
-RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at
+RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at, closed_by
 `
 
 type AddVisitParams struct {
@@ -235,6 +235,7 @@ func (q *Queries) AddVisit(ctx context.Context, arg AddVisitParams) (TableVisit,
 		&i.OpenedBy,
 		&i.BillAskedAt,
 		&i.ClosedAt,
+		&i.ClosedBy,
 	)
 	return i, err
 }
@@ -288,7 +289,7 @@ const askForBill = `-- name: AskForBill :one
 UPDATE table_visits
 SET state = 'bill', bill_asked_at = coalesce(bill_asked_at, $1::timestamptz)
 WHERE id = $2 AND state IN ('open', 'bill')
-RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at
+RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at, closed_by
 `
 
 type AskForBillParams struct {
@@ -309,6 +310,7 @@ func (q *Queries) AskForBill(ctx context.Context, arg AskForBillParams) (TableVi
 		&i.OpenedBy,
 		&i.BillAskedAt,
 		&i.ClosedAt,
+		&i.ClosedBy,
 	)
 	return i, err
 }
@@ -535,18 +537,19 @@ func (q *Queries) CancelItem(ctx context.Context, arg CancelItemParams) error {
 
 const closeVisitUnpaid = `-- name: CloseVisitUnpaid :one
 UPDATE table_visits
-SET state = 'closed_unpaid', closed_at = $1::timestamptz
-WHERE id = $2 AND state IN ('open', 'bill')
-RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at
+SET state = 'closed_unpaid', closed_at = $1::timestamptz, closed_by = $2::uuid
+WHERE id = $3 AND state IN ('open', 'bill')
+RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at, closed_by
 `
 
 type CloseVisitUnpaidParams struct {
 	Now time.Time
+	By  uuid.UUID
 	ID  uuid.UUID
 }
 
 func (q *Queries) CloseVisitUnpaid(ctx context.Context, arg CloseVisitUnpaidParams) (TableVisit, error) {
-	row := q.db.QueryRow(ctx, closeVisitUnpaid, arg.Now, arg.ID)
+	row := q.db.QueryRow(ctx, closeVisitUnpaid, arg.Now, arg.By, arg.ID)
 	var i TableVisit
 	err := row.Scan(
 		&i.ID,
@@ -557,6 +560,7 @@ func (q *Queries) CloseVisitUnpaid(ctx context.Context, arg CloseVisitUnpaidPara
 		&i.OpenedBy,
 		&i.BillAskedAt,
 		&i.ClosedAt,
+		&i.ClosedBy,
 	)
 	return i, err
 }
@@ -890,7 +894,7 @@ func (q *Queries) GetTable(ctx context.Context, id uuid.UUID) (GetTableRow, erro
 }
 
 const getVisit = `-- name: GetVisit :one
-SELECT id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at FROM table_visits WHERE id = $1
+SELECT id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at, closed_by FROM table_visits WHERE id = $1
 `
 
 func (q *Queries) GetVisit(ctx context.Context, id uuid.UUID) (TableVisit, error) {
@@ -905,6 +909,7 @@ func (q *Queries) GetVisit(ctx context.Context, id uuid.UUID) (TableVisit, error
 		&i.OpenedBy,
 		&i.BillAskedAt,
 		&i.ClosedAt,
+		&i.ClosedBy,
 	)
 	return i, err
 }
@@ -1410,7 +1415,7 @@ func (q *Queries) OpenShift(ctx context.Context, branchID uuid.UUID) (uuid.UUID,
 }
 
 const openVisit = `-- name: OpenVisit :one
-SELECT id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at FROM table_visits WHERE table_id = $1 AND state IN ('open', 'bill')
+SELECT id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at, closed_by FROM table_visits WHERE table_id = $1 AND state IN ('open', 'bill')
 `
 
 func (q *Queries) OpenVisit(ctx context.Context, tableID uuid.UUID) (TableVisit, error) {
@@ -1425,6 +1430,7 @@ func (q *Queries) OpenVisit(ctx context.Context, tableID uuid.UUID) (TableVisit,
 		&i.OpenedBy,
 		&i.BillAskedAt,
 		&i.ClosedAt,
+		&i.ClosedBy,
 	)
 	return i, err
 }
@@ -1711,9 +1717,9 @@ func (q *Queries) RemoveHelper(ctx context.Context, arg RemoveHelperParams) (int
 
 const reopenVisit = `-- name: ReopenVisit :one
 UPDATE table_visits
-SET state = 'bill', closed_at = NULL, bill_asked_at = coalesce(bill_asked_at, $1::timestamptz)
+SET state = 'bill', closed_at = NULL, closed_by = NULL, bill_asked_at = coalesce(bill_asked_at, $1::timestamptz)
 WHERE id = $2 AND state = 'settled'
-RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at
+RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at, closed_by
 `
 
 type ReopenVisitParams struct {
@@ -1734,6 +1740,7 @@ func (q *Queries) ReopenVisit(ctx context.Context, arg ReopenVisitParams) (Table
 		&i.OpenedBy,
 		&i.BillAskedAt,
 		&i.ClosedAt,
+		&i.ClosedBy,
 	)
 	return i, err
 }
@@ -1806,19 +1813,20 @@ func (q *Queries) SetQuantity(ctx context.Context, arg SetQuantityParams) error 
 const settleVisit = `-- name: SettleVisit :one
 
 UPDATE table_visits
-SET state = 'settled', closed_at = $1::timestamptz
-WHERE id = $2 AND state IN ('open', 'bill')
-RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at
+SET state = 'settled', closed_at = $1::timestamptz, closed_by = $2::uuid
+WHERE id = $3 AND state IN ('open', 'bill')
+RETURNING id, branch_id, table_id, state, opened_at, opened_by, bill_asked_at, closed_at, closed_by
 `
 
 type SettleVisitParams struct {
 	Now time.Time
+	By  uuid.UUID
 	ID  uuid.UUID
 }
 
 // --- Paying (package payments, through Settle) ---------------------------------
 func (q *Queries) SettleVisit(ctx context.Context, arg SettleVisitParams) (TableVisit, error) {
-	row := q.db.QueryRow(ctx, settleVisit, arg.Now, arg.ID)
+	row := q.db.QueryRow(ctx, settleVisit, arg.Now, arg.By, arg.ID)
 	var i TableVisit
 	err := row.Scan(
 		&i.ID,
@@ -1829,6 +1837,7 @@ func (q *Queries) SettleVisit(ctx context.Context, arg SettleVisitParams) (Table
 		&i.OpenedBy,
 		&i.BillAskedAt,
 		&i.ClosedAt,
+		&i.ClosedBy,
 	)
 	return i, err
 }

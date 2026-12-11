@@ -75,4 +75,5 @@ type TableVisit struct {
 	OpenedBy    uuid.UUID
 	BillAskedAt *time.Time
 	ClosedAt    *time.Time
+	ClosedBy    *uuid.UUID
 }

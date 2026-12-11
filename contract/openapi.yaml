@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.12.0
+  version: 0.13.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -4619,33 +4619,52 @@ paths:
 
   /me/day:
     get:
-      tags: [payments]
+      tags: [waiter-app]
       operationId: getMyDay
-      summary: My sales, my tips and my stars
+      summary: My day, in numbers, and my last payments
       x-access-level: staff
       description: |
-        The payments the caller took in their branch's open shift, or in its last one when
-        none is open. The cash is what they hand over at the end of the shift. The stars are
-        those of the visits they settled in it.
+        The cafe's day (0.13.0, GOO-168), today or yesterday, from midnight to midnight in
+        Addis Ababa. Its payments are those the caller took, each where it stands now: a
+        payment moved is counted once, at the table it went to. `sales` are the confirmed
+        items of the orders the caller confirmed; `tables_settled` are the visits their
+        payments settled. The guests' stars come with ratings in phase 5: until then
+        `stars` is `null` and `ratings` 0.
 
-        The owner, who has no branch, gets 403 `forbidden`.
+        The owner, who has no branch, gets 403 `forbidden`. A `day` other than `today` or
+        `yesterday` is `bad_request`.
+      parameters:
+        - $ref: "#/components/parameters/Day"
       responses:
         "200":
-          description: The caller's shift
+          description: The caller's day
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MyDay"
-              example:
-                shift_id: 6c7d8e9f-0a1b-4c2d-8e3f-4a5b6c7d8e9f
-                payments: 14
-                bank_checked_cents: 1180000
-                cash_cents: 352000
-                not_checked_cents: 0
-                sales_cents: 1520000
-                tips_cents: 12000
-                ratings: 6
-                stars_average: 4.5
+                $ref: "#/components/schemas/WaiterMyDay"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /me/payments:
+    get:
+      tags: [waiter-app]
+      operationId: listMyDayPayments
+      summary: Every payment I took that day, newest first
+      x-access-level: staff
+      description: |
+        The payments of `GET /me/day`, all of them ("See all"). The owner, who has no
+        branch, gets 403 `forbidden`.
+      parameters:
+        - $ref: "#/components/parameters/Day"
+      responses:
+        "200":
+          description: The payments
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WaiterDayPayment"
         default:
           $ref: "#/components/responses/Error"
 
@@ -5522,6 +5541,15 @@ components:
       schema:
         type: string
         maxLength: 1024
+    Day:
+      name: day
+      in: query
+      required: false
+      description: The cafe's day, midnight to midnight in Addis Ababa
+      schema:
+        type: string
+        enum: [today, yesterday]
+        default: today
     OrderItemID:
       name: order_item_id
       in: path
@@ -8859,46 +8887,76 @@ components:
           items:
             $ref: "#/components/schemas/BankAccount"
 
-    MyDay:
+    WaiterMyDay:
       type: object
       additionalProperties: false
-      required: [shift_id, payments, bank_checked_cents, cash_cents, not_checked_cents, sales_cents, tips_cents, ratings, stars_average]
-      description: The amounts by each way add up to the sales parts, the rounding and the tips
+      required: [sales, tips, tables_settled, stars, ratings, average_confirm_seconds, called_again, verified_count, cash_count, not_checked_count, recent]
       properties:
-        shift_id:
-          type: string
-          format: uuid
-          nullable: true
-          description: The shift counted. `null` when the branch never had one
-        payments:
-          type: integer
-          minimum: 0
-        bank_checked_cents:
+        sales:
           type: integer
           format: int64
-        cash_cents:
+          description: The confirmed items of the orders the caller confirmed, in santim
+        tips:
           type: integer
           format: int64
-          description: The cash taken, to hand over
-        not_checked_cents:
+        tables_settled:
           type: integer
-          format: int64
-        sales_cents:
-          type: integer
-          format: int64
-        tips_cents:
-          type: integer
-          format: int64
-        ratings:
-          type: integer
-          minimum: 0
-          description: The guests' star ratings of the visits the caller settled in the shift
-        stars_average:
+        stars:
           type: number
           nullable: true
-          minimum: 1
-          maximum: 5
-          description: Their average, to one decimal. `null` with none
+          description: The guests' average stars; `null` before the first rating
+        ratings:
+          type: integer
+        average_confirm_seconds:
+          type: integer
+          description: How long guests' orders waited for the caller to confirm them, on average; 0 with none
+        called_again:
+          type: integer
+          description: How often a guest had to call the caller a second time
+        verified_count:
+          type: integer
+        cash_count:
+          type: integer
+        not_checked_count:
+          type: integer
+        recent:
+          type: array
+          description: The last payments, newest first; at most 5
+          items:
+            $ref: "#/components/schemas/WaiterDayPayment"
+
+    WaiterDayPayment:
+      type: object
+      additionalProperties: false
+      required: [table_name, method, bank, into_bank, reference, amount, tip, at, by]
+      properties:
+        table_name:
+          type: string
+          description: The table it paid; a group's first table
+        method:
+          $ref: "#/components/schemas/WaiterPayMethod"
+        bank:
+          type: string
+          nullable: true
+        into_bank:
+          type: string
+          nullable: true
+        reference:
+          type: string
+          nullable: true
+        amount:
+          type: integer
+          format: int64
+        tip:
+          type: integer
+          format: int64
+        at:
+          type: string
+          format: date-time
+        by:
+          type: string
+          nullable: true
+          description: The name of the person who took it
 
     GuestBill:
       type: object
