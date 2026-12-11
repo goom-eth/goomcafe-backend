@@ -700,6 +700,29 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("paying tables 1 and 2: %+v, then %+v", inCash, checked)
 	}
 
+	// --- Guests move from table 4 to table 11 (GOO-169) -----------------------
+	// A drink by mouth at table 4; the guests move to table 11, which is on
+	// the list of free tables. Their visit goes with them, and table 4 is
+	// free again.
+	api.ok(dawitIn, "POST", "/tables/"+table[4]+"/by-mouth", map[string]any{"lines": []map[string]any{
+		{"item_id": drink.ID, "size_id": drink.Sizes[1].ID, "qty": 1},
+	}}, 204)
+	var free []struct{ Name string }
+	api.ok(dawitIn, "GET", "/tables/"+table[4]+"/move-to", nil, 200).decode(&free)
+	if !slices.ContainsFunc(free, func(t struct{ Name string }) bool { return t.Name == "T11" }) {
+		t.Errorf("table 4's guests may move to %+v", free)
+	}
+	api.ok(dawitIn, "POST", "/tables/"+table[4]+"/move", map[string]any{"to_table_id": table[11]}, 204)
+	type openNow struct {
+		Summary struct{ Open bool }
+	}
+	var four, eleven openNow
+	api.ok(dawitIn, "GET", "/tables/"+table[4], nil, 200).decode(&four)
+	api.ok(dawitIn, "GET", "/tables/"+table[11], nil, 200).decode(&eleven)
+	if four.Summary.Open || !eleven.Summary.Open {
+		t.Errorf("after the move, table 4 %+v, table 11 %+v", four, eleven)
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -744,6 +767,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"discount.given", "payment.moved", "visit.closed_unpaid", "pay_group.made",
 		"order_item.changed", "order_item.changed",
 		"pay_group.made", "printed_receipt.saved", "printed_receipt.cleared",
+		"table.guests_moved",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -775,8 +799,8 @@ func TestSettingUpACafe(t *testing.T) {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 59 {
-		t.Errorf("Bole's log has %d entries, want 59: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 60 {
+		t.Errorf("Bole's log has %d entries, want 60: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

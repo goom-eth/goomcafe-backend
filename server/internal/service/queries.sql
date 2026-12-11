@@ -441,3 +441,47 @@ UPDATE requests
 SET state = 'ended', ended_at = @now::timestamptz, end_reason = @reason::text, ended_by = @ended_by::uuid
 WHERE visit_id = @visit_id::uuid AND kind IN ('call', 'bill') AND state <> 'ended'
 RETURNING id;
+
+-- --- Moving guests to another table (GOO-169) --------------------------------
+
+-- name: LockTablesToMove :many
+-- The two tables of a move, locked in the order of their IDs, so that two
+-- moves between the same tables wait for each other.
+SELECT id, branch_id, number, active, sticker_code
+FROM tables
+WHERE id = ANY (@ids::uuid[])
+ORDER BY id
+FOR NO KEY UPDATE;
+
+-- name: TableIsFree :one
+-- Nothing of guests is at the table: no open visit, no order that waits,
+-- no request open.
+SELECT (NOT EXISTS (SELECT 1 FROM table_visits v WHERE v.table_id = @id::uuid AND v.state IN ('open', 'bill'))
+    AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.table_id = @id::uuid AND o.state = 'waiting')
+    AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.table_id = @id::uuid AND r.state <> 'ended'))::bool AS free;
+
+-- name: VisitPaysTogether :one
+SELECT EXISTS (SELECT 1
+               FROM pay_group_visits gv
+               JOIN pay_groups g ON g.id = gv.pay_group_id
+               WHERE gv.visit_id = $1 AND g.state = 'open')::bool AS together;
+
+-- name: MoveVisit :exec
+UPDATE table_visits SET table_id = @to_table::uuid WHERE id = @id;
+
+-- name: MoveOrders :exec
+-- The orders of the visit, and the table's orders that wait.
+UPDATE orders SET table_id = @to_table::uuid
+WHERE table_id = @from_table::uuid AND (state = 'waiting' OR visit_id = sqlc.narg(visit_id)::uuid);
+
+-- name: MoveRequests :exec
+-- The table's open requests: its calls, its "bill please", its orders that
+-- wait, and an alert to every waiter.
+UPDATE requests SET table_id = @to_table::uuid WHERE table_id = @from_table::uuid AND state <> 'ended';
+
+-- name: MoveGuestPhones :exec
+-- The phones that see the visit, and those that opened the table's sticker
+-- and see none yet, follow the guests: with the new table's sticker code,
+-- so that they keep working there.
+UPDATE guest_devices SET table_id = @to_table::uuid, sticker_code = @sticker_code
+WHERE table_id = @from_table::uuid AND (visit_id IS NULL OR visit_id = sqlc.narg(visit_id)::uuid);

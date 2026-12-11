@@ -415,3 +415,20 @@ func TestTablesToPayWith(t *testing.T) {
 		t.Errorf("the owner: %d %s", a.status, a.body)
 	}
 }
+
+// The tables guests may move to: free ones, by number. Table 1 has an
+// order that waits, table 2 a visit, table 3 an alert; table 5 is switched
+// off. Only table 4 is free.
+func TestTablesToMoveTo(t *testing.T) {
+	c := newCafe(t)
+	for table, want := range map[int][]string{1: {"T4"}, 2: {"T4"}, 4: {}} {
+		if got := names(c.tables(c.dawit, "/tables/"+c.table[table].String()+"/move-to")); !reflect.DeepEqual(got, want) {
+			t.Errorf("from table %d: %v, want %v", table, got, want)
+		}
+	}
+	for who, path := range map[*actor.Actor]string{c.hana: c.table[2].String(), c.dawit: "x"} {
+		if a := c.get(who, "/tables/"+path+"/move-to"); a.status != http.StatusNotFound || a.code() != waiterapp.CodeNoTable {
+			t.Errorf("%s: %d %s", path, a.status, a.body)
+		}
+	}
+}
