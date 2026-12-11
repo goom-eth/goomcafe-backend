@@ -226,6 +226,12 @@ func (a answer) decode(v any) {
 
 func (c *cafe) do(who *actor.Actor, method, path string, body any) answer {
 	c.t.Helper()
+	return c.doKey(who, method, path, "", body)
+}
+
+// doKey sends a request as who, with this Idempotency-Key ("" for none).
+func (c *cafe) doKey(who *actor.Actor, method, path, key string, body any) answer {
+	c.t.Helper()
 	root := httpx.NewRouter()
 	c.payments.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)))
 	var buf bytes.Buffer
@@ -237,6 +243,9 @@ func (c *cafe) do(who *actor.Actor, method, path string, body any) answer {
 	req := httptest.NewRequest(method, "/api/v1"+path, &buf)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
 	}
 	rr := httptest.NewRecorder()
 	root.ServeHTTP(rr, req)

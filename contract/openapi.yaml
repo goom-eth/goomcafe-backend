@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.11.0
+  version: 0.12.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -116,6 +116,13 @@ info:
     | 409 | `already_paid` | The change would take the bill below what is paid already |
     | 404 | `no_item` | No such item on the branch's menu that is switched on |
     | 409 | `sold_out` | An item is marked sold out |
+    | 400 | `no_bank` | Not a bank of `GET /banks`; or, bank to bank, not one the branch is paid into (0.12.0, GOO-167) |
+    | 400 | `no_amount` | The amount is below 1 santim |
+    | 409 | `nothing_to_pay` | The table has no open bill, or owes nothing. A check is refused before Goom Verify is asked |
+    | 409 | `receipt_used` | Another visit of the branch has a printed bill with this number |
+    | 409 | `same_table` | The other table is this one, or already pays with it |
+    | 409 | `not_open` | The other table has no open bill, or owes nothing |
+    | 409 | `already_paying` | A payment was taken toward one of the tables' bills: they pay as they are |
 
     The waiter app's paths answer any body or parameter outside the schema with
     `bad_request` (400), whatever was wrong with it, and send no `fields`.
@@ -302,6 +309,17 @@ info:
       only goes down and the bill follows; 0 cancels it as "Not available". A bill paid
       in part that a smaller line brings to 0 is settled, as after a discount. A line
       holds up to 99 (it was 50); a guest's order still sends at most 50 of a line.
+    - **Paying at a table** (0.12.0) pays its open visit, or its group's whole bill when
+      it pays together, by the bill's rules below: the same as the visit and group
+      paths. A money call's Idempotency-Key makes the payment's `client_id`, so the same
+      key is answered as the first time was, even once the table has closed. A check's
+      answer is Goom Verify's in the app's words: `old_receipt` is `old`; `bank_slow` and
+      a Goom Verify that does not answer or allows no more checks this hour are
+      `try_again`; `bank_off` and payment checks that are off are `bank_down`; and
+      `wrong_account` that names the bank it reached is `other_bank`. Cash and "paid,
+      not checked" answer `verified`. A printed bill's number is trimmed and upper-cased,
+      and may be empty when it could not be read; a number pays one visit of the branch,
+      ever (the app's draft says only while that table is open: a proposal).
 
     ### The open line
 
@@ -1242,6 +1260,284 @@ paths:
       responses:
         "204":
           description: Saved
+        default:
+          $ref: "#/components/responses/Error"
+
+  /banks:
+    get:
+      tags: [waiter-app]
+      operationId: listWaiterBanks
+      summary: The banks and wallets a payment can be checked with
+      x-access-level: staff
+      description: |
+        Goom Verify's banks, in its order, as the server last heard them (every minute).
+        One that is not working now is `down`, and its tile is greyed.
+      responses:
+        "200":
+          description: The banks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WaiterBank"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/payments/check:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [waiter-app]
+      operationId: checkWaiterPayment
+      summary: Check a guest's receipt with Goom Verify; a verified one pays
+      x-access-level: staff
+      description: |
+        As `POST /visits/{visit_id}/checks`, for what the table owes: its own bill, or its
+        group's. Only `verified` adds a payment; any other outcome leaves `left` as it was.
+        `first_try` is Goom Verify's `scanned_at` when the server has no earlier try of
+        the same check, within 30 minutes. A check the server already took is answered
+        as it was, without asking Goom Verify again; `try_again` and `bank_down` are not
+        kept, and the same key asks again. A waiter's checks are limited: 429 with
+        `Retry-After`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `bad_request` | No bank; a receipt shorter than 6 or longer than 512 characters; `read_from` or `first_try` missing |
+        | 400 | `no_bank` | `bank` is not a bank of `GET /banks`; or `into_bank` is not one the branch is paid into |
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 409 | `nothing_to_pay` | The table has no open bill, or owes nothing. Goom Verify is not asked |
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterCheckRequest"
+      responses:
+        "200":
+          description: Goom Verify's answer, and what is left
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaiterPayResult"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/payments/cash:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [waiter-app]
+      operationId: payWaiterCash
+      summary: Cash the waiter received; never shown as checked
+      x-access-level: staff
+      description: |
+        As `POST /visits/{visit_id}/payments` with `kind: cash`. It answers `verified`:
+        recorded.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `bad_request` | `amount` is missing |
+        | 400 | `no_amount` | `amount` is below 1 |
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 409 | `nothing_to_pay` | The table has no open bill, or owes nothing |
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterCashRequest"
+      responses:
+        "200":
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaiterPayResult"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/payments/not-checked:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [waiter-app]
+      operationId: payWaiterNotChecked
+      summary: Paid by bank or wallet, not checked; kept with the waiter's name
+      x-access-level: staff
+      description: |
+        As `POST /visits/{visit_id}/payments` with `kind: not_checked`. It answers
+        `verified`: recorded.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `bad_request` | `bank` or `amount` is missing |
+        | 400 | `no_bank` | Not a bank of `GET /banks` |
+        | 400 | `no_amount` | `amount` is below 1 |
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 409 | `nothing_to_pay` | The table has no open bill, or owes nothing |
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterNotCheckedRequest"
+      responses:
+        "200":
+          description: Recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaiterPayResult"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/printed-receipt:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    put:
+      tags: [waiter-app]
+      operationId: saveWaiterPrintedReceipt
+      summary: The till's printed bill, scanned; its total replaces the order's
+      x-access-level: staff
+      description: |
+        As `PUT /visits/{visit_id}/printed-receipt`, for the table's open visit. The number
+        is trimmed and upper-cased, and is empty when it could not be read: the owner sees
+        it had none. Saving again replaces it.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `bad_request` | `number` or `total` is missing; `total` below 0; a number longer than 40 characters |
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 409 | `nothing_to_pay` | The table has no open bill |
+        | 409 | `receipt_used` | Another visit of the branch has a printed bill with this number |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterPrintedReceiptRequest"
+      responses:
+        "204":
+          description: Saved; what is due follows it
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [waiter-app]
+      operationId: clearWaiterPrintedReceipt
+      summary: Take the printed bill off; what is due follows the order again
+      x-access-level: staff
+      description: |
+        Audited (`printed_receipt.cleared`), and the table told its bill changed. A table
+        with no printed bill, or no open bill, has nothing to take off: 204.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `no_table` | No such table in the caller's branch |
+      responses:
+        "204":
+          description: Taken off
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/pay-with:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    get:
+      tags: [waiter-app]
+      operationId: listTablesToPayWith
+      summary: The branch's other tables this one can pay together with
+      x-access-level: staff
+      description: |
+        The tables of the branch that are switched on and not in this table's group, with
+        something confirmed and something left to pay. The owner, who has no branch, gets
+        403 `forbidden`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `no_table` | No such table in the caller's branch, or it is switched off |
+      responses:
+        "200":
+          description: The tables
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WaiterTable"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/pay-together:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [waiter-app]
+      operationId: payTablesTogether
+      summary: Pay with another table, and every table it pays with, as one bill
+      x-access-level: staff
+      description: |
+        As `POST /pay-groups`, for both tables' whole groups: a group either had is undone
+        (`pay_group.undone`) and one group of all their tables is made (`pay_group.made`).
+        Every table is told its bill changed.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `no_table` | Either table is not in the caller's branch |
+        | 409 | `same_table` | The other table is this one, or already pays with it |
+        | 409 | `not_open` | Either table has no open bill, or the other owes nothing |
+        | 409 | `already_paying` | A payment was taken toward either bill |
+        | 409 | `conflict` | More than 20 tables would pay together |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterPayTogetherRequest"
+      responses:
+        "204":
+          description: They pay together
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [waiter-app]
+      operationId: undoTablesTogether
+      summary: Undo paying together, only before the group's first payment
+      x-access-level: staff
+      description: |
+        As `POST /pay-groups/{pay_group_id}/undo`, for the table's group: every table of it
+        pays alone again. A table that pays alone, or has no open bill, has nothing to
+        undo: 204.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `no_table` | No such table in the caller's branch |
+        | 409 | `already_paying` | The group has a payment |
+      responses:
+        "204":
+          description: Each table pays alone
         default:
           $ref: "#/components/responses/Error"
 
@@ -4467,6 +4763,7 @@ paths:
         | `request.cleared` | `request` | A manager cleared a request |
         | `bank_accounts.replaced` | `cafe` | The owner replaced the cafe's bank accounts. `details.accounts` holds the list before and after |
         | `printed_receipt.saved` | `visit` | A visit's printed receipt was saved, or replaced. `details` holds its number, total and difference from the order, before and after |
+        | `printed_receipt.cleared` | `visit` | A waiter took the visit's printed receipt off (0.12.0). `details` holds its number, total and difference, before |
         | `discount.given` | `discount` | A manager or the owner gave a discount, written in their name; on a waiter's screen `details.asked_by` is the waiter. `details` holds the visit, the item, the amount, the percent and the reason |
         | `payment.moved` | `payment` | A manager moved a payment. `details` holds the two visits, the amount and the reason |
         | `visit.closed_unpaid` | `visit` | A manager closed a visit whose guests left without paying. `details` holds the reason and what it still owed; in a pay group, one entry for each of its visits, with `details.pay_group_id` |
@@ -7543,6 +7840,134 @@ components:
           type: integer
           format: int64
 
+    WaiterBank:
+      type: object
+      additionalProperties: false
+      required: [id, name, down]
+      properties:
+        id:
+          type: string
+          description: The bank's code at Goom Verify, by which every request and answer names it
+          example: telebirr
+        name:
+          type: string
+          example: Telebirr
+        down:
+          type: boolean
+          description: Not working now; its tile is greyed
+
+    WaiterCheckRequest:
+      type: object
+      additionalProperties: false
+      required: [bank, reference, read_from, first_try]
+      properties:
+        bank:
+          type: string
+          description: The bank the money came from
+        into_bank:
+          type: string
+          nullable: true
+          description: '"Bank to bank": the bank it went into, when it is another'
+        reference:
+          type: string
+          minLength: 6
+          maxLength: 512
+          description: What was scanned or typed; a receipt's link is sent whole
+        read_from:
+          type: string
+          enum: [qr, photo, typed]
+        first_try:
+          type: string
+          format: date-time
+          description: When this receipt was first sent; a retry sends the same time
+
+    WaiterCheckOutcome:
+      type: string
+      enum: [verified, not_found, already_used, wrong_account, other_bank, old, try_again, bank_down, invalid]
+      description: Goom Verify's answer in the app's words (see "Paying at a table" at the top)
+
+    WaiterPayResult:
+      type: object
+      additionalProperties: false
+      required: [outcome, payment, left, closed, other_bank, used_at, used_table]
+      properties:
+        outcome:
+          $ref: "#/components/schemas/WaiterCheckOutcome"
+        payment:
+          type: object
+          nullable: true
+          description: The payment made, when there is one
+          allOf:
+            - $ref: "#/components/schemas/WaiterPayment"
+        left:
+          type: integer
+          format: int64
+          description: What is left to pay after it
+        closed:
+          type: boolean
+          description: The bill reached 0, and the table, with every table it pays with, closed
+        other_bank:
+          type: string
+          nullable: true
+          description: "`other_bank`: the bank of the branch's account the money reached instead"
+        used_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: "`already_used`: when it paid, when that was in this branch"
+        used_table:
+          type: string
+          nullable: true
+          description: "`already_used`: the table it paid, when that was in this branch"
+
+    WaiterCashRequest:
+      type: object
+      additionalProperties: false
+      required: [amount]
+      properties:
+        amount:
+          type: integer
+          format: int64
+          description: What was received, in santim
+
+    WaiterNotCheckedRequest:
+      type: object
+      additionalProperties: false
+      required: [bank, amount]
+      properties:
+        bank:
+          type: string
+        amount:
+          type: integer
+          format: int64
+          description: What the guest says they paid, in santim
+
+    WaiterPrintedReceiptRequest:
+      type: object
+      additionalProperties: false
+      required: [number, total]
+      properties:
+        number:
+          type: string
+          maxLength: 40
+          description: Empty when the number could not be read
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        edited:
+          type: boolean
+          description: The waiter changed what the phone read
+
+    WaiterPayTogetherRequest:
+      type: object
+      additionalProperties: false
+      required: [other_table_id]
+      properties:
+        other_table_id:
+          type: string
+          format: uuid
+
     WaiterEventKind:
       type: string
       enum: [new_order, extra_order, called, bill_please, all_waiters, changed]
@@ -7869,7 +8294,7 @@ components:
           description: The total the phone read from the photo. `null` when it was typed
         edited:
           type: boolean
-          description: The waiter changed the total the phone read
+          description: The waiter changed the total the phone read; the waiter app says so without the total read
         order_cents:
           type: integer
           format: int64

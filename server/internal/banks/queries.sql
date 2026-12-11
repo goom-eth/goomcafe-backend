@@ -5,6 +5,10 @@ SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1);
 -- Which of these branches exist, of any state.
 SELECT id FROM branches WHERE id = ANY (@ids::uuid[]);
 
+-- name: AllBanks :many
+-- Goom Verify's banks, in its order.
+SELECT code, name, down FROM banks ORDER BY position;
+
 -- name: Tiles :many
 -- Goom Verify's banks, in its order, and whether the branch or the cafe has
 -- an account at each.

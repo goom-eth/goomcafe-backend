@@ -107,6 +107,7 @@ func (s *Screens) Register(api *access.Router) {
 	api.Get(access.Staff, "/alerts", s.alerts)
 	api.Get(access.Staff, "/stock-warnings", s.stockWarnings)
 	api.Get(access.Staff, "/menu", s.menu)
+	api.Get(access.Staff, "/tables/{table_id}/pay-with", s.payWith)
 }
 
 // branchOf is the caller's branch. The owner has none: these screens are a
@@ -182,6 +183,58 @@ func (s *Screens) table(w http.ResponseWriter, r *http.Request) error {
 		}
 		out, err = f.detail(ctx, t)
 		return err
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// payWith lists the tables the table may pay together with: the branch's
+// others, not in its group, with something confirmed and something left.
+func (s *Screens) payWith(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	a, err := branchOf(ctx)
+	if err != nil {
+		return err
+	}
+	id, err := access.PathID(r, "table_id")
+	if err != nil {
+		return noTable()
+	}
+	out := []TableSummary{}
+	err = s.db.InSnapshot(ctx, func(tx db.Tx) error {
+		f, err := s.read(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		t, ok := f.byID[id]
+		if !ok {
+			return noTable()
+		}
+		group := map[uuid.UUID]bool{t.ID: true}
+		if t.VisitID != nil {
+			o, err := f.owedBy(ctx, *t.VisitID)
+			if err != nil {
+				return err
+			}
+			for _, p := range o.Group {
+				group[p.TableID] = true
+			}
+		}
+		for _, other := range f.tables {
+			if group[other.ID] {
+				continue
+			}
+			sum, err := f.summary(ctx, other)
+			if err != nil {
+				return err
+			}
+			if sum.Total > 0 && sum.Due > sum.Paid {
+				out = append(out, sum)
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err

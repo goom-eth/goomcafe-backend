@@ -1,6 +1,8 @@
 package payments
 
 import (
+	"cmp"
+	"context"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -60,7 +62,19 @@ func (p *Payments) payByHand(find finder) httpx.HandlerFunc {
 				return err
 			}
 		}
-		return p.byHandFor(w, r, pe, body, client)
+		row, again, err := p.byHand(ctx, pe, body.Kind, body.AmountCents, body.Bank, client, false)
+		if err != nil {
+			return err
+		}
+		status := http.StatusCreated
+		if again {
+			status = http.StatusOK
+		}
+		due, settled, err := p.left(ctx, row.VisitID, row.PayGroupID)
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, status, PaymentAnswer{Payment: payment(row), DueCents: due, Settled: settled})
 	}
 }
 
@@ -86,13 +100,13 @@ func (body paymentCreate) read() (uuid.UUID, error) {
 	return client, v.Err()
 }
 
-// byHandFor takes a payment by hand, for the payee.
-func (p *Payments) byHandFor(w http.ResponseWriter, r *http.Request, pe payee, body paymentCreate, client uuid.UUID) error {
-	ctx := r.Context()
+// byHand takes a payment by hand, for the payee, and returns it; again is
+// true when the caller's client_id had made it already. With owing, a payee
+// that owes nothing is refused (nothing_to_pay), as the waiter app's
+// contract has it.
+func (p *Payments) byHand(ctx context.Context, pe payee, kind string, amount int64, bank string, client uuid.UUID, owing bool) (row paymentsdb.Payment, again bool, err error) {
 	by := actor.Must(ctx).StaffID
-	var row paymentsdb.Payment
-	again := false
-	err := p.db.InTx(ctx, func(tx db.Tx) error {
+	err = p.db.InTx(ctx, func(tx db.Tx) error {
 		q := paymentsdb.New(tx)
 		if err := pe.lock(ctx, q); err != nil {
 			return err
@@ -110,9 +124,14 @@ func (p *Payments) byHandFor(w http.ResponseWriter, r *http.Request, pe payee, b
 		if err := pe.refusal(ctx, q); err != nil {
 			return err
 		}
+		if owing {
+			if due, _, err := pe.owes(ctx, q); err != nil || due <= 0 {
+				return cmp.Or(err, nothingToPay())
+			}
+		}
 		pay, made, err := p.take(ctx, tx, pe, paymentsdb.AddPaymentParams{
-			ID: uuid.New(), BranchID: pe.branchID, Kind: body.Kind, ClientID: &client,
-			AmountCents: body.AmountCents, Bank: orNil(body.Bank), TakenBy: by, TakenAt: p.now(),
+			ID: uuid.New(), BranchID: pe.branchID, Kind: kind, ClientID: &client,
+			AmountCents: amount, Bank: orNil(bank), TakenBy: by, TakenAt: p.now(),
 		}, eventPaymentMade)
 		if err != nil {
 			return err
@@ -120,16 +139,5 @@ func (p *Payments) byHandFor(w http.ResponseWriter, r *http.Request, pe payee, b
 		row = pay
 		return p.record(ctx, tx, made)
 	})
-	if err != nil {
-		return err
-	}
-	status := http.StatusCreated
-	if again {
-		status = http.StatusOK
-	}
-	due, settled, err := p.left(ctx, row.VisitID, row.PayGroupID)
-	if err != nil {
-		return err
-	}
-	return httpx.JSON(w, status, PaymentAnswer{Payment: payment(row), DueCents: due, Settled: settled})
+	return row, again, err
 }

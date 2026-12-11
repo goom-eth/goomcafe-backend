@@ -87,6 +87,7 @@ func New(database *db.DB, log *audit.Log, gv *goomverify.Client, logger *slog.Lo
 // Register adds the routes.
 func (b *Banks) Register(api *access.Router) {
 	api.Get(access.Staff, "/branches/{branch_id}/banks", b.tiles)
+	api.Get(access.Staff, "/banks", b.appBanks)
 	api.Get(access.Owner, "/bank-accounts", b.accounts)
 	api.Put(access.Owner, "/bank-accounts", b.replaceAccounts)
 }
@@ -98,6 +99,14 @@ type BankTile struct {
 	Kind string `json:"kind"`
 	Down bool   `json:"down"`
 	Ours bool   `json:"ours"`
+}
+
+// AppBank matches the WaiterBank schema: a bank as the waiter app names
+// it, by its code.
+type AppBank struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Down bool   `json:"down"`
 }
 
 // BankList matches the BankList schema.
@@ -159,6 +168,20 @@ func (b *Banks) tiles(w http.ResponseWriter, r *http.Request) error {
 	})
 	if err != nil {
 		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// appBanks is GET /banks: Goom Verify's banks, in its order, as the
+// waiter app reads them. One that is not working now is down.
+func (b *Banks) appBanks(w http.ResponseWriter, r *http.Request) error {
+	rows, err := banksdb.New(b.db).AllBanks(r.Context())
+	if err != nil {
+		return err
+	}
+	out := make([]AppBank, len(rows))
+	for i, row := range rows {
+		out[i] = AppBank{ID: row.Code, Name: row.Name, Down: row.Down}
 	}
 	return httpx.JSON(w, http.StatusOK, out)
 }
