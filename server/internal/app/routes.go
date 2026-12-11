@@ -11,6 +11,7 @@ import (
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/ratelimit"
+	"goomcafe.et/server/internal/releases"
 	"goomcafe.et/server/internal/shifts"
 	"goomcafe.et/server/internal/staff"
 	"goomcafe.et/server/internal/system"
@@ -29,7 +30,7 @@ import (
 //	/join/<code>        what a phone's join QR holds; the app reads the code
 //	                    from it, and nothing is served there
 //	/staff/…            the staff pages                       (reserved)
-//	/app/…              the waiter app's APK                  (reserved)
+//	/app/<file>         the waiter app's APK (package releases) (here)
 //
 // A feature adds itself with one line below. Keep the lines sorted by
 // feature name, so that two people adding features rarely touch the same
@@ -81,6 +82,7 @@ func (a *App) routes() http.Handler {
 	guest.Register(api, a.db)
 	menus.Register(api, a.db, a.audit, a.photos)
 	a.payments.Register(api)
+	releases.New(a.cfg.DataDir, a.cfg.PublicURL, a.log).Register(api, root)
 	a.service.Register(api, stream)
 	// Switching a table or a person off takes it off the shifts.
 	rota := shifts.New(a.db, a.audit, a.clock, a.service)

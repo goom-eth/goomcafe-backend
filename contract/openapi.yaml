@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.14.0
+  version: 0.15.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -1608,6 +1608,35 @@ paths:
       responses:
         "204":
           description: Moved
+        default:
+          $ref: "#/components/responses/Error"
+
+  /app/latest:
+    get:
+      tags: [waiter-app]
+      operationId: getLatestWaiterApp
+      summary: The newest waiter app this cafe's server has
+      x-access-level: public
+      description: |
+        The waiter app is built once per cafe (0.15.0, GOO-170). goomcafe-update puts what
+        the build makes in the server's data folder, under `app/`: the APK, and
+        `latest.json`, which this answers. The APK is served at its `download_url`,
+        `/app/<file>` on this same server, outside the API. The app offers the update when
+        its own build is older.
+
+        No app to give answers 204: none was put there yet, or `latest.json` does not
+        describe an APK of the folder at this server's address (the server logs why). It
+        needs no login.
+      security: []
+      responses:
+        "200":
+          description: The newest app
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaiterAppRelease"
+        "204":
+          description: No app to give
         default:
           $ref: "#/components/responses/Error"
 
@@ -8077,6 +8106,26 @@ components:
         to_table_id:
           type: string
           format: uuid
+
+    WaiterAppRelease:
+      type: object
+      additionalProperties: false
+      required: [version, build, download_url]
+      properties:
+        version:
+          type: string
+          example: 1.1.0
+        build:
+          type: integer
+          minimum: 1
+          description: Compared with the app's own build number
+        download_url:
+          type: string
+          format: uri
+          description: The APK, on this same server
+        notes:
+          type: string
+          description: What is new; left out when there is nothing to say
 
     WaiterEventKind:
       type: string

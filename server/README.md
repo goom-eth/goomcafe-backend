@@ -171,7 +171,7 @@ has a default, so the server runs with none set.
 | `GOOMCAFE_ENV` | `dev` | Where it runs: `dev`, `test` or `prod` |
 | `GOOMCAFE_HTTP_ADDR` | `:8080` | The address it listens on |
 | `GOOMCAFE_PUBLIC_URL` | `http://localhost:8080` in dev; **required** in test and prod | The cafe's own address, as guests' phones reach it: `https://entoto.goomcafe.et`. Every table's sticker opens it, followed by `/t/` and the table's code |
-| `GOOMCAFE_DATA_DIR` | `data` (in the folder the server starts in) in dev; **required** in test and prod | The folder of the files the server keeps: the menu's photos, in its folder `photos`. It must outlive the server: in Docker, a volume on `/data`. Back it up with the database |
+| `GOOMCAFE_DATA_DIR` | `data` (in the folder the server starts in) in dev; **required** in test and prod | The folder of the files the server keeps: the menu's photos, in its folder `photos`; and the waiter app, in its folder `app` (the APK and the `latest.json` the app's `tool/build_cafe.ps1` writes, put there by goomcafe-update; `GET /api/v1/app/latest` answers from it, and the APK is served at `/app/<file>`). It must outlive the server: in Docker, a volume on `/data`. Back it up with the database |
 | `GOOMCAFE_TRUSTED_PROXY` | none in dev; **required** in test and prod | Where Caddy is: addresses or ranges, separated by commas (`172.29.68.10`, `10.0.0.0/8`), or `none`. Only a request from one of them is believed when it names the client in `X-Real-IP`. The limits per address need it: behind Caddy without it, every client would share Caddy's address |
 | `GOOMCAFE_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `GOOMCAFE_LOG_FORMAT` | `text` in dev, `json` elsewhere | `text` or `json` |

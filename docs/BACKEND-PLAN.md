@@ -932,6 +932,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | GOO-167 | The waiter app's paying: check, cash, not checked, printed bill, pay together *(built: `payments` answers the app's `POST /tables/{id}/payments/check`, `/cash` and `/not-checked`, `PUT` and `DELETE /tables/{id}/printed-receipt`, and `POST` and `DELETE /tables/{id}/pay-together`; `banks` answers `GET /banks`; `waiterapp` answers `GET /tables/{id}/pay-with`. A table pays its open visit, or its group's whole bill, by the same rules as the visit and group paths; the Idempotency-Key makes each payment's `client_id`. A check of a table that owes nothing is refused before Goom Verify is asked. Migration 00024: a printed bill's number may be empty, and it keeps `edited`. Proposal: a printed bill's number stays used for good in the branch, where the app's draft frees it when the table closes. Contract 0.12.0)* | E | 12 | Bethe | GOO-166 | The app's Pay screens work against the server unchanged, and CI passes. |
 | GOO-168 | The waiter app's My day: my numbers and my payments, by the cafe's day *(built: `payments` answers the app's `GET /me/day` and `GET /me/payments`, for today or yesterday, midnight to midnight in Addis Ababa (`clock.Day`). Sales are the confirmed items of the orders the waiter confirmed; tables settled are the visits their payments settled (migration 00025, `table_visits.closed_by`); a moved payment counts once, where it went. Stars wait for ratings (GOO-55). `GET /cafe` already matched. Contract 0.13.0)* | E | 12 | Bethe | GOO-167 | The app's My day and "See all" work against the server unchanged, and CI passes. |
 | GOO-169 | The waiter app's moving guests: everything of theirs goes to a free table *(built: `service` answers the app's `POST /tables/{id}/move`; `waiterapp` answers `GET /tables/{id}/move-to`. The visit with its orders, payments and printed bill, the orders that wait, and the open calls, "bill please" and alert move to a free table; the guests' phones follow with the new sticker code; the requests reach the new table's waiter; a table not the mover's own joins their tables. Refused: `not_free`, `same_table`, `paying_together`. Audited (`table.guests_moved`), event `visit.moved`. Decided by Bisrat Beriso, 10 Dec. Contract 0.14.0)* | D | 12 | Bethe | GOO-166 | The app's Move screen works against the server unchanged, and CI passes. |
+| GOO-170 | The waiter app's updates: GET /app/latest, and the APK at /app/ *(built: package `releases` answers the app's `GET /app/latest` (public) from the data folder's `app/latest.json`, which the app's `tool/build_cafe.ps1` writes, and serves the APK at `/app/<file>`. Nothing to give, or a `latest.json` that names no APK of the folder at the server's own address, answers 204 (and is logged). goomcafe-update (GOO-16) puts the files there. Contract 0.15.0)* | J | 12 | Bethe | — | The app offers an update put in the folder and downloads it from the server, and CI passes. |
 
 ### Exit
 
@@ -1292,12 +1293,12 @@ same issues by class (section 2) and phase.
 | **G · Records and reports** | — | GOO-87 | — | — | GOO-49, GOO-62, GOO-94, GOO-95, GOO-134, GOO-135 | — | 7 |
 | **H · Connections** | GOO-18, GOO-71 | GOO-108, GOO-128, GOO-155 | GOO-12, GOO-15, GOO-39, GOO-67, GOO-70 | GOO-112, GOO-120, GOO-17, GOO-161 | — | GOO-46 | 15 |
 | **I · Contract and quality** | GOO-26, GOO-65 | GOO-154 | GOO-96, GOO-97, GOO-99 | GOO-147, GOO-13, GOO-162 | GOO-57 | GOO-9, GOO-41 | 12 |
-| **J · Delivery and operations** | GOO-24, GOO-68 | — | — | — | — | GOO-16, GOO-20, GOO-43, GOO-45, GOO-74, GOO-72, GOO-105, GOO-107, GOO-118, GOO-121 | 12 |
-| **Tasks** | 10 | 12 | 13 | 22 | 13 | 13 | **83** |
+| **J · Delivery and operations** | GOO-24, GOO-68 | — | — | GOO-170 | — | GOO-16, GOO-20, GOO-43, GOO-45, GOO-74, GOO-72, GOO-105, GOO-107, GOO-118, GOO-121 | 13 |
+| **Tasks** | 10 | 12 | 13 | 23 | 13 | 13 | **84** |
 
-**Per phase:** B1 10 · B2 12 · B3 13 · B4 22 · B5 13 · B6 13 · 83 in all.
+**Per phase:** B1 10 · B2 12 · B3 13 · B4 23 · B5 13 · B6 13 · 84 in all.
 
-**Per person:** Bethe does 44, Abreham does 35, Bisrat Beriso does 4. Abreham owns all of them.
+**Per person:** Bethe does 45, Abreham does 35, Bisrat Beriso does 4. Abreham owns all of them.
 
 Nine of these tasks are done in the Goom Verify repositories:
 GOO-18, GOO-108, GOO-128, GOO-155, GOO-15, GOO-67, GOO-120, GOO-17, GOO-46.
