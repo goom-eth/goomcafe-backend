@@ -108,6 +108,7 @@ func (s *Screens) Register(api *access.Router) {
 	api.Get(access.Staff, "/stock-warnings", s.stockWarnings)
 	api.Get(access.Staff, "/menu", s.menu)
 	api.Get(access.Staff, "/tables/{table_id}/pay-with", s.payWith)
+	api.Get(access.Staff, "/tables/{table_id}/move-to", s.moveTo)
 }
 
 // branchOf is the caller's branch. The owner has none: these screens are a
@@ -233,6 +234,46 @@ func (s *Screens) payWith(w http.ResponseWriter, r *http.Request) error {
 			if sum.Total > 0 && sum.Due > sum.Paid {
 				out = append(out, sum)
 			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// moveTo lists the tables the table's guests may move to: the branch's
+// others that are free, with no open visit and no request open (an order
+// that waits has its request), by number.
+func (s *Screens) moveTo(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	a, err := branchOf(ctx)
+	if err != nil {
+		return err
+	}
+	id, err := access.PathID(r, "table_id")
+	if err != nil {
+		return noTable()
+	}
+	out := []TableSummary{}
+	err = s.db.InSnapshot(ctx, func(tx db.Tx) error {
+		f, err := s.read(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		if _, ok := f.byID[id]; !ok {
+			return noTable()
+		}
+		for _, t := range f.tables {
+			if t.ID == id || t.VisitID != nil || len(f.requests[t.ID]) > 0 {
+				continue
+			}
+			sum, err := f.summary(ctx, t)
+			if err != nil {
+				return err
+			}
+			out = append(out, sum)
 		}
 		return nil
 	})

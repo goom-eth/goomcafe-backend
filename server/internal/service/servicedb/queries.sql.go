@@ -1162,6 +1162,52 @@ func (q *Queries) LockTable(ctx context.Context, id uuid.UUID) (LockTableRow, er
 	return i, err
 }
 
+const lockTablesToMove = `-- name: LockTablesToMove :many
+
+SELECT id, branch_id, number, active, sticker_code
+FROM tables
+WHERE id = ANY ($1::uuid[])
+ORDER BY id
+FOR NO KEY UPDATE
+`
+
+type LockTablesToMoveRow struct {
+	ID          uuid.UUID
+	BranchID    uuid.UUID
+	Number      int32
+	Active      bool
+	StickerCode string
+}
+
+// --- Moving guests to another table (GOO-169) --------------------------------
+// The two tables of a move, locked in the order of their IDs, so that two
+// moves between the same tables wait for each other.
+func (q *Queries) LockTablesToMove(ctx context.Context, ids []uuid.UUID) ([]LockTablesToMoveRow, error) {
+	rows, err := q.db.Query(ctx, lockTablesToMove, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockTablesToMoveRow{}
+	for rows.Next() {
+		var i LockTablesToMoveRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.Number,
+			&i.Active,
+			&i.StickerCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockWaitingOrders = `-- name: LockWaitingOrders :many
 SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request FROM orders WHERE table_id = $1 AND state = 'waiting' ORDER BY sent_at, id FOR UPDATE
 `
@@ -1361,6 +1407,78 @@ func (q *Queries) MenuSizes(ctx context.Context, ids []uuid.UUID) ([]MenuSizesRo
 		return nil, err
 	}
 	return items, nil
+}
+
+const moveGuestPhones = `-- name: MoveGuestPhones :exec
+UPDATE guest_devices SET table_id = $1::uuid, sticker_code = $2
+WHERE table_id = $3::uuid AND (visit_id IS NULL OR visit_id = $4::uuid)
+`
+
+type MoveGuestPhonesParams struct {
+	ToTable     uuid.UUID
+	StickerCode string
+	FromTable   uuid.UUID
+	VisitID     *uuid.UUID
+}
+
+// The phones that see the visit, and those that opened the table's sticker
+// and see none yet, follow the guests: with the new table's sticker code,
+// so that they keep working there.
+func (q *Queries) MoveGuestPhones(ctx context.Context, arg MoveGuestPhonesParams) error {
+	_, err := q.db.Exec(ctx, moveGuestPhones,
+		arg.ToTable,
+		arg.StickerCode,
+		arg.FromTable,
+		arg.VisitID,
+	)
+	return err
+}
+
+const moveOrders = `-- name: MoveOrders :exec
+UPDATE orders SET table_id = $1::uuid
+WHERE table_id = $2::uuid AND (state = 'waiting' OR visit_id = $3::uuid)
+`
+
+type MoveOrdersParams struct {
+	ToTable   uuid.UUID
+	FromTable uuid.UUID
+	VisitID   *uuid.UUID
+}
+
+// The orders of the visit, and the table's orders that wait.
+func (q *Queries) MoveOrders(ctx context.Context, arg MoveOrdersParams) error {
+	_, err := q.db.Exec(ctx, moveOrders, arg.ToTable, arg.FromTable, arg.VisitID)
+	return err
+}
+
+const moveRequests = `-- name: MoveRequests :exec
+UPDATE requests SET table_id = $1::uuid WHERE table_id = $2::uuid AND state <> 'ended'
+`
+
+type MoveRequestsParams struct {
+	ToTable   uuid.UUID
+	FromTable uuid.UUID
+}
+
+// The table's open requests: its calls, its "bill please", its orders that
+// wait, and an alert to every waiter.
+func (q *Queries) MoveRequests(ctx context.Context, arg MoveRequestsParams) error {
+	_, err := q.db.Exec(ctx, moveRequests, arg.ToTable, arg.FromTable)
+	return err
+}
+
+const moveVisit = `-- name: MoveVisit :exec
+UPDATE table_visits SET table_id = $1::uuid WHERE id = $2
+`
+
+type MoveVisitParams struct {
+	ToTable uuid.UUID
+	ID      uuid.UUID
+}
+
+func (q *Queries) MoveVisit(ctx context.Context, arg MoveVisitParams) error {
+	_, err := q.db.Exec(ctx, moveVisit, arg.ToTable, arg.ID)
+	return err
 }
 
 const openRequest = `-- name: OpenRequest :one
@@ -1940,6 +2058,21 @@ func (q *Queries) TableHelpers(ctx context.Context, tableID uuid.UUID) ([]uuid.U
 	return items, nil
 }
 
+const tableIsFree = `-- name: TableIsFree :one
+SELECT (NOT EXISTS (SELECT 1 FROM table_visits v WHERE v.table_id = $1::uuid AND v.state IN ('open', 'bill'))
+    AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.table_id = $1::uuid AND o.state = 'waiting')
+    AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.table_id = $1::uuid AND r.state <> 'ended'))::bool AS free
+`
+
+// Nothing of guests is at the table: no open visit, no order that waits,
+// no request open.
+func (q *Queries) TableIsFree(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, tableIsFree, id)
+	var free bool
+	err := row.Scan(&free)
+	return free, err
+}
+
 const tableOrders = `-- name: TableOrders :many
 SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request FROM orders
 WHERE table_id = $1 AND (state = 'waiting' OR visit_id = $2)
@@ -2100,6 +2233,20 @@ func (q *Queries) Tap(ctx context.Context, arg TapParams) (Request, error) {
 		&i.EndedBy,
 	)
 	return i, err
+}
+
+const visitPaysTogether = `-- name: VisitPaysTogether :one
+SELECT EXISTS (SELECT 1
+               FROM pay_group_visits gv
+               JOIN pay_groups g ON g.id = gv.pay_group_id
+               WHERE gv.visit_id = $1 AND g.state = 'open')::bool AS together
+`
+
+func (q *Queries) VisitPaysTogether(ctx context.Context, visitID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, visitPaysTogether, visitID)
+	var together bool
+	err := row.Scan(&together)
+	return together, err
 }
 
 const visitPhones = `-- name: VisitPhones :many

@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.13.0
+  version: 0.14.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -123,6 +123,8 @@ info:
     | 409 | `same_table` | The other table is this one, or already pays with it |
     | 409 | `not_open` | The other table has no open bill, or owes nothing |
     | 409 | `already_paying` | A payment was taken toward one of the tables' bills: they pay as they are |
+    | 409 | `not_free` | The table the guests would move to has guests of its own (0.14.0, GOO-169) |
+    | 409 | `paying_together` | The guests' table pays together with others: undo that first |
 
     The waiter app's paths answer any body or parameter outside the schema with
     `bad_request` (400), whatever was wrong with it, and send no `fields`.
@@ -1538,6 +1540,74 @@ paths:
       responses:
         "204":
           description: Each table pays alone
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/move-to:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    get:
+      tags: [waiter-app]
+      operationId: listTablesToMoveTo
+      summary: The branch's free tables this table's guests can move to
+      x-access-level: staff
+      description: |
+        The branch's other tables that are switched on and free, any waiter's, by number. A
+        table is free with no open visit and no request open; an order that waits has its
+        request. The owner, who has no branch, gets 403 `forbidden`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `no_table` | No such table in the caller's branch, or it is switched off |
+      responses:
+        "200":
+          description: The free tables
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WaiterTable"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /tables/{table_id}/move:
+    parameters:
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [waiter-app]
+      operationId: moveWaiterGuests
+      summary: The guests changed tables; everything of theirs moves to a free table
+      x-access-level: staff
+      description: |
+        Decided by Bisrat Beriso, 10 Dec 2026. The visit, with its orders, payments and
+        printed bill; the orders that wait; the calls, "bill please" and an alert to every
+        waiter all move to the free table, and this one is free. The guests' phones follow
+        them and keep working there. The requests reach the new table's waiter. When the new
+        table is not the moving waiter's own, it joins their tables in the open shift, as
+        when they help at it. Audited (`table.guests_moved`); both tables are told
+        (`visit.moved`).
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `bad_request` | `to_table_id` is missing |
+        | 404 | `no_table` | Either table is not in the caller's branch, or the other is switched off |
+        | 409 | `same_table` | The guests are at that table already |
+        | 409 | `not_free` | The other table has guests of its own |
+        | 409 | `paying_together` | This table pays together with others: undo that first |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaiterMoveRequest"
+      responses:
+        "204":
+          description: Moved
         default:
           $ref: "#/components/responses/Error"
 
@@ -4780,6 +4850,7 @@ paths:
         | `order_item.changed` | `order_item` | The waiter app changed how many of a line the guest gets, or took it off (`details.quantity`, and `details.state` when it is off) |
         | `order_item.cancelled` | `order_item` | A manager cancelled a confirmed item |
         | `request.cleared` | `request` | A manager cleared a request |
+        | `table.guests_moved` | `table` | A waiter moved the guests of this table to another (0.14.0). `details` holds both tables' numbers, and the visit |
         | `bank_accounts.replaced` | `cafe` | The owner replaced the cafe's bank accounts. `details.accounts` holds the list before and after |
         | `printed_receipt.saved` | `visit` | A visit's printed receipt was saved, or replaced. `details` holds its number, total and difference from the order, before and after |
         | `printed_receipt.cleared` | `visit` | A waiter took the visit's printed receipt off (0.12.0). `details` holds its number, total and difference, before |
@@ -7405,6 +7476,7 @@ components:
         - visit.settled
         - visit.closed_unpaid
         - visit.reopened
+        - visit.moved
         - stock.low
       description: |
         | Kind | What happened |
@@ -7429,6 +7501,7 @@ components:
         | `visit.settled` | A visit owes 0, and closed |
         | `visit.closed_unpaid` | A manager closed a visit whose guests left without paying |
         | `visit.reopened` | A moved payment left a settled visit owing again |
+        | `visit.moved` | The guests moved to another table, with everything of theirs: on the table they left, and the one they went to |
         | `stock.low` | An ingredient of the branch went to its warning level or below. To the managers and the owner, who read the stock warnings again |
 
         A change to a pay group writes one event for each of its visits.
@@ -7993,6 +8066,15 @@ components:
       required: [other_table_id]
       properties:
         other_table_id:
+          type: string
+          format: uuid
+
+    WaiterMoveRequest:
+      type: object
+      additionalProperties: false
+      required: [to_table_id]
+      properties:
+        to_table_id:
           type: string
           format: uuid
 

@@ -208,6 +208,7 @@ func (s *Service) Register(api, stream *access.Router) {
 	api.Post(access.Staff, "/tables/{table_id}/orders/{order_id}/confirm", s.appConfirm)
 	api.Put(access.Staff, "/tables/{table_id}/orders/{order_id}/lines/{line_id}", s.changeLine)
 	api.Post(access.Staff, "/tables/{table_id}/by-mouth", s.byMouth)
+	api.Post(access.Staff, "/tables/{table_id}/move", s.moveGuests)
 	api.Put(access.Staff, "/menu/items/{item_id}/sold-out", s.setSoldOut)
 	api.Get(access.Manager, "/branches/{branch_id}/service", s.branchService)
 }
