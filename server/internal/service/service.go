@@ -184,10 +184,12 @@ func New(database *db.DB, log *audit.Log, ev *events.Log, hub *events.Hub, c clo
 	}
 }
 
-// Stock is what live service asks package stock (GOO-48), as the last
-// steps of the transaction that confirms or cancels lines of orders: to take
-// what confirmed lines use off the stock, and to put back what the part of
-// a line that is cancelled took. Stock never refuses a sale.
+// Stock is what live service asks package stock (GOO-48), in the
+// transaction that confirms or cancels lines of orders, before it records
+// its events (the stock records its own, stock.low, and an event is the
+// last step): to take what confirmed lines use off the stock, and to put
+// back what the part of a line that is cancelled took. Stock never refuses
+// a sale.
 type Stock interface {
 	// Sell takes what the confirmed lines use. Called once per
 	// transaction, with every line it confirmed.

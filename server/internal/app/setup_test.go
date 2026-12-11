@@ -790,6 +790,38 @@ func TestSettingUpACafe(t *testing.T) {
 	if sum != -198 || kinds["sold"] != 10 || kinds["cancelled"] != 3 {
 		t.Errorf("coffee's movements: %+v", coffeeMoves.Movements)
 	}
+	// A kilo of coffee arrives; the evening count finds 790 g, against the
+	// 802 g expected: "12 missing" (GOO-53). Beef, injera and onion, never
+	// delivered, are low, and Dawit reads the dish they are in.
+	entries := "/branches/" + bole + "/stock-entries"
+	api.ok(sara, "POST", entries, map[string]any{"kind": "delivered", "lines": []map[string]any{{"ingredient_id": coffee, "amount": 1000}}}, 201)
+	var count struct {
+		Movements []struct {
+			Amount int `json:"amount"`
+		} `json:"movements"`
+	}
+	api.ok(sara, "POST", entries, map[string]any{"kind": "counted", "lines": []map[string]any{{"ingredient_id": coffee, "amount": 790}}}, 201).decode(&count)
+	if len(count.Movements) != 1 || count.Movements[0].Amount != -12 {
+		t.Errorf("the count of coffee: %+v", count)
+	}
+	var warnings struct {
+		Warnings []struct {
+			Ingredient struct{ Name string } `json:"ingredient"`
+			Items      []struct {
+				ItemID string `json:"item_id"`
+			} `json:"items"`
+		} `json:"warnings"`
+	}
+	api.ok(dawitIn, "GET", "/branches/"+bole+"/stock-warnings", nil, 200).decode(&warnings)
+	if w := warnings.Warnings; len(w) != 3 || w[0].Ingredient.Name != "Beef" || w[1].Ingredient.Name != "Injera" || w[2].Ingredient.Name != "Onion" {
+		t.Errorf("Bole's stock warnings: %+v", w)
+	} else {
+		for _, one := range w {
+			if len(one.Items) != 1 || one.Items[0].ItemID != boleMenu.Items[10].ID {
+				t.Errorf("%s is in %+v", one.Ingredient.Name, one.Items)
+			}
+		}
+	}
 
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
@@ -838,6 +870,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"order_item.changed", "order_item.changed",
 		"pay_group.made", "printed_receipt.saved", "printed_receipt.cleared",
 		"table.guests_moved",
+		"stock.entered", "stock.entered",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -863,14 +896,14 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (5), its areas and tables (19), its menu (5), its
-	// ingredients and recipes (8), its shifts (9), its service (3) and its
-	// payments (4). The shared menu belongs to no branch.
+	// ingredients, recipes and stock entries (10), its shifts (9), its
+	// service (3) and its payments (4). The shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 68 {
-		t.Errorf("Bole's log has %d entries, want 68: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 70 {
+		t.Errorf("Bole's log has %d entries, want 70: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

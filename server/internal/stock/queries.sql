@@ -158,13 +158,35 @@ GROUP BY ingredient_id
 HAVING sum(amount) < 0
 ORDER BY ingredient_id;
 
--- name: AddLineMovement :exec
--- A movement of an order line, in the ingredient's branch. The trigger adds
--- it to the ingredient's stock.
-INSERT INTO stock_movements (branch_id, ingredient_id, kind, amount, order_item_id, staff_id, at)
-SELECT g.branch_id, g.id, @kind::text, @amount::bigint, @order_item_id::uuid, @staff_id::uuid, @at::timestamptz
+-- name: LockIngredients :many
+-- Ingredients, locked until the transaction ends, in the order of their
+-- IDs: every transaction that writes movements locks them so, and before it
+-- records an event, so that none waits for another in a circle.
+SELECT id, branch_id, name, name_am, unit, warn_at, stock, active
+FROM ingredients
+WHERE id = ANY(@ids::uuid[])
+ORDER BY id
+FOR NO KEY UPDATE;
+
+-- name: AddMovement :one
+-- A movement, in the ingredient's branch. The trigger adds it to the
+-- ingredient's stock.
+INSERT INTO stock_movements (branch_id, ingredient_id, kind, amount, counted, order_item_id, entry_id, note, staff_id, at)
+SELECT g.branch_id, g.id, @kind::text, @amount::bigint, sqlc.narg(counted)::bigint, sqlc.narg(order_item_id)::uuid,
+       sqlc.narg(entry_id)::uuid, sqlc.narg(note)::text, @staff_id::uuid, @at::timestamptz
 FROM ingredients g
-WHERE g.id = @ingredient_id::uuid;
+WHERE g.id = @ingredient_id::uuid
+RETURNING id, ingredient_id, kind, amount, counted, order_item_id, entry_id, note, staff_id, at;
+
+-- name: AddEntry :one
+INSERT INTO stock_entries (branch_id, kind, note, staff_id, at)
+VALUES (@branch_id, @kind, sqlc.narg(note), @staff_id, @at)
+RETURNING id, kind, note, staff_id, at;
+
+-- name: GetIngredient :one
+SELECT id, branch_id, name, name_am, unit, warn_at, stock, active
+FROM ingredients
+WHERE id = $1;
 
 -- name: IngredientMovements :many
 -- One page of an ingredient's movements, newest first: those written
@@ -174,3 +196,23 @@ FROM stock_movements
 WHERE ingredient_id = @ingredient_id AND seq < @before::bigint
 ORDER BY seq DESC
 LIMIT @max_rows::integer;
+
+-- --- Warnings --------------------------------------------------------------------
+
+-- name: LowIngredients :many
+-- The branch's switched-on ingredients at their warning level or below, by
+-- name.
+SELECT id, branch_id, name, name_am, unit, warn_at, stock, active
+FROM ingredients
+WHERE branch_id = $1 AND active AND stock <= warn_at
+ORDER BY lower(name), id;
+
+-- name: ItemsUsing :many
+-- The items switched on, of a menu switched on, whose recipe uses each of
+-- the ingredients: their own lines, a size's or an option's that takes some.
+SELECT DISTINCT l.ingredient_id, i.id AS item_id, i.name, i.name_am
+FROM recipe_lines l
+JOIN menu_items i ON i.id = l.item_id
+JOIN menus m ON m.id = l.menu_id
+WHERE l.ingredient_id = ANY(@ids::uuid[]) AND l.amount > 0 AND i.active AND m.active
+ORDER BY l.ingredient_id, i.name, i.id;

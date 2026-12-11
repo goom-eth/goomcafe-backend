@@ -384,10 +384,12 @@ func (s *Service) takeByMouth(ctx context.Context, by, tableID, client uuid.UUID
 			list = append(list, events.Event{Kind: eventVisitOpened, BranchID: table.BranchID, TableID: table.ID, VisitID: visit.ID, To: to})
 		}
 		list = append(list, events.Event{Kind: eventOrderAdded, BranchID: table.BranchID, TableID: table.ID, VisitID: visit.ID, OrderID: order.ID, To: to})
-		if err := s.record(ctx, tx, list...); err != nil {
+		// The stock first: it records its own event, and an event is the
+		// last step.
+		if err := s.stock.Sell(ctx, tx, lines, by, now); err != nil {
 			return err
 		}
-		return s.stock.Sell(ctx, tx, lines, by, now)
+		return s.record(ctx, tx, list...)
 	})
 	return out, again, err
 }
@@ -703,8 +705,8 @@ func (c *confirming) confirm(ctx context.Context, order servicedb.Order, refused
 	return nil
 }
 
-// finish marks the items refused as sold out on the menu (point 13),
-// records the events, and takes what the lines confirmed use off the stock.
+// finish marks the items refused as sold out on the menu (point 13), takes
+// what the lines confirmed use off the stock, and records the events.
 func (c *confirming) finish(ctx context.Context) error {
 	s, table := c.s, c.table
 	slices.SortFunc(c.soldOut, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
@@ -755,10 +757,14 @@ func (c *confirming) finish(ctx context.Context) error {
 	if len(marked) > 0 {
 		list = append(list, events.Event{Kind: eventMenuChanged, BranchID: table.BranchID, To: events.Audience{AllWaiters: true, AllGuests: true}})
 	}
-	if err := s.record(ctx, c.tx, list...); err != nil || len(c.sold) == 0 {
-		return err
+	// The stock first: it records its own event, and an event is the last
+	// step.
+	if len(c.sold) > 0 {
+		if err := s.stock.Sell(ctx, c.tx, c.sold, c.by, c.now); err != nil {
+			return err
+		}
 	}
-	return s.stock.Sell(ctx, c.tx, c.sold, c.by, c.now)
+	return s.record(ctx, c.tx, list...)
 }
 
 // --- Cancelling -----------------------------------------------------------------
@@ -826,15 +832,14 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		err = s.record(ctx, tx, events.Event{
+		// What it took comes back, before the event, the last step.
+		if err := s.stock.PutBack(ctx, tx, id, item.Quantity, 0, a.StaffID, now); err != nil {
+			return err
+		}
+		return s.record(ctx, tx, events.Event{
 			Kind: eventItemCancelled, BranchID: order.BranchID, TableID: order.TableID,
 			VisitID: deref(order.VisitID), OrderID: order.ID, To: to,
 		})
-		if err != nil {
-			return err
-		}
-		// What it took comes back.
-		return s.stock.PutBack(ctx, tx, id, item.Quantity, 0, a.StaffID, now)
 	})
 	if err != nil {
 		return err

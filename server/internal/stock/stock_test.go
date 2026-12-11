@@ -14,10 +14,12 @@ import (
 	"github.com/google/uuid"
 
 	"goomcafe.et/server/internal/audit"
+	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/access/accesstest"
 	"goomcafe.et/server/internal/platform/actor"
 	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/dbtest"
 	"goomcafe.et/server/internal/platform/httpx"
@@ -35,6 +37,7 @@ type cafe struct {
 	t     *testing.T
 	db    *db.DB
 	stock *stock.Stock
+	clock *clock.Fake
 
 	bole, piassa                      uuid.UUID
 	tibs, regular, large              uuid.UUID
@@ -47,12 +50,13 @@ func newCafe(t *testing.T) *cafe {
 	t.Helper()
 	database := dbtest.New(t)
 	c := &cafe{
-		t: t, db: database, stock: stock.New(database, audit.New(nil)),
+		t: t, db: database, clock: clock.NewFake(now),
 		bole: uuid.New(), piassa: uuid.New(),
 		tibs: uuid.New(), regular: uuid.New(), large: uuid.New(),
 		noOnion: uuid.New(), extraInjera: uuid.New(), beer: uuid.New(),
 		piassaTibs: uuid.New(), sharedTibs: uuid.New(),
 	}
+	c.stock = stock.New(database, audit.New(c.clock), events.New(c.clock), c.clock)
 	owner, sara, dawit, meron := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	c.exec(`INSERT INTO cafe (name, calendar, vat_rate_bp) VALUES ('Entoto Cafe', 'ethiopian', 1500)`)
 	c.exec(`INSERT INTO branches (id, name) VALUES ($1, 'Bole'), ($2, 'Piassa')`, c.bole, c.piassa)

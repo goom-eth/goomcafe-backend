@@ -1,16 +1,18 @@
 // Package stock is each branch's ingredients, what the items of its menu
 // use of them (the recipes, GOO-47), and the movements of their stock
-// (GOO-48). The entries of deliveries, counts and waste, and the warnings,
-// come with GOO-53.
+// (GOO-48): the orders' sales, and what a manager enters, with the warnings
+// of what runs low (GOO-53).
 //
-//	GET   /api/v1/branches/{branch_id}/ingredients  manager  the branch's ingredients and their stock
-//	POST  /api/v1/branches/{branch_id}/ingredients  manager  add an ingredient
-//	PATCH /api/v1/ingredients/{ingredient_id}       manager  change an ingredient, or switch it off
-//	GET   /api/v1/ingredients/{ingredient_id}/movements manager  how its stock came to be, in pages
-//	GET   /api/v1/menu-items/{item_id}/recipe       manager  what an item uses, with its sizes and options
-//	PUT   /api/v1/menu-items/{item_id}/recipe       manager  set what an item uses
-//	PUT   /api/v1/item-sizes/{size_id}/recipe       manager  set what a size uses, in place of the item's
-//	PUT   /api/v1/item-options/{option_id}/recipe   manager  set what an option adds, or gives back
+//	GET   /api/v1/branches/{branch_id}/ingredients         manager  the branch's ingredients and their stock
+//	POST  /api/v1/branches/{branch_id}/ingredients         manager  add an ingredient
+//	PATCH /api/v1/ingredients/{ingredient_id}              manager  change an ingredient, or switch it off
+//	GET   /api/v1/ingredients/{ingredient_id}/movements    manager  how its stock came to be, in pages
+//	POST  /api/v1/branches/{branch_id}/stock-entries       manager  enter a delivery, a real count, or waste
+//	GET   /api/v1/branches/{branch_id}/stock-warnings      staff    what is low, and the dishes it is in
+//	GET   /api/v1/menu-items/{item_id}/recipe              manager  what an item uses, with its sizes and options
+//	PUT   /api/v1/menu-items/{item_id}/recipe              manager  set what an item uses
+//	PUT   /api/v1/item-sizes/{size_id}/recipe              manager  set what a size uses, in place of the item's
+//	PUT   /api/v1/item-options/{option_id}/recipe          manager  set what an option adds, or gives back
 //
 // An ingredient is counted in one unit (g, ml, piece or bottle), which
 // never changes, and amounts are whole numbers of it. A bottle sold as it
@@ -43,8 +45,10 @@ import (
 	"github.com/google/uuid"
 
 	"goomcafe.et/server/internal/audit"
+	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/valid"
@@ -81,14 +85,19 @@ var units = map[string]bool{"g": true, "ml": true, "piece": true, "bottle": true
 
 // Stock is the feature. One serves the whole server.
 type Stock struct {
-	db    *db.DB
-	q     *stockdb.Queries
-	audit *audit.Log
+	db     *db.DB
+	q      *stockdb.Queries
+	audit  *audit.Log
+	events *events.Log
+	clock  clock.Clock
 }
 
-// New makes the feature.
-func New(database *db.DB, log *audit.Log) *Stock {
-	return &Stock{db: database, q: stockdb.New(database), audit: log}
+// New makes the feature. c may be nil for the system clock.
+func New(database *db.DB, log *audit.Log, ev *events.Log, c clock.Clock) *Stock {
+	if c == nil {
+		c = clock.System()
+	}
+	return &Stock{db: database, q: stockdb.New(database), audit: log, events: ev, clock: c}
 }
 
 // Register adds the routes of ingredients and recipes.
@@ -97,6 +106,8 @@ func (s *Stock) Register(api *access.Router) {
 	api.Post(access.Manager, "/branches/{branch_id}/ingredients", s.createIngredient)
 	api.Patch(access.Manager, "/ingredients/{ingredient_id}", s.updateIngredient)
 	api.Get(access.Manager, "/ingredients/{ingredient_id}/movements", s.listMovements)
+	api.Post(access.Manager, "/branches/{branch_id}/stock-entries", s.enterStock)
+	api.Get(access.Staff, "/branches/{branch_id}/stock-warnings", s.stockWarnings)
 	api.Get(access.Manager, "/menu-items/{item_id}/recipe", s.getRecipe)
 	api.Put(access.Manager, "/menu-items/{item_id}/recipe", s.setItemRecipe)
 	api.Put(access.Manager, "/item-sizes/{size_id}/recipe", s.setSizeRecipe)

@@ -296,11 +296,11 @@ func TestAMovementIsKept(t *testing.T) {
 			t.Errorf("%s: taken", name)
 		}
 	}
-	if err := add("delivered", 1000, nil, nil); err != nil {
-		t.Errorf("a delivery: %v", err)
+	if err := add("delivered", 1000, nil, nil); err == nil {
+		t.Error("a delivery of no entry: taken")
 	}
-	if got := c.stocks()[beef]; got != 750 {
-		t.Errorf("the stock is %d, want 750", got)
+	if got := c.stocks()[beef]; got != -250 {
+		t.Errorf("the stock is %d, want -250", got)
 	}
 }
 
