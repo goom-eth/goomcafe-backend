@@ -78,12 +78,13 @@ const (
 
 // The audit actions of this package, as the contract lists them.
 const (
-	actionReceiptSaved = "printed_receipt.saved"
-	actionDiscount     = "discount.given"
-	actionUnpaid       = "visit.closed_unpaid"
-	actionMoved        = "payment.moved"
-	actionGroupMade    = "pay_group.made"
-	actionGroupUndone  = "pay_group.undone"
+	actionReceiptSaved   = "printed_receipt.saved"
+	actionReceiptCleared = "printed_receipt.cleared"
+	actionDiscount       = "discount.given"
+	actionUnpaid         = "visit.closed_unpaid"
+	actionMoved          = "payment.moved"
+	actionGroupMade      = "pay_group.made"
+	actionGroupUndone    = "pay_group.undone"
 
 	thingVisit    = "visit"
 	thingDiscount = "discount"
@@ -194,6 +195,7 @@ func (p *Payments) Register(api *access.Router) {
 	api.Post(access.Staff, "/pay-groups/{pay_group_id}/payments", p.payByHand(groupPayee))
 	api.Get(access.Guest, "/guest/bill", p.guestBill)
 	api.Get(access.Staff, "/me/day", p.myDay)
+	p.registerByTable(api)
 }
 
 // now is the clock's time, as the database keeps it: to the microsecond, so
@@ -301,4 +303,7 @@ type AlreadyUsed struct {
 	At          time.Time `json:"at"`
 	TableNumber int32     `json:"table_number"`
 	BranchName  string    `json:"branch_name"`
+	// Where, for the waiter app, which names a table of its own branch.
+	branchID  uuid.UUID
+	tableName string
 }

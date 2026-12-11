@@ -6,6 +6,16 @@ FROM table_visits v
 JOIN tables t ON t.id = v.table_id
 WHERE v.id = $1;
 
+-- name: TableToPay :one
+-- A table the waiter app pays at, with its open visit if it has one.
+SELECT t.id, t.branch_id, v.id AS visit_id
+FROM tables t
+LEFT JOIN table_visits v ON v.table_id = t.id AND v.state IN ('open', 'bill')
+WHERE t.id = $1;
+
+-- name: StaffName :one
+SELECT name FROM staff WHERE id = $1;
+
 -- name: LockTable :one
 -- The same lock live service takes before it changes a table's visit, so
 -- that a payment and an order of one table follow each other.
@@ -52,12 +62,15 @@ WHERE o.visit_id = @visit_id::uuid AND i.state = 'confirmed' AND o.handled_at > 
 SELECT * FROM printed_receipts WHERE visit_id = $1;
 
 -- name: SavePrintedReceipt :one
-INSERT INTO printed_receipts (visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at)
-VALUES (@visit_id, @branch_id, @number, @total_cents, sqlc.narg(read_total_cents), @order_cents, @saved_by, @saved_at)
+INSERT INTO printed_receipts (visit_id, branch_id, number, total_cents, read_total_cents, edited, order_cents, saved_by, saved_at)
+VALUES (@visit_id, @branch_id, @number, @total_cents, sqlc.narg(read_total_cents), @edited, @order_cents, @saved_by, @saved_at)
 ON CONFLICT (visit_id) DO UPDATE
 SET number = excluded.number, total_cents = excluded.total_cents, read_total_cents = excluded.read_total_cents,
-    order_cents = excluded.order_cents, saved_by = excluded.saved_by, saved_at = excluded.saved_at
+    edited = excluded.edited, order_cents = excluded.order_cents, saved_by = excluded.saved_by, saved_at = excluded.saved_at
 RETURNING *;
+
+-- name: ClearPrintedReceipt :one
+DELETE FROM printed_receipts WHERE visit_id = $1 RETURNING *;
 
 -- name: VisitPayments :many
 -- Oldest first; a row of a move after the payment it moved.
@@ -180,7 +193,8 @@ ON CONFLICT DO NOTHING;
 -- name: WhereUsed :one
 -- Where a receipt paid, by any of its numbers: when, at which table of which
 -- branch (a group's first), and by whom.
-SELECT p.id, p.taken_by, p.client_id, p.taken_at, t.number AS table_number, b.name AS branch_name
+SELECT p.id, p.taken_by, p.client_id, p.taken_at, t.number AS table_number, t.name AS table_name, p.branch_id,
+       b.name AS branch_name
 FROM used_receipts u
 JOIN payments p ON p.id = u.payment_id
 JOIN table_visits v ON v.id = coalesce(p.visit_id, (

@@ -1,6 +1,8 @@
 package payments
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	"goomcafe.et/server/internal/audit"
@@ -30,8 +32,7 @@ type printedReceiptSave struct {
 
 func printedReceipt(r paymentsdb.PrintedReceipt) *PrintedReceipt {
 	return &PrintedReceipt{
-		Number: r.Number, TotalCents: r.TotalCents, ReadTotalCents: r.ReadTotalCents,
-		Edited:     r.ReadTotalCents != nil && *r.ReadTotalCents != r.TotalCents,
+		Number: r.Number, TotalCents: r.TotalCents, ReadTotalCents: r.ReadTotalCents, Edited: r.Edited,
 		OrderCents: r.OrderCents, DifferenceCents: r.TotalCents - r.OrderCents,
 		SavedBy: r.SavedBy, SavedAt: r.SavedAt,
 	}
@@ -50,7 +51,6 @@ func audited(r *paymentsdb.PrintedReceipt) [3]any {
 // again replaces it, until the visit closes; each save is audited.
 func (p *Payments) savePrintedReceipt(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	by := actor.Must(ctx).StaffID
 	id, err := access.PathID(r, "visit_id")
 	if err != nil {
 		return err
@@ -81,48 +81,13 @@ func (p *Payments) savePrintedReceipt(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	err = p.db.InTx(ctx, func(tx db.Tx) error {
-		q := paymentsdb.New(tx)
-		pe, err := lockOwn(ctx, q, visit)
-		if err != nil {
-			return err
-		}
-		var before *paymentsdb.PrintedReceipt
-		switch r, err := q.PrintedReceipt(ctx, visit.ID); {
-		case err == nil:
-			before = &r
-		case !db.IsNoRows(err):
-			return err
-		}
-		items, err := q.ItemsCents(ctx, visit.ID)
-		if err != nil {
-			return err
-		}
-		saved, err := q.SavePrintedReceipt(ctx, paymentsdb.SavePrintedReceiptParams{
-			VisitID: visit.ID, BranchID: visit.BranchID, Number: number, TotalCents: *body.TotalCents,
-			ReadTotalCents: body.ReadTotalCents, OrderCents: items, SavedBy: by, SavedAt: p.now(),
-		})
-		if db.IsUnique(err, "printed_receipts_number_once") {
-			return apierr.Conflict(CodeReceiptNumberAlreadyUsed, "Another visit of the branch has a printed receipt with this number.")
-		}
-		if err != nil {
-			return err
-		}
-		from, to := audited(before), audited(&saved)
-		err = p.audit.Record(ctx, tx, audit.Entry{
-			Action: actionReceiptSaved, ThingType: thingVisit, ThingID: visit.ID, BranchID: visit.BranchID,
-			Details: audit.Details{}.Change("number", from[0], to[0]).Change("total_cents", from[1], to[1]).
-				Change("difference_cents", from[2], to[2]),
-		})
-		if err != nil {
-			return err
-		}
-		made, err := p.billChanged(ctx, tx, pe, by)
-		if err != nil {
-			return err
-		}
-		return p.record(ctx, tx, made)
+	read := body.ReadTotalCents
+	err = p.saveReceipt(ctx, visit, receiptSave{
+		number: number, total: *body.TotalCents, read: read, edited: read != nil && *read != *body.TotalCents,
 	})
+	if errors.Is(err, errNumberUsed) {
+		return apierr.Conflict(CodeReceiptNumberAlreadyUsed, "Another visit of the branch has a printed receipt with this number.")
+	}
 	if err != nil {
 		return err
 	}
@@ -131,4 +96,92 @@ func (p *Payments) savePrintedReceipt(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// errNumberUsed is a number another visit of the branch has on its printed
+// receipt: each path refuses it in its own words.
+var errNumberUsed = errors.New("payments: another visit has a printed receipt with this number")
+
+// receiptSave is a printed receipt to save. read is the total the phone
+// read, when the path says it; edited, whether the waiter changed it.
+type receiptSave struct {
+	number string
+	total  int64
+	read   *int64
+	edited bool
+}
+
+// saveReceipt saves the visit's printed receipt, or replaces it, with the
+// visit's tables locked. It is audited, and the payee told its bill
+// changed; a bill paid in part that it brings to 0 is settled.
+func (p *Payments) saveReceipt(ctx context.Context, v visit, save receiptSave) error {
+	by := actor.Must(ctx).StaffID
+	return p.db.InTx(ctx, func(tx db.Tx) error {
+		q := paymentsdb.New(tx)
+		pe, err := lockOwn(ctx, q, v)
+		if err != nil {
+			return err
+		}
+		var before *paymentsdb.PrintedReceipt
+		switch r, err := q.PrintedReceipt(ctx, v.ID); {
+		case err == nil:
+			before = &r
+		case !db.IsNoRows(err):
+			return err
+		}
+		items, err := q.ItemsCents(ctx, v.ID)
+		if err != nil {
+			return err
+		}
+		saved, err := q.SavePrintedReceipt(ctx, paymentsdb.SavePrintedReceiptParams{
+			VisitID: v.ID, BranchID: v.BranchID, Number: save.number, TotalCents: save.total, ReadTotalCents: save.read,
+			Edited: save.edited, OrderCents: items, SavedBy: by, SavedAt: p.now(),
+		})
+		if db.IsUnique(err, "printed_receipts_number_once") {
+			return errNumberUsed
+		}
+		if err != nil {
+			return err
+		}
+		return p.receiptChanged(ctx, tx, pe, v, actionReceiptSaved, before, &saved)
+	})
+}
+
+// clearReceipt takes the visit's printed receipt off, when it has one:
+// what it owes follows its items again. It is audited, and the payee told.
+func (p *Payments) clearReceipt(ctx context.Context, v visit) error {
+	return p.db.InTx(ctx, func(tx db.Tx) error {
+		q := paymentsdb.New(tx)
+		pe, err := lockOwn(ctx, q, v)
+		if err != nil {
+			return err
+		}
+		before, err := q.ClearPrintedReceipt(ctx, v.ID)
+		if db.IsNoRows(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return p.receiptChanged(ctx, tx, pe, v, actionReceiptCleared, &before, nil)
+	})
+}
+
+// receiptChanged audits a change of the visit's printed receipt, and tells
+// its payee pe; a bill paid in part that now owes nothing is settled.
+func (p *Payments) receiptChanged(ctx context.Context, tx db.Tx, pe payee, v visit, action string, before, after *paymentsdb.PrintedReceipt) error {
+	from, to := audited(before), audited(after)
+	err := p.audit.Record(ctx, tx, audit.Entry{
+		Action: action, ThingType: thingVisit, ThingID: v.ID, BranchID: v.BranchID,
+		Details: audit.Details{}.Change("number", from[0], to[0]).Change("total_cents", from[1], to[1]).
+			Change("difference_cents", from[2], to[2]),
+	})
+	if err != nil {
+		return err
+	}
+	made, err := p.billChanged(ctx, tx, pe, actor.Must(ctx).StaffID)
+	if err != nil {
+		return err
+	}
+	return p.record(ctx, tx, made)
 }

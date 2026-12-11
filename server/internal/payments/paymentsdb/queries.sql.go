@@ -241,6 +241,27 @@ func (q *Queries) AddTry(ctx context.Context, arg AddTryParams) error {
 	return err
 }
 
+const clearPrintedReceipt = `-- name: ClearPrintedReceipt :one
+DELETE FROM printed_receipts WHERE visit_id = $1 RETURNING visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at, edited
+`
+
+func (q *Queries) ClearPrintedReceipt(ctx context.Context, visitID uuid.UUID) (PrintedReceipt, error) {
+	row := q.db.QueryRow(ctx, clearPrintedReceipt, visitID)
+	var i PrintedReceipt
+	err := row.Scan(
+		&i.VisitID,
+		&i.BranchID,
+		&i.Number,
+		&i.TotalCents,
+		&i.ReadTotalCents,
+		&i.OrderCents,
+		&i.SavedBy,
+		&i.SavedAt,
+		&i.Edited,
+	)
+	return i, err
+}
+
 const closeGroup = `-- name: CloseGroup :exec
 UPDATE pay_groups SET state = $1 WHERE id = $2 AND state = 'open'
 `
@@ -787,7 +808,7 @@ func (q *Queries) PaymentByClient(ctx context.Context, arg PaymentByClientParams
 }
 
 const printedReceipt = `-- name: PrintedReceipt :one
-SELECT visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at FROM printed_receipts WHERE visit_id = $1
+SELECT visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at, edited FROM printed_receipts WHERE visit_id = $1
 `
 
 func (q *Queries) PrintedReceipt(ctx context.Context, visitID uuid.UUID) (PrintedReceipt, error) {
@@ -802,17 +823,18 @@ func (q *Queries) PrintedReceipt(ctx context.Context, visitID uuid.UUID) (Printe
 		&i.OrderCents,
 		&i.SavedBy,
 		&i.SavedAt,
+		&i.Edited,
 	)
 	return i, err
 }
 
 const savePrintedReceipt = `-- name: SavePrintedReceipt :one
-INSERT INTO printed_receipts (visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO printed_receipts (visit_id, branch_id, number, total_cents, read_total_cents, edited, order_cents, saved_by, saved_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (visit_id) DO UPDATE
 SET number = excluded.number, total_cents = excluded.total_cents, read_total_cents = excluded.read_total_cents,
-    order_cents = excluded.order_cents, saved_by = excluded.saved_by, saved_at = excluded.saved_at
-RETURNING visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at
+    edited = excluded.edited, order_cents = excluded.order_cents, saved_by = excluded.saved_by, saved_at = excluded.saved_at
+RETURNING visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at, edited
 `
 
 type SavePrintedReceiptParams struct {
@@ -821,6 +843,7 @@ type SavePrintedReceiptParams struct {
 	Number         string
 	TotalCents     int64
 	ReadTotalCents *int64
+	Edited         bool
 	OrderCents     int64
 	SavedBy        uuid.UUID
 	SavedAt        time.Time
@@ -833,6 +856,7 @@ func (q *Queries) SavePrintedReceipt(ctx context.Context, arg SavePrintedReceipt
 		arg.Number,
 		arg.TotalCents,
 		arg.ReadTotalCents,
+		arg.Edited,
 		arg.OrderCents,
 		arg.SavedBy,
 		arg.SavedAt,
@@ -847,7 +871,40 @@ func (q *Queries) SavePrintedReceipt(ctx context.Context, arg SavePrintedReceipt
 		&i.OrderCents,
 		&i.SavedBy,
 		&i.SavedAt,
+		&i.Edited,
 	)
+	return i, err
+}
+
+const staffName = `-- name: StaffName :one
+SELECT name FROM staff WHERE id = $1
+`
+
+func (q *Queries) StaffName(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, staffName, id)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
+const tableToPay = `-- name: TableToPay :one
+SELECT t.id, t.branch_id, v.id AS visit_id
+FROM tables t
+LEFT JOIN table_visits v ON v.table_id = t.id AND v.state IN ('open', 'bill')
+WHERE t.id = $1
+`
+
+type TableToPayRow struct {
+	ID       uuid.UUID
+	BranchID uuid.UUID
+	VisitID  *uuid.UUID
+}
+
+// A table the waiter app pays at, with its open visit if it has one.
+func (q *Queries) TableToPay(ctx context.Context, id uuid.UUID) (TableToPayRow, error) {
+	row := q.db.QueryRow(ctx, tableToPay, id)
+	var i TableToPayRow
+	err := row.Scan(&i.ID, &i.BranchID, &i.VisitID)
 	return i, err
 }
 
@@ -1041,7 +1098,8 @@ func (q *Queries) WasMoved(ctx context.Context, id uuid.UUID) (bool, error) {
 }
 
 const whereUsed = `-- name: WhereUsed :one
-SELECT p.id, p.taken_by, p.client_id, p.taken_at, t.number AS table_number, b.name AS branch_name
+SELECT p.id, p.taken_by, p.client_id, p.taken_at, t.number AS table_number, t.name AS table_name, p.branch_id,
+       b.name AS branch_name
 FROM used_receipts u
 JOIN payments p ON p.id = u.payment_id
 JOIN table_visits v ON v.id = coalesce(p.visit_id, (
@@ -1063,6 +1121,8 @@ type WhereUsedRow struct {
 	ClientID    *uuid.UUID
 	TakenAt     time.Time
 	TableNumber int32
+	TableName   string
+	BranchID    uuid.UUID
 	BranchName  string
 }
 
@@ -1077,6 +1137,8 @@ func (q *Queries) WhereUsed(ctx context.Context, arg WhereUsedParams) (WhereUsed
 		&i.ClientID,
 		&i.TakenAt,
 		&i.TableNumber,
+		&i.TableName,
+		&i.BranchID,
 		&i.BranchName,
 	)
 	return i, err

@@ -370,3 +370,21 @@ func TestWithoutGoomVerify(t *testing.T) {
 		t.Errorf("without Goom Verify: %+v", got)
 	}
 }
+
+// The waiter app's list: every bank Goom Verify checks, in its order, by
+// its code; one that is not working is down.
+func TestTheWaiterAppsBanks(t *testing.T) {
+	c := newCafe(t)
+	c.partner.SetStatus("dashen", "down")
+	c.partner.SetStatus("cbe_birr", "off")
+	c.refresh()
+	var got []banks.AppBank
+	c.must(c.dawit, "GET", "/banks", nil, 200).decode(&got)
+	want := []banks.AppBank{
+		{ID: "cbe", Name: got[0].Name}, {ID: "telebirr", Name: "Telebirr"},
+		{ID: "cbe_birr", Name: got[2].Name, Down: true}, {ID: "dashen", Name: got[3].Name, Down: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("banks = %+v, want %+v", got, want)
+	}
+}

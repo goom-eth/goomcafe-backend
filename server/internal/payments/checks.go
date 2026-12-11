@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -46,10 +47,15 @@ type receiptCheck struct {
 
 // aCheck is a check as the waiter sent it, read. bank is the receipt's,
 // where the payer paid from; intoBank, for "Bank to bank", the bank of the
-// cafe's account it went into.
+// cafe's account it went into. sentFirst is when the waiter app says the
+// receipt was first tried, or nil. With owing, a payee that owes nothing
+// is refused before Goom Verify is asked (nothing_to_pay), as the waiter
+// app's contract has it: a receipt is not used up on a settled table.
 type aCheck struct {
 	clientID                          uuid.UUID
 	bank, intoBank, channel, queryRef string
+	sentFirst                         *time.Time
+	owing                             bool
 }
 
 // read checks the body's shape. The receipt is kept as it was sent.
@@ -134,35 +140,48 @@ func (p *Payments) check(find finder) httpx.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		return p.checkFor(w, r, pe, c)
+		answer, err := p.checkFor(ctx, pe, c)
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, answer)
 	}
 }
 
-// checkFor checks a receipt, for the payee.
-func (p *Payments) checkFor(w http.ResponseWriter, r *http.Request, pe payee, c aCheck) error {
-	ctx := r.Context()
+// checkFor checks a receipt, for the payee, and answers what came of it.
+func (p *Payments) checkFor(ctx context.Context, pe payee, c aCheck) (CheckAnswer, error) {
 	by := actor.Must(ctx).StaffID
 	q := paymentsdb.New(p.db)
 	// The same receipt again, once it paid: its payment.
 	switch pay, err := q.PaymentByClient(ctx, paymentsdb.PaymentByClientParams{TakenBy: by, ClientID: c.clientID}); {
 	case err == nil:
-		return p.answerPaid(ctx, w, pay)
+		return p.answerPaid(ctx, pay)
 	case !db.IsNoRows(err):
-		return err
+		return CheckAnswer{}, err
 	}
 	if err := pe.refusal(ctx, q); err != nil {
-		return err
+		return CheckAnswer{}, err
+	}
+	if c.owing {
+		if due, _, err := pe.owes(ctx, q); err != nil || due <= 0 {
+			return CheckAnswer{}, cmp.Or(err, nothingToPay())
+		}
 	}
 	if err := c.checkBanks(ctx, q, pe.branchID); err != nil {
-		return err
+		return CheckAnswer{}, err
 	}
 	now := p.now()
 	first, again, err := c.firstTry(ctx, q, by, now)
 	if err != nil {
-		return err
+		return CheckAnswer{}, err
+	}
+	// The app's own first try counts when this server has none, as long as
+	// Goom Verify still takes it.
+	if s := c.sentFirst; !again && s != nil && !s.After(now) && now.Sub(*s) < firstTryLasts {
+		first, again = s.Truncate(time.Microsecond), true
 	}
 	if wait, ok := p.perWaiter.Allow(by.String()); !ok {
-		return apierr.RateLimited(wait)
+		return CheckAnswer{}, apierr.RateLimited(wait)
 	}
 
 	scanned := (*time.Time)(nil)
@@ -177,22 +196,22 @@ func (p *Payments) checkFor(w http.ResponseWriter, r *http.Request, pe payee, c 
 	}
 	if answer.Result != string(goomverify.Verified) {
 		if err := q.AddTry(ctx, try); err != nil {
-			return err
+			return CheckAnswer{}, err
 		}
-		return p.answerFound(ctx, w, pe, answer)
+		return p.answerFound(ctx, pe, answer)
 	}
 
 	out, err := p.pay(ctx, pe, c, found, try)
 	switch {
 	case err != nil:
-		return err
+		return CheckAnswer{}, err
 	case out.refused != nil:
-		return out.refused
+		return CheckAnswer{}, out.refused
 	case out.used != nil:
 		answer.Result, answer.AlreadyUsed = resultAlreadyUsed, out.used
-		return p.answerFound(ctx, w, pe, answer)
+		return p.answerFound(ctx, pe, answer)
 	}
-	return p.answerPaid(ctx, w, out.payment)
+	return p.answerPaid(ctx, out.payment)
 }
 
 // ask asks Goom Verify about the receipt, for the branch. Every way it can
@@ -328,31 +347,31 @@ func (p *Payments) used(ctx context.Context, q *paymentsdb.Queries, c aCheck, n 
 		try.PaymentID = &out.payment.ID
 		return q.AddTry(ctx, try)
 	}
-	out.used = &AlreadyUsed{At: where.TakenAt, TableNumber: where.TableNumber, BranchName: where.BranchName}
+	out.used = &AlreadyUsed{
+		At: where.TakenAt, TableNumber: where.TableNumber, BranchName: where.BranchName,
+		branchID: where.BranchID, tableName: where.TableName,
+	}
 	try.Result = resultAlreadyUsed
 	return q.AddTry(ctx, try)
 }
 
 // answerPaid answers a receipt's payment: verified, and what its visit or
 // group owes now.
-func (p *Payments) answerPaid(ctx context.Context, w http.ResponseWriter, pay paymentsdb.Payment) error {
+func (p *Payments) answerPaid(ctx context.Context, pay paymentsdb.Payment) (CheckAnswer, error) {
 	due, settled, err := p.left(ctx, pay.VisitID, pay.PayGroupID)
 	if err != nil {
-		return err
+		return CheckAnswer{}, err
 	}
 	out := payment(pay)
-	return httpx.JSON(w, http.StatusOK, CheckAnswer{Result: string(goomverify.Verified), Payment: &out, DueCents: due, Settled: settled})
+	return CheckAnswer{Result: string(goomverify.Verified), Payment: &out, DueCents: due, Settled: settled}, nil
 }
 
 // answerFound answers a check that saved nothing, with what the payee
 // owes.
-func (p *Payments) answerFound(ctx context.Context, w http.ResponseWriter, pe payee, answer CheckAnswer) error {
+func (p *Payments) answerFound(ctx context.Context, pe payee, answer CheckAnswer) (CheckAnswer, error) {
 	due, _, err := p.left(ctx, pe.visitID(), pe.groupID())
-	if err != nil {
-		return err
-	}
 	answer.DueCents = due
-	return httpx.JSON(w, http.StatusOK, answer)
+	return answer, err
 }
 
 func orNil(s string) *string {

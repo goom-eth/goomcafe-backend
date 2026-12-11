@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -652,6 +653,44 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Error("table 8 is not settled at 0")
 	}
 
+	// --- The waiter app pays tables 1 and 2 together (GOO-167) --------------
+	// Two large drinks at table 1 and one at table 2, from the app. Table 2
+	// is on table 1's list to pay with; they pay together. The till's bill
+	// for table 2 is scanned, then taken off. 50 ETB in cash at table 1,
+	// then the rest by telebirr, checked at table 2: both close.
+	var appBanks []struct{ ID string }
+	api.ok(dawitIn, "GET", "/banks", nil, 200).decode(&appBanks)
+	if len(appBanks) == 0 {
+		t.Error("the waiter app has no bank to check with")
+	}
+	for n, qty := range map[int]int{1: 2, 2: 1} {
+		api.ok(dawitIn, "POST", "/tables/"+table[n]+"/by-mouth", map[string]any{"lines": []map[string]any{
+			{"item_id": drink.ID, "size_id": drink.Sizes[1].ID, "qty": qty},
+		}}, 204)
+	}
+	var payWith []struct{ Name string }
+	api.ok(dawitIn, "GET", "/tables/"+table[1]+"/pay-with", nil, 200).decode(&payWith)
+	if !slices.ContainsFunc(payWith, func(t struct{ Name string }) bool { return t.Name == "T2" }) {
+		t.Errorf("table 1 pays with %+v", payWith)
+	}
+	api.ok(dawitIn, "POST", "/tables/"+table[1]+"/pay-together", map[string]any{"other_table_id": table[2]}, 204)
+	api.ok(dawitIn, "PUT", "/tables/"+table[2]+"/printed-receipt", map[string]any{"number": " fs-77 ", "total": 3000, "edited": true}, 204)
+	api.ok(dawitIn, "DELETE", "/tables/"+table[2]+"/printed-receipt", nil, 204)
+	type payResult struct {
+		Outcome string
+		Left    int
+		Closed  bool
+	}
+	var inCash, checked payResult
+	api.okKey(dawitIn, "POST", "/tables/"+table[1]+"/payments/cash", "cash-at-1", map[string]any{"amount": 5000}, 200).decode(&inCash)
+	partner.Answer(partnertest.Verified(4600, "telebirr", "CK11APP001"))
+	api.okKey(dawitIn, "POST", "/tables/"+table[2]+"/payments/check", "check-at-2", map[string]any{
+		"bank": "telebirr", "reference": "CK11APP001", "read_from": "typed", "first_try": time.Now().UTC(),
+	}, 200).decode(&checked)
+	if inCash != (payResult{"verified", 4600, false}) || checked != (payResult{"verified", 0, true}) {
+		t.Errorf("paying tables 1 and 2: %+v, then %+v", inCash, checked)
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -695,6 +734,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"bank_accounts.replaced",
 		"discount.given", "payment.moved", "visit.closed_unpaid", "pay_group.made",
 		"order_item.changed", "order_item.changed",
+		"pay_group.made", "printed_receipt.saved", "printed_receipt.cleared",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -726,8 +766,8 @@ func TestSettingUpACafe(t *testing.T) {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 56 {
-		t.Errorf("Bole's log has %d entries, want 56: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 59 {
+		t.Errorf("Bole's log has %d entries, want 59: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 
@@ -849,6 +889,12 @@ func (c *client) lastSeq() int64 {
 // send makes one request and records it.
 func (c *client) send(who person, method, path string, body any) answer {
 	c.t.Helper()
+	return c.sendKey(who, method, path, "", body)
+}
+
+// sendKey sends a request with this Idempotency-Key ("" for none).
+func (c *client) sendKey(who person, method, path, key string, body any) answer {
+	c.t.Helper()
 	var buf bytes.Buffer
 	contentType := "application/json"
 	switch b := body.(type) {
@@ -870,6 +916,9 @@ func (c *client) send(who person, method, path string, body any) answer {
 	}
 	if who.token != "" {
 		req.Header.Set("Authorization", "Bearer "+who.token)
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
 	}
 	if who.cookie != nil {
 		req.AddCookie(who.cookie)
@@ -911,6 +960,16 @@ func (c *client) send(who person, method, path string, body any) answer {
 func (c *client) ok(who person, method, path string, body any, status int) answer {
 	c.t.Helper()
 	a := c.send(who, method, path, body)
+	if a.status != status {
+		c.t.Fatalf("%s %s: status %d, want %d: %s", method, path, a.status, status, a.body)
+	}
+	return a
+}
+
+// okKey is ok, with an Idempotency-Key.
+func (c *client) okKey(who person, method, path, key string, body any, status int) answer {
+	c.t.Helper()
+	a := c.sendKey(who, method, path, key, body)
 	if a.status != status {
 		c.t.Fatalf("%s %s: status %d, want %d: %s", method, path, a.status, status, a.body)
 	}

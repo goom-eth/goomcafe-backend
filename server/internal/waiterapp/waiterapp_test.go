@@ -383,3 +383,35 @@ func TestALineTakenOff(t *testing.T) {
 		t.Errorf("table 2: %+v", d2.Orders)
 	}
 }
+
+// The tables a table may pay with: not its group, and with something
+// confirmed and something left. Table 2 pays with table 3, which has
+// nothing confirmed; table 4's visit owes 100; table 1's is paid. Table 3
+// has no visit of its own here, so from it table 2 is another.
+func TestTablesToPayWith(t *testing.T) {
+	c := newCafe(t)
+	visit1, visit4 := uuid.New(), uuid.New()
+	for table, visit := range map[int]uuid.UUID{1: visit1, 4: visit4} {
+		c.exec(`INSERT INTO table_visits (id, branch_id, table_id, opened_at, opened_by) VALUES ($1, $2, $3, $4, $5)`,
+			visit, c.bole, c.table[table], now.Add(-time.Hour), c.dawit.StaffID)
+	}
+	c.money[visit1] = waiterapp.Owed{Items: 5000, Billed: 5000, Paid: 5000}
+	c.money[visit4] = waiterapp.Owed{Items: 10000, Billed: 10000}
+	for table, want := range map[int][]string{2: {"T4"}, 4: {"T2"}, 3: {"T2", "T4"}} {
+		if got := names(c.tables(c.dawit, "/tables/"+c.table[table].String()+"/pay-with")); !reflect.DeepEqual(got, want) {
+			t.Errorf("table %d pays with %v, want %v", table, got, want)
+		}
+	}
+	for _, who := range []*actor.Actor{c.hana, c.dawit} {
+		path := "/tables/" + c.table[2].String() + "/pay-with"
+		if who == c.dawit {
+			path = "/tables/x/pay-with"
+		}
+		if a := c.get(who, path); a.status != http.StatusNotFound || a.code() != waiterapp.CodeNoTable {
+			t.Errorf("%s: %d %s", path, a.status, a.body)
+		}
+	}
+	if a := c.get(c.owner, "/tables/"+c.table[2].String()+"/pay-with"); a.status != http.StatusForbidden {
+		t.Errorf("the owner: %d %s", a.status, a.body)
+	}
+}

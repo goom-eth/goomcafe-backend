@@ -66,4 +66,5 @@ type PrintedReceipt struct {
 	OrderCents     int64
 	SavedBy        uuid.UUID
 	SavedAt        time.Time
+	Edited         bool
 }

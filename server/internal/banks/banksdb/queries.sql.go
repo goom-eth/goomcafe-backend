@@ -133,6 +133,37 @@ func (q *Queries) AddBank(ctx context.Context, arg AddBankParams) error {
 	return err
 }
 
+const allBanks = `-- name: AllBanks :many
+SELECT code, name, down FROM banks ORDER BY position
+`
+
+type AllBanksRow struct {
+	Code string
+	Name string
+	Down bool
+}
+
+// Goom Verify's banks, in its order.
+func (q *Queries) AllBanks(ctx context.Context) ([]AllBanksRow, error) {
+	rows, err := q.db.Query(ctx, allBanks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AllBanksRow{}
+	for rows.Next() {
+		var i AllBanksRow
+		if err := rows.Scan(&i.Code, &i.Name, &i.Down); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const bankCodes = `-- name: BankCodes :many
 SELECT code FROM banks
 `

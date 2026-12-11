@@ -183,36 +183,14 @@ func (p *Payments) makePayGroup(w http.ResponseWriter, r *http.Request) error {
 		if err := pe.lock(ctx, q); err != nil {
 			return err
 		}
-		numbers := make([]int32, len(pe.visits))
-		for i, found := range pe.visits {
+		for _, found := range pe.visits {
 			if err := alone(found).refusal(ctx, q); err != nil {
 				return err
 			}
-			numbers[i] = found.TableNumber
 		}
-		g, err := q.AddGroup(ctx, paymentsdb.AddGroupParams{ID: uuid.New(), BranchID: pe.branchID, MadeBy: by, MadeAt: p.now()})
-		if err != nil {
-			return err
-		}
-		for i, found := range pe.visits {
-			err := q.AddGroupVisit(ctx, paymentsdb.AddGroupVisitParams{PayGroupID: g.ID, BranchID: pe.branchID, VisitID: found.ID, Position: int32(i)})
-			if err != nil {
-				return err
-			}
-		}
-		pe.group, id = &g, g.ID
-		err = p.audit.Record(ctx, tx, audit.Entry{
-			Action: actionGroupMade, ThingType: thingPayGroup, ThingID: g.ID, BranchID: pe.branchID,
-			Details: audit.Details{"visit_ids": ids, "tables": numbers},
-		})
-		if err != nil {
-			return err
-		}
-		made, err := p.told(ctx, tx, pe, eventBillChanged)
-		if err != nil {
-			return err
-		}
-		return p.record(ctx, tx, made)
+		var err error
+		id, err = p.makeGroup(ctx, tx, pe, by)
+		return err
 	})
 	if err != nil {
 		return err
@@ -257,11 +235,7 @@ func (p *Payments) undoPayGroup(w http.ResponseWriter, r *http.Request) error {
 		case g.State != groupOpen:
 			return apierr.Conflict(apierr.CodeConflict, "This pay group is closed.")
 		}
-		if err := q.UndoGroup(ctx, paymentsdb.UndoGroupParams{UndoneBy: by, UndoneAt: p.now(), ID: pe.group.ID}); err != nil {
-			return err
-		}
-		err = p.audit.Record(ctx, tx, audit.Entry{Action: actionGroupUndone, ThingType: thingPayGroup, ThingID: pe.group.ID, BranchID: pe.branchID})
-		if err != nil {
+		if err := p.undoGroup(ctx, tx, *pe.group, by); err != nil {
 			return err
 		}
 		made, err := p.told(ctx, tx, pe, eventBillChanged)
@@ -278,4 +252,46 @@ func (p *Payments) undoPayGroup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// makeGroup makes a pay group of the payee's visits, in order, whose
+// tables the caller locked and found payable. It is audited, with who
+// merged the tables, and each table is told its bill changed.
+func (p *Payments) makeGroup(ctx context.Context, tx db.Tx, pe payee, by uuid.UUID) (uuid.UUID, error) {
+	q := paymentsdb.New(tx)
+	g, err := q.AddGroup(ctx, paymentsdb.AddGroupParams{ID: uuid.New(), BranchID: pe.branchID, MadeBy: by, MadeAt: p.now()})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	ids := make([]uuid.UUID, len(pe.visits))
+	numbers := make([]int32, len(pe.visits))
+	for i, v := range pe.visits {
+		err := q.AddGroupVisit(ctx, paymentsdb.AddGroupVisitParams{PayGroupID: g.ID, BranchID: pe.branchID, VisitID: v.ID, Position: int32(i)})
+		if err != nil {
+			return uuid.Nil, err
+		}
+		ids[i], numbers[i] = v.ID, v.TableNumber
+	}
+	pe.group = &g
+	err = p.audit.Record(ctx, tx, audit.Entry{
+		Action: actionGroupMade, ThingType: thingPayGroup, ThingID: g.ID, BranchID: pe.branchID,
+		Details: audit.Details{"visit_ids": ids, "tables": numbers},
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	made, err := p.told(ctx, tx, pe, eventBillChanged)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return g.ID, p.record(ctx, tx, made)
+}
+
+// undoGroup undoes an open group whose tables the caller locked, and which
+// may be undone. It is audited; the caller tells the tables.
+func (p *Payments) undoGroup(ctx context.Context, tx db.Tx, g paymentsdb.PayGroup, by uuid.UUID) error {
+	if err := paymentsdb.New(tx).UndoGroup(ctx, paymentsdb.UndoGroupParams{UndoneBy: by, UndoneAt: p.now(), ID: g.ID}); err != nil {
+		return err
+	}
+	return p.audit.Record(ctx, tx, audit.Entry{Action: actionGroupUndone, ThingType: thingPayGroup, ThingID: g.ID, BranchID: g.BranchID})
 }
