@@ -152,12 +152,13 @@ VALUES (@branch_id, @table_id, @visit_id::uuid, 'waiter', @client_id, @sent_by::
 ON CONFLICT (sent_by, client_id) WHERE source = 'waiter' DO NOTHING
 RETURNING *;
 
--- name: AddItem :exec
+-- name: AddItem :one
 INSERT INTO order_items (order_id, position, item_id, size_id, name, name_am, size_name, size_name_am,
                          options, quantity, unit_price_cents, note, state)
 VALUES (@order_id, @position, @item_id, sqlc.narg(size_id), @name, sqlc.narg(name_am),
         sqlc.narg(size_name), sqlc.narg(size_name_am), @options, @quantity, @unit_price_cents,
-        sqlc.narg(note), @state);
+        sqlc.narg(note), @state)
+RETURNING id;
 
 -- name: GetOrder :one
 SELECT * FROM orders WHERE id = $1;
@@ -172,9 +173,11 @@ SELECT * FROM orders WHERE table_id = $1 AND state = 'waiting' ORDER BY sent_at,
 UPDATE order_items SET state = 'refused', refused_reason = @reason::text
 WHERE id = @id AND state = 'waiting';
 
--- name: ConfirmItems :exec
+-- name: ConfirmItems :many
+-- The lines it confirmed: the stock follows them.
 UPDATE order_items SET state = 'confirmed'
-WHERE order_id = $1 AND state = 'waiting';
+WHERE order_id = $1 AND state = 'waiting'
+RETURNING id;
 
 -- name: HandleOrder :one
 -- The database decides who is first (rule 5): only a waiting order changes.
@@ -184,7 +187,7 @@ WHERE id = @id AND state = 'waiting'
 RETURNING *;
 
 -- name: LockItem :one
-SELECT i.id, i.order_id, i.state, o.branch_id
+SELECT i.id, i.order_id, i.state, i.quantity, o.branch_id
 FROM order_items i
 JOIN orders o ON o.id = i.order_id
 WHERE i.id = $1

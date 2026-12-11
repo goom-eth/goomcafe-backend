@@ -25,7 +25,6 @@ import (
 // test below fails if a built endpoint is still listed here.
 var notBuiltYet = []string{
 	// The phase 4 contract: stock and ratings (B5).
-	"GET /api/v1/ingredients/{ingredient_id}/movements",
 	"POST /api/v1/branches/{branch_id}/stock-entries",
 	"GET /api/v1/branches/{branch_id}/stock-warnings",
 }

@@ -50,7 +50,7 @@ server/
 │   ├── service/           live service: guests' phones and their guard, visits, orders, requests, helping
 │   ├── buzz/              what buzzes a waiter's phone: settings, push tokens, the buzzes read from the events, the relay client
 │   ├── ratings/           the guests' stars for a visit and thumbs for their dishes, once settled; each waiter's stars, each dish's thumbs
-│   ├── stock/             each branch's ingredients and the recipes of its menu: what an item, its size and its options use
+│   ├── stock/             each branch's ingredients, the recipes of its menu, and the stock's movements as orders are confirmed and cancelled
 │   ├── reports/           the report queries, read only: the money by way and bank, what each person did, discounts, printed receipts that differ, tables closed unpaid or open
 │   ├── yeardata/          a year of a cafe's service, made for tests: the report queries are timed on it
 │   └── cafe/              the cafe and its branches; also the model of a feature's queries
@@ -95,8 +95,9 @@ These are the decisions that are expensive to change later. Each has its reason.
   Today: `tables` and `staff` ask `shifts` to take a table or a person off
   (`tables.Shifts`, `staff.Shifts`), and `shifts` tells `service` when who serves which
   table changed, so that open requests follow (`shifts.Service`); `payments` asks `service`
-  who is told about a visit, and to settle a visit that owes nothing (`payments.Service`).
-  Each call is the last step of the caller's transaction.
+  who is told about a visit, and to settle a visit that owes nothing (`payments.Service`);
+  `service` asks `stock` to take what confirmed lines use off the stock, and to put back
+  what a cancelled part took (`service.Stock`). Each call is the last step of the caller's transaction.
 - A feature may also follow another through the events, after the fact: `buzz` reads the
   events in order, from a cursor of its own, and decides the buzzes from them. Nothing
   waits for a buzz.

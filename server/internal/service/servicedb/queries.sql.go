@@ -83,12 +83,13 @@ func (q *Queries) AddHelper(ctx context.Context, arg AddHelperParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
-const addItem = `-- name: AddItem :exec
+const addItem = `-- name: AddItem :one
 INSERT INTO order_items (order_id, position, item_id, size_id, name, name_am, size_name, size_name_am,
                          options, quantity, unit_price_cents, note, state)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10, $11,
         $12, $13)
+RETURNING id
 `
 
 type AddItemParams struct {
@@ -107,8 +108,8 @@ type AddItemParams struct {
 	State          string
 }
 
-func (q *Queries) AddItem(ctx context.Context, arg AddItemParams) error {
-	_, err := q.db.Exec(ctx, addItem,
+func (q *Queries) AddItem(ctx context.Context, arg AddItemParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, addItem,
 		arg.OrderID,
 		arg.Position,
 		arg.ItemID,
@@ -123,7 +124,9 @@ func (q *Queries) AddItem(ctx context.Context, arg AddItemParams) error {
 		arg.Note,
 		arg.State,
 	)
-	return err
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const addPhone = `-- name: AddPhone :one
@@ -565,14 +568,31 @@ func (q *Queries) CloseVisitUnpaid(ctx context.Context, arg CloseVisitUnpaidPara
 	return i, err
 }
 
-const confirmItems = `-- name: ConfirmItems :exec
+const confirmItems = `-- name: ConfirmItems :many
 UPDATE order_items SET state = 'confirmed'
 WHERE order_id = $1 AND state = 'waiting'
+RETURNING id
 `
 
-func (q *Queries) ConfirmItems(ctx context.Context, orderID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, confirmItems, orderID)
-	return err
+// The lines it confirmed: the stock follows them.
+func (q *Queries) ConfirmItems(ctx context.Context, orderID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, confirmItems, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const endAlert = `-- name: EndAlert :one
@@ -1005,7 +1025,7 @@ func (q *Queries) KeepHandledRequest(ctx context.Context, arg KeepHandledRequest
 }
 
 const lockItem = `-- name: LockItem :one
-SELECT i.id, i.order_id, i.state, o.branch_id
+SELECT i.id, i.order_id, i.state, i.quantity, o.branch_id
 FROM order_items i
 JOIN orders o ON o.id = i.order_id
 WHERE i.id = $1
@@ -1016,6 +1036,7 @@ type LockItemRow struct {
 	ID       uuid.UUID
 	OrderID  uuid.UUID
 	State    string
+	Quantity int32
 	BranchID uuid.UUID
 }
 
@@ -1026,6 +1047,7 @@ func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (LockItemRow, erro
 		&i.ID,
 		&i.OrderID,
 		&i.State,
+		&i.Quantity,
 		&i.BranchID,
 	)
 	return i, err

@@ -1,10 +1,12 @@
-// Package stock is each branch's ingredients and what the items of its menu
-// use of them: the recipes (GOO-47). The stock movements, entries and
-// warnings come with GOO-48 and GOO-53.
+// Package stock is each branch's ingredients, what the items of its menu
+// use of them (the recipes, GOO-47), and the movements of their stock
+// (GOO-48). The entries of deliveries, counts and waste, and the warnings,
+// come with GOO-53.
 //
 //	GET   /api/v1/branches/{branch_id}/ingredients  manager  the branch's ingredients and their stock
 //	POST  /api/v1/branches/{branch_id}/ingredients  manager  add an ingredient
 //	PATCH /api/v1/ingredients/{ingredient_id}       manager  change an ingredient, or switch it off
+//	GET   /api/v1/ingredients/{ingredient_id}/movements manager  how its stock came to be, in pages
 //	GET   /api/v1/menu-items/{item_id}/recipe       manager  what an item uses, with its sizes and options
 //	PUT   /api/v1/menu-items/{item_id}/recipe       manager  set what an item uses
 //	PUT   /api/v1/item-sizes/{size_id}/recipe       manager  set what a size uses, in place of the item's
@@ -19,8 +21,12 @@
 // the item's; an option's are added, and may be negative ("no onion" gives
 // the onion back). For one item sold the amounts are added up per
 // ingredient, and one that comes to zero or less is not used. Uses says
-// what one item sold uses; confirming an order takes it off the stock
-// (GOO-48).
+// what one item sold uses.
+//
+// Live service asks for the movements of an order's lines (Sell, PutBack):
+// confirming a line takes what it uses off the stock, times its quantity;
+// cancelling some or all of it puts back that part of what it took, whatever
+// the recipe says by then. Stock never blocks a sale: it may go below zero.
 //
 // A recipe is set on a branch's own menu, with that branch's ingredients. A
 // shared menu's items have none: each branch sets its own on its copy.
@@ -90,6 +96,7 @@ func (s *Stock) Register(api *access.Router) {
 	api.Get(access.Manager, "/branches/{branch_id}/ingredients", s.listIngredients)
 	api.Post(access.Manager, "/branches/{branch_id}/ingredients", s.createIngredient)
 	api.Patch(access.Manager, "/ingredients/{ingredient_id}", s.updateIngredient)
+	api.Get(access.Manager, "/ingredients/{ingredient_id}/movements", s.listMovements)
 	api.Get(access.Manager, "/menu-items/{item_id}/recipe", s.getRecipe)
 	api.Put(access.Manager, "/menu-items/{item_id}/recipe", s.setItemRecipe)
 	api.Put(access.Manager, "/item-sizes/{size_id}/recipe", s.setSizeRecipe)
@@ -141,13 +148,12 @@ type IngredientList struct {
 // ingredientRow is the shape every ingredient query answers with.
 type ingredientRow = stockdb.ListIngredientsRow
 
-// ingredientOf is an ingredient with its stock. Until the movements exist
-// (GOO-48) every stock is 0, where a new ingredient starts.
+// ingredientOf is an ingredient with its stock: the sum of its movements,
+// which the database keeps (migration 00029).
 func ingredientOf(r ingredientRow) Ingredient {
-	var stock int64
 	return Ingredient{
 		ID: r.ID, BranchID: r.BranchID, Name: r.Name, NameAm: r.NameAm, Unit: r.Unit,
-		WarnAt: r.WarnAt, Stock: stock, Low: stock <= r.WarnAt, Active: r.Active,
+		WarnAt: r.WarnAt, Stock: r.Stock, Low: r.Stock <= r.WarnAt, Active: r.Active,
 	}
 }
 

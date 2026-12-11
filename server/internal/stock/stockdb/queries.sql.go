@@ -7,9 +7,40 @@ package stockdb
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+const addLineMovement = `-- name: AddLineMovement :exec
+INSERT INTO stock_movements (branch_id, ingredient_id, kind, amount, order_item_id, staff_id, at)
+SELECT g.branch_id, g.id, $1::text, $2::bigint, $3::uuid, $4::uuid, $5::timestamptz
+FROM ingredients g
+WHERE g.id = $6::uuid
+`
+
+type AddLineMovementParams struct {
+	Kind         string
+	Amount       int64
+	OrderItemID  uuid.UUID
+	StaffID      uuid.UUID
+	At           time.Time
+	IngredientID uuid.UUID
+}
+
+// A movement of an order line, in the ingredient's branch. The trigger adds
+// it to the ingredient's stock.
+func (q *Queries) AddLineMovement(ctx context.Context, arg AddLineMovementParams) error {
+	_, err := q.db.Exec(ctx, addLineMovement,
+		arg.Kind,
+		arg.Amount,
+		arg.OrderItemID,
+		arg.StaffID,
+		arg.At,
+		arg.IngredientID,
+	)
+	return err
+}
 
 const addLines = `-- name: AddLines :exec
 INSERT INTO recipe_lines (branch_id, menu_id, item_id, size_id, option_id, ingredient_id, amount)
@@ -75,10 +106,58 @@ func (q *Queries) ClearLines(ctx context.Context, arg ClearLinesParams) error {
 	return err
 }
 
+const confirmedLines = `-- name: ConfirmedLines :many
+
+SELECT i.id, i.item_id, i.size_id, i.options, i.quantity, o.branch_id
+FROM order_items i
+JOIN orders o ON o.id = i.order_id
+WHERE i.id = ANY($1::uuid[]) AND i.state = 'confirmed'
+ORDER BY i.id
+`
+
+type ConfirmedLinesRow struct {
+	ID       uuid.UUID
+	ItemID   uuid.UUID
+	SizeID   *uuid.UUID
+	Options  []byte
+	Quantity int32
+	BranchID uuid.UUID
+}
+
+// --- Movements -------------------------------------------------------------------
+// The confirmed lines among ids, with what was chosen of each, and the
+// branch of their order.
+func (q *Queries) ConfirmedLines(ctx context.Context, ids []uuid.UUID) ([]ConfirmedLinesRow, error) {
+	rows, err := q.db.Query(ctx, confirmedLines, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ConfirmedLinesRow{}
+	for rows.Next() {
+		var i ConfirmedLinesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.SizeID,
+			&i.Options,
+			&i.Quantity,
+			&i.BranchID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createIngredient = `-- name: CreateIngredient :one
 INSERT INTO ingredients (branch_id, name, name_am, unit, warn_at)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, branch_id, name, name_am, unit, warn_at, active
+RETURNING id, branch_id, name, name_am, unit, warn_at, stock, active
 `
 
 type CreateIngredientParams struct {
@@ -96,6 +175,7 @@ type CreateIngredientRow struct {
 	NameAm   *string
 	Unit     string
 	WarnAt   int64
+	Stock    int64
 	Active   bool
 }
 
@@ -115,13 +195,14 @@ func (q *Queries) CreateIngredient(ctx context.Context, arg CreateIngredientPara
 		&i.NameAm,
 		&i.Unit,
 		&i.WarnAt,
+		&i.Stock,
 		&i.Active,
 	)
 	return i, err
 }
 
 const getIngredientForUpdate = `-- name: GetIngredientForUpdate :one
-SELECT id, branch_id, name, name_am, unit, warn_at, active
+SELECT id, branch_id, name, name_am, unit, warn_at, stock, active
 FROM ingredients
 WHERE id = $1
 FOR UPDATE
@@ -134,6 +215,7 @@ type GetIngredientForUpdateRow struct {
 	NameAm   *string
 	Unit     string
 	WarnAt   int64
+	Stock    int64
 	Active   bool
 }
 
@@ -147,6 +229,7 @@ func (q *Queries) GetIngredientForUpdate(ctx context.Context, id uuid.UUID) (Get
 		&i.NameAm,
 		&i.Unit,
 		&i.WarnAt,
+		&i.Stock,
 		&i.Active,
 	)
 	return i, err
@@ -172,6 +255,17 @@ func (q *Queries) GetItem(ctx context.Context, id uuid.UUID) (GetItemRow, error)
 	return i, err
 }
 
+const ingredientBranch = `-- name: IngredientBranch :one
+SELECT branch_id FROM ingredients WHERE id = $1
+`
+
+func (q *Queries) IngredientBranch(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, ingredientBranch, id)
+	var branch_id uuid.UUID
+	err := row.Scan(&branch_id)
+	return branch_id, err
+}
+
 const ingredientInUse = `-- name: IngredientInUse :one
 SELECT EXISTS (SELECT 1 FROM recipe_lines WHERE ingredient_id = $1)
 `
@@ -181,6 +275,68 @@ func (q *Queries) IngredientInUse(ctx context.Context, ingredientID uuid.UUID) (
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const ingredientMovements = `-- name: IngredientMovements :many
+SELECT id, seq, ingredient_id, kind, amount, counted, order_item_id, entry_id, note, staff_id, at
+FROM stock_movements
+WHERE ingredient_id = $1 AND seq < $2::bigint
+ORDER BY seq DESC
+LIMIT $3::integer
+`
+
+type IngredientMovementsParams struct {
+	IngredientID uuid.UUID
+	Before       int64
+	MaxRows      int32
+}
+
+type IngredientMovementsRow struct {
+	ID           uuid.UUID
+	Seq          *int64
+	IngredientID uuid.UUID
+	Kind         string
+	Amount       int64
+	Counted      *int64
+	OrderItemID  *uuid.UUID
+	EntryID      *uuid.UUID
+	Note         *string
+	StaffID      uuid.UUID
+	At           time.Time
+}
+
+// One page of an ingredient's movements, newest first: those written
+// before seq before.
+func (q *Queries) IngredientMovements(ctx context.Context, arg IngredientMovementsParams) ([]IngredientMovementsRow, error) {
+	rows, err := q.db.Query(ctx, ingredientMovements, arg.IngredientID, arg.Before, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IngredientMovementsRow{}
+	for rows.Next() {
+		var i IngredientMovementsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.IngredientID,
+			&i.Kind,
+			&i.Amount,
+			&i.Counted,
+			&i.OrderItemID,
+			&i.EntryID,
+			&i.Note,
+			&i.StaffID,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const itemLines = `-- name: ItemLines :many
@@ -289,9 +445,45 @@ func (q *Queries) ItemSizes(ctx context.Context, itemID uuid.UUID) ([]ItemSizesR
 	return items, nil
 }
 
+const lineTook = `-- name: LineTook :many
+SELECT ingredient_id, sum(amount)::bigint AS amount
+FROM stock_movements
+WHERE order_item_id = $1
+GROUP BY ingredient_id
+HAVING sum(amount) < 0
+ORDER BY ingredient_id
+`
+
+type LineTookRow struct {
+	IngredientID uuid.UUID
+	Amount       int64
+}
+
+// What a line's movements took off and have not put back yet, per
+// ingredient: negative, or nothing.
+func (q *Queries) LineTook(ctx context.Context, orderItemID *uuid.UUID) ([]LineTookRow, error) {
+	rows, err := q.db.Query(ctx, lineTook, orderItemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LineTookRow{}
+	for rows.Next() {
+		var i LineTookRow
+		if err := rows.Scan(&i.IngredientID, &i.Amount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIngredients = `-- name: ListIngredients :many
 
-SELECT id, branch_id, name, name_am, unit, warn_at, active
+SELECT id, branch_id, name, name_am, unit, warn_at, stock, active
 FROM ingredients
 WHERE branch_id = $1
 ORDER BY lower(name), id
@@ -304,6 +496,7 @@ type ListIngredientsRow struct {
 	NameAm   *string
 	Unit     string
 	WarnAt   int64
+	Stock    int64
 	Active   bool
 }
 
@@ -325,6 +518,7 @@ func (q *Queries) ListIngredients(ctx context.Context, branchID uuid.UUID) ([]Li
 			&i.NameAm,
 			&i.Unit,
 			&i.WarnAt,
+			&i.Stock,
 			&i.Active,
 		); err != nil {
 			return nil, err
@@ -480,6 +674,7 @@ const shareIngredients = `-- name: ShareIngredients :many
 SELECT id, name, unit, active
 FROM ingredients
 WHERE id = ANY($1::uuid[]) AND branch_id = $2
+ORDER BY id
 FOR SHARE
 `
 
@@ -496,7 +691,8 @@ type ShareIngredientsRow struct {
 }
 
 // The branch's ingredients among ids, locked until the transaction ends, so
-// that none is switched off while a recipe starts using it.
+// that none is switched off while a recipe starts using it. Locked in the
+// order of their IDs, as the movements lock them (migration 00029).
 func (q *Queries) ShareIngredients(ctx context.Context, arg ShareIngredientsParams) ([]ShareIngredientsRow, error) {
 	rows, err := q.db.Query(ctx, shareIngredients, arg.Ids, arg.BranchID)
 	if err != nil {
@@ -526,7 +722,7 @@ const updateIngredient = `-- name: UpdateIngredient :one
 UPDATE ingredients
 SET name = $2, name_am = $3, warn_at = $4, active = $5
 WHERE id = $1
-RETURNING id, branch_id, name, name_am, unit, warn_at, active
+RETURNING id, branch_id, name, name_am, unit, warn_at, stock, active
 `
 
 type UpdateIngredientParams struct {
@@ -544,6 +740,7 @@ type UpdateIngredientRow struct {
 	NameAm   *string
 	Unit     string
 	WarnAt   int64
+	Stock    int64
 	Active   bool
 }
 
@@ -563,6 +760,7 @@ func (q *Queries) UpdateIngredient(ctx context.Context, arg UpdateIngredientPara
 		&i.NameAm,
 		&i.Unit,
 		&i.WarnAt,
+		&i.Stock,
 		&i.Active,
 	)
 	return i, err

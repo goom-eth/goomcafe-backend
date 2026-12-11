@@ -35,6 +35,7 @@ import (
 	"goomcafe.et/server/internal/platform/photos"
 	"goomcafe.et/server/internal/platform/secretbox"
 	"goomcafe.et/server/internal/service"
+	"goomcafe.et/server/internal/stock"
 	"goomcafe.et/server/internal/system"
 )
 
@@ -75,6 +76,7 @@ type App struct {
 	buzz     *buzz.Buzzes
 	banks    *banks.Banks
 	payments *payments.Payments
+	stock    *stock.Stock
 	jobs     *jobs.Runner
 	health   *system.Health
 	api      *access.Router
@@ -114,6 +116,9 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	a.events = events.New(a.clock)
 	a.hub = events.NewHub(a.db, a.log, events.Options{Clock: a.clock})
 	a.service = service.New(a.db, a.audit, a.events, a.hub, a.clock)
+	// Confirming and cancelling lines of orders moves the stock.
+	a.stock = stock.New(a.db, a.audit)
+	a.service.UseStock(a.stock)
 	a.jobs = jobs.New(a.log)
 	a.jobs.Add(jobs.Job{Name: "events.delete_old", Every: 10 * time.Minute, Run: a.hub.DeleteOld})
 	a.jobs.Add(jobs.Job{Name: "service.end_quiet", Every: service.QuietEvery, Run: a.service.EndQuiet})

@@ -755,6 +755,42 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("after the move, table 4 %+v, table 11 %+v", four, eleven)
 	}
 
+	// --- The stock followed the orders (GOO-48) --------------------------------
+	// A large drink uses 18 g of coffee. Of the 16 confirmed, in 10 lines,
+	// Sara cancelled 2 and the app took 2 off at table 8, one at a time: 11
+	// are sold, 198 g. Nothing else sold has a recipe, and stock never
+	// refused a sale.
+	var stockList struct {
+		Ingredients []struct {
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Stock int    `json:"stock"`
+		} `json:"ingredients"`
+	}
+	api.ok(sara, "GET", ingredients, nil, 200).decode(&stockList)
+	stocks := map[string]int{}
+	for _, g := range stockList.Ingredients {
+		stocks[g.Name] = g.Stock
+	}
+	if want := map[string]int{"Beef": 0, "Coffee": -198, "Injera": 0, "Onion": 0}; !reflect.DeepEqual(stocks, want) {
+		t.Errorf("Bole's stock is %v, want %v", stocks, want)
+	}
+	var coffeeMoves struct {
+		Movements []struct {
+			Kind   string `json:"kind"`
+			Amount int    `json:"amount"`
+		} `json:"movements"`
+	}
+	api.ok(sara, "GET", "/ingredients/"+coffee+"/movements?limit=200", nil, 200).decode(&coffeeMoves)
+	sum, kinds := 0, map[string]int{}
+	for _, m := range coffeeMoves.Movements {
+		sum += m.Amount
+		kinds[m.Kind]++
+	}
+	if sum != -198 || kinds["sold"] != 10 || kinds["cancelled"] != 3 {
+		t.Errorf("coffee's movements: %+v", coffeeMoves.Movements)
+	}
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)

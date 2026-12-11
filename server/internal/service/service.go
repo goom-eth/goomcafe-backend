@@ -51,6 +51,7 @@
 package service
 
 import (
+	"context"
 	"time"
 
 	"github.com/google/uuid"
@@ -164,6 +165,8 @@ type Service struct {
 	clock  clock.Clock
 	// bills is what paying says a visit owes (UseBills).
 	bills Bills
+	// stock follows the confirmed lines (UseStock).
+	stock Stock
 	// perPhone and perTable limit what guests' phones send.
 	perPhone *ratelimit.Limiter
 	perTable *ratelimit.Limiter
@@ -175,10 +178,35 @@ func New(database *db.DB, log *audit.Log, ev *events.Log, hub *events.Hub, c clo
 		c = clock.System()
 	}
 	return &Service{
-		db: database, audit: log, events: ev, hub: hub, clock: c,
+		db: database, audit: log, events: ev, hub: hub, clock: c, stock: noStock{},
 		perPhone: ratelimit.NewLimiter(c, phonePerMinute, phoneBurst),
 		perTable: ratelimit.NewLimiter(c, tablePerMinute, tableBurst),
 	}
+}
+
+// Stock is what live service asks package stock (GOO-48), as the last
+// steps of the transaction that confirms or cancels lines of orders: to take
+// what confirmed lines use off the stock, and to put back what the part of
+// a line that is cancelled took. Stock never refuses a sale.
+type Stock interface {
+	// Sell takes what the confirmed lines use. Called once per
+	// transaction, with every line it confirmed.
+	Sell(ctx context.Context, tx db.Tx, lines []uuid.UUID, by uuid.UUID, at time.Time) error
+	// PutBack puts back what a line took for the part cancelled: it goes
+	// from quantity from to quantity to (0: all of it).
+	PutBack(ctx context.Context, tx db.Tx, line uuid.UUID, from, to int32, by uuid.UUID, at time.Time) error
+}
+
+// UseStock gives live service the stock to follow the orders. Until it is
+// given, no stock is kept (live service's own tests).
+func (s *Service) UseStock(st Stock) { s.stock = st }
+
+// noStock keeps no stock.
+type noStock struct{}
+
+func (noStock) Sell(context.Context, db.Tx, []uuid.UUID, uuid.UUID, time.Time) error { return nil }
+func (noStock) PutBack(context.Context, db.Tx, uuid.UUID, int32, int32, uuid.UUID, time.Time) error {
+	return nil
 }
 
 // Register adds the routes. The guest phone's open line goes on stream,

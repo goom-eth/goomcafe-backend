@@ -9,7 +9,7 @@ SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1);
 
 -- name: ListIngredients :many
 -- Every ingredient of a branch, switched off or not, by name.
-SELECT id, branch_id, name, name_am, unit, warn_at, active
+SELECT id, branch_id, name, name_am, unit, warn_at, stock, active
 FROM ingredients
 WHERE branch_id = $1
 ORDER BY lower(name), id;
@@ -17,10 +17,10 @@ ORDER BY lower(name), id;
 -- name: CreateIngredient :one
 INSERT INTO ingredients (branch_id, name, name_am, unit, warn_at)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, branch_id, name, name_am, unit, warn_at, active;
+RETURNING id, branch_id, name, name_am, unit, warn_at, stock, active;
 
 -- name: GetIngredientForUpdate :one
-SELECT id, branch_id, name, name_am, unit, warn_at, active
+SELECT id, branch_id, name, name_am, unit, warn_at, stock, active
 FROM ingredients
 WHERE id = $1
 FOR UPDATE;
@@ -29,17 +29,22 @@ FOR UPDATE;
 UPDATE ingredients
 SET name = $2, name_am = $3, warn_at = $4, active = $5
 WHERE id = $1
-RETURNING id, branch_id, name, name_am, unit, warn_at, active;
+RETURNING id, branch_id, name, name_am, unit, warn_at, stock, active;
+
+-- name: IngredientBranch :one
+SELECT branch_id FROM ingredients WHERE id = $1;
 
 -- name: IngredientInUse :one
 SELECT EXISTS (SELECT 1 FROM recipe_lines WHERE ingredient_id = $1);
 
 -- name: ShareIngredients :many
 -- The branch's ingredients among ids, locked until the transaction ends, so
--- that none is switched off while a recipe starts using it.
+-- that none is switched off while a recipe starts using it. Locked in the
+-- order of their IDs, as the movements lock them (migration 00029).
 SELECT id, name, unit, active
 FROM ingredients
 WHERE id = ANY(@ids::uuid[]) AND branch_id = @branch_id
+ORDER BY id
 FOR SHARE;
 
 -- --- Recipes ---------------------------------------------------------------------
@@ -131,3 +136,41 @@ FROM used
 GROUP BY ingredient_id
 HAVING sum(amount) > 0
 ORDER BY ingredient_id;
+
+-- --- Movements -------------------------------------------------------------------
+
+-- name: ConfirmedLines :many
+-- The confirmed lines among ids, with what was chosen of each, and the
+-- branch of their order.
+SELECT i.id, i.item_id, i.size_id, i.options, i.quantity, o.branch_id
+FROM order_items i
+JOIN orders o ON o.id = i.order_id
+WHERE i.id = ANY(@ids::uuid[]) AND i.state = 'confirmed'
+ORDER BY i.id;
+
+-- name: LineTook :many
+-- What a line's movements took off and have not put back yet, per
+-- ingredient: negative, or nothing.
+SELECT ingredient_id, sum(amount)::bigint AS amount
+FROM stock_movements
+WHERE order_item_id = $1
+GROUP BY ingredient_id
+HAVING sum(amount) < 0
+ORDER BY ingredient_id;
+
+-- name: AddLineMovement :exec
+-- A movement of an order line, in the ingredient's branch. The trigger adds
+-- it to the ingredient's stock.
+INSERT INTO stock_movements (branch_id, ingredient_id, kind, amount, order_item_id, staff_id, at)
+SELECT g.branch_id, g.id, @kind::text, @amount::bigint, @order_item_id::uuid, @staff_id::uuid, @at::timestamptz
+FROM ingredients g
+WHERE g.id = @ingredient_id::uuid;
+
+-- name: IngredientMovements :many
+-- One page of an ingredient's movements, newest first: those written
+-- before seq before.
+SELECT id, seq, ingredient_id, kind, amount, counted, order_item_id, entry_id, note, staff_id, at
+FROM stock_movements
+WHERE ingredient_id = @ingredient_id AND seq < @before::bigint
+ORDER BY seq DESC
+LIMIT @max_rows::integer;

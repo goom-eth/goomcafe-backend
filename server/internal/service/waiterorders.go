@@ -309,12 +309,17 @@ func (s *Service) lessOfConfirmed(ctx context.Context, tx db.Tx, q *servicedb.Qu
 	if int64(line.Quantity-qty)*line.UnitPriceCents > left {
 		return nil, apierr.Conflict(CodeAlreadyPaid, "The bill would be less than what is paid already.")
 	}
+	// What the part no longer sold took comes back.
+	now := s.now()
+	if err := s.stock.PutBack(ctx, tx, line.ID, line.Quantity, qty, by, now); err != nil {
+		return nil, err
+	}
 	details := audit.Details{}.Change("quantity", line.Quantity, qty)
 	if qty > 0 {
 		return details, q.SetQuantity(ctx, servicedb.SetQuantityParams{Quantity: qty, ID: line.ID})
 	}
 	details = details.Change("state", stateConfirmed, stateCancelled).Change("reason", nil, notAvailable)
-	return details, q.CancelItem(ctx, servicedb.CancelItemParams{CancelledBy: by, Now: s.now(), Reason: notAvailable, ID: line.ID})
+	return details, q.CancelItem(ctx, servicedb.CancelItemParams{CancelledBy: by, Now: now, Reason: notAvailable, ID: line.ID})
 }
 
 func anyWaiting(items []servicedb.OrderItem) bool {

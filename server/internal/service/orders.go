@@ -182,15 +182,19 @@ func price(ctx context.Context, q *servicedb.Queries, branch uuid.UUID, lines []
 	return out, nil
 }
 
-// addItems adds the lines to the order, in the state given.
-func addItems(ctx context.Context, q *servicedb.Queries, order uuid.UUID, state string, items []servicedb.AddItemParams) error {
+// addItems adds the lines to the order, in the state given, and returns
+// their IDs.
+func addItems(ctx context.Context, q *servicedb.Queries, order uuid.UUID, state string, items []servicedb.AddItemParams) ([]uuid.UUID, error) {
+	ids := make([]uuid.UUID, 0, len(items))
 	for _, it := range items {
 		it.OrderID, it.State = order, state
-		if err := q.AddItem(ctx, it); err != nil {
-			return err
+		id, err := q.AddItem(ctx, it)
+		if err != nil {
+			return nil, err
 		}
+		ids = append(ids, id)
 	}
-	return nil
+	return ids, nil
 }
 
 // --- A guest sends an order ---------------------------------------------------
@@ -248,7 +252,7 @@ func (s *Service) sendOrder(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if err := addItems(ctx, q, order.ID, stateWaiting, items); err != nil {
+		if _, err := addItems(ctx, q, order.ID, stateWaiting, items); err != nil {
 			return err
 		}
 		waiter, to, err := s.audience(ctx, q, g.TableID, visit, g.PhoneID)
@@ -364,7 +368,8 @@ func (s *Service) takeByMouth(ctx context.Context, by, tableID, client uuid.UUID
 		if err != nil {
 			return err
 		}
-		if err := addItems(ctx, q, order.ID, stateConfirmed, items); err != nil {
+		lines, err := addItems(ctx, q, order.ID, stateConfirmed, items)
+		if err != nil {
 			return err
 		}
 		if out, err = oneOrder(ctx, q, order); err != nil {
@@ -379,7 +384,10 @@ func (s *Service) takeByMouth(ctx context.Context, by, tableID, client uuid.UUID
 			list = append(list, events.Event{Kind: eventVisitOpened, BranchID: table.BranchID, TableID: table.ID, VisitID: visit.ID, To: to})
 		}
 		list = append(list, events.Event{Kind: eventOrderAdded, BranchID: table.BranchID, TableID: table.ID, VisitID: visit.ID, OrderID: order.ID, To: to})
-		return s.record(ctx, tx, list...)
+		if err := s.record(ctx, tx, list...); err != nil {
+			return err
+		}
+		return s.stock.Sell(ctx, tx, lines, by, now)
 	})
 	return out, again, err
 }
@@ -615,6 +623,7 @@ type confirming struct {
 	opened  bool
 	handled []handled
 	soldOut []uuid.UUID // the menu items refused as sold out
+	sold    []uuid.UUID // the lines confirmed: the stock follows them
 }
 
 // handled is an order confirmed or refused, and its request that ended
@@ -665,9 +674,11 @@ func (c *confirming) confirm(ctx context.Context, order servicedb.Order, refused
 			}
 			c.visit, c.opened = &v, opened
 		}
-		if err := q.ConfirmItems(ctx, order.ID); err != nil {
+		confirmed, err := q.ConfirmItems(ctx, order.ID)
+		if err != nil {
 			return err
 		}
+		c.sold = append(c.sold, confirmed...)
 		state, visit = stateConfirmed, &c.visit.ID
 		if order.GuestDeviceID != nil {
 			err := q.AttachPhoneToVisit(ctx, servicedb.AttachPhoneToVisitParams{VisitID: c.visit.ID, ID: *order.GuestDeviceID, TableID: order.TableID})
@@ -692,8 +703,8 @@ func (c *confirming) confirm(ctx context.Context, order servicedb.Order, refused
 	return nil
 }
 
-// finish marks the items refused as sold out on the menu (point 13), and
-// records the events.
+// finish marks the items refused as sold out on the menu (point 13),
+// records the events, and takes what the lines confirmed use off the stock.
 func (c *confirming) finish(ctx context.Context) error {
 	s, table := c.s, c.table
 	slices.SortFunc(c.soldOut, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
@@ -744,7 +755,10 @@ func (c *confirming) finish(ctx context.Context) error {
 	if len(marked) > 0 {
 		list = append(list, events.Event{Kind: eventMenuChanged, BranchID: table.BranchID, To: events.Audience{AllWaiters: true, AllGuests: true}})
 	}
-	return s.record(ctx, c.tx, list...)
+	if err := s.record(ctx, c.tx, list...); err != nil || len(c.sold) == 0 {
+		return err
+	}
+	return s.stock.Sell(ctx, c.tx, c.sold, c.by, c.now)
 }
 
 // --- Cancelling -----------------------------------------------------------------
@@ -790,7 +804,8 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 		if item.State != stateConfirmed {
 			return apierr.Conflict(apierr.CodeConflict, "Only a confirmed item is cancelled; this one is "+item.State+".")
 		}
-		if err := q.CancelItem(ctx, servicedb.CancelItemParams{CancelledBy: a.StaffID, Now: s.now(), Reason: reason, ID: id}); err != nil {
+		now := s.now()
+		if err := q.CancelItem(ctx, servicedb.CancelItemParams{CancelledBy: a.StaffID, Now: now, Reason: reason, ID: id}); err != nil {
 			return err
 		}
 		order, err := q.GetOrder(ctx, item.OrderID)
@@ -811,10 +826,15 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		return s.record(ctx, tx, events.Event{
+		err = s.record(ctx, tx, events.Event{
 			Kind: eventItemCancelled, BranchID: order.BranchID, TableID: order.TableID,
 			VisitID: deref(order.VisitID), OrderID: order.ID, To: to,
 		})
+		if err != nil {
+			return err
+		}
+		// What it took comes back.
+		return s.stock.PutBack(ctx, tx, id, item.Quantity, 0, a.StaffID, now)
 	})
 	if err != nil {
 		return err
