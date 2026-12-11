@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.15.0
+  version: 0.16.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -146,6 +146,12 @@ info:
     | 409 | `ingredient_in_use` | A recipe still uses the ingredient, so it stays switched on |
     | 409 | `visit_not_settled` | The visit is not paid yet, or was closed unpaid: it is not rated |
     | 409 | `already_rated` | This phone already gave its stars, or its thumb for this dish |
+
+    The own codes of phase 5, reports:
+
+    | Status | Code | Meaning |
+    |---|---|---|
+    | 409 | `day_not_ended` | The branch's day has not ended, so it has no night report yet |
 
     The answers of a check, "already used" included, are results, not errors (point 20).
     A missing reason is `validation_failed`, like any missing field.
@@ -532,6 +538,75 @@ info:
       the stars of each waiter and the thumbs of each dish
       (`GET /branches/{branch_id}/ratings`).
 
+    ## Owner's numbers and reports (phase 5)
+
+    Written before it is built, like phases 3 and 4. Each "Open" point follows the backend
+    plan's suggestion, to be confirmed.
+
+    ### A branch's day (point 24)
+
+    - **Each branch has a closing time** (`closing_time`, `HH:MM` in Addis time), which the
+      manager sets (`PUT /branches/{branch_id}/closing-time`). Until it is set it is
+      `00:00`: the day ends at midnight.
+    - **The day ends at the closing time.** A day is named by its date: Monday's day ends at
+      Monday's closing time, or, for a closing time before `12:00`, at that time on Tuesday
+      morning. It begins where the day before ended.
+    - **A payment counts on the day it was taken.** A table still open at the closing time is
+      listed as open, with what it still owes then. What it pays later counts on the next
+      day.
+    - **A new closing time** counts from the day in progress. A day that has ended keeps its
+      own start and end (`starts_at`, `ends_at`).
+    - **Dates are sent as `YYYY-MM-DD`** in the Gregorian calendar, so that they sort. Each
+      report's day also has `ethiopian`, the same date in the Ethiopian calendar
+      (`2019-04-02` is Tahsas 2, 2019), which is Goom Verify's for the same day. The page
+      shows the one that the cafe's `calendar` names.
+    - **A range of days** is `from` and `to`, both included, at most 366 days. Either one
+      that is left out is the branch's day in progress.
+    - **Open (new):** the waiter app's My day (`GET /me/day`) stays midnight to midnight, as
+      its contract says. Suggested: it follows the branch's day when the waiter app's
+      contract next changes.
+
+    ### The night report
+
+    - **It balances.** The money taken is bank-checked + cash + not checked. That money,
+      less the tips, is the day's sales. The sales are the sales parts and the rounding of
+      the day's payments: what the day's settled tables owed, and what tables still open
+      have paid so far. `balanced` says so; `false` would mean a payment was lost or
+      counted twice.
+    - It shows, for one branch and one day: the money by way and by bank or wallet, cash and
+      not checked; the tips; the discounts; the printed receipts that differ from their
+      order; the tables still open, with what they owe; the tables closed unpaid, with what
+      they owed; and what each person did, the calls guests made again and their stars
+      among it.
+    - **It is made at the branch's closing time and kept** as it was made
+      (`GET /branches/{branch_id}/night-reports/{date}`). Made again from the data, the
+      same day gives the same numbers. A day that ended while the server was down is made
+      when it comes back.
+    - **The day in progress** is the same report, so far (`GET /branches/{branch_id}/today`,
+      `final: false`).
+    - **Reports are answered as data.** The page makes the PDF and the CSV.
+
+    ### The shift cash check
+
+    - **At the end of a shift each waiter hands in the cash they took.** The manager enters
+      how much (`PUT /shifts/{shift_id}/cash/{staff_id}`), and the check compares it with
+      the cash payments that waiter took at the branch while the shift was open, tips
+      included (`GET /shifts/{shift_id}/cash`). A difference below zero is cash missing.
+    - Entering it again replaces it. The log keeps each one.
+    - **Open (new):** who enters the cash handed in. This contract: the manager, as the
+      waiter hands it over. Otherwise the waiter enters it in their app, which is a change
+      to the waiter app's contract.
+
+    ### The owner's numbers
+
+    - **Live, from the one database**, for every branch and the total: the day in progress
+      (`GET /reports/today`), what each person did (`GET /reports/staff`), the printed
+      receipts that differ (`GET /reports/receipt-differences`) and the line of price
+      changes (`GET /reports/price-changes`: "3 price changes today").
+    - Each branch's numbers are for its own day. The total adds them up.
+    - **The audit log is filtered** by branch, person, day and action
+      (`GET /audit-log`). Its days are midnight to midnight in Addis: it is a record, not a
+      report.
 servers:
   - url: /api/v1
     description: The same server that serves the page or the app
@@ -572,6 +647,8 @@ tags:
     description: Ingredients, recipes, the stock and its warnings
   - name: ratings
     description: What the staff see of the guests' stars and thumbs
+  - name: reports
+    description: The night report, the shift cash check and the owner's numbers
   - name: events
     description: The open line that tells every screen what changed
   - name: audit
@@ -827,10 +904,12 @@ paths:
                     name: Bole
                     address: Bole road, next to the stadium
                     active: true
+                    closing_time: "23:00"
                   - id: 7f1e3d5c-9b8a-4c6d-8e2f-1a3b5c7d9e0f
                     name: Piassa
                     address: ""
                     active: false
+                    closing_time: "00:00"
         default:
           $ref: "#/components/responses/Error"
     post:
@@ -1915,6 +1994,38 @@ paths:
       responses:
         "200":
           description: The branch, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/closing-time:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    put:
+      tags: [branches]
+      operationId: setClosingTime
+      summary: Set the time the branch's day ends
+      x-access-level: manager
+      description: |
+        The closing time ends the branch's day, and the night report is made at it (point
+        24). A time before `12:00` belongs to the next morning: `02:00` ends Monday's day at
+        2 in the morning on Tuesday. The new time counts from the day in progress.
+
+        Logged as `branch.closing_time_set`, with the time before and after.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClosingTimeSet"
+            example:
+              closing_time: "23:00"
+      responses:
+        "200":
+          description: The branch, with its new closing time
           content:
             application/json:
               schema:
@@ -3338,9 +3449,25 @@ paths:
       summary: The stars of each waiter and the thumbs of each dish
       x-access-level: manager
       description: |
-        Counted over every visit of the branch so far; the phase 5 contract adds days.
+        Counted over the visits of the branch in the range of days (0.16.0); with no
+        range, every visit so far.
         `waiters` lists those with at least one rating, best first; `dishes`, the items with
         at least one thumb, ordered by name.
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: The first of the branch's days counted. Left out, the first one.
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: The last of the branch's days counted. Left out, the day in progress.
+          schema:
+            type: string
+            format: date
       responses:
         "200":
           description: The branch's ratings
@@ -3360,6 +3487,210 @@ paths:
                     name_am: ጥብስ
                     up: 31
                     down: 2
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/today:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [reports]
+      operationId: getBranchToday
+      summary: The branch's day so far
+      x-access-level: manager
+      description: |
+        The night report of the day in progress, made now: `final` is `false`, and
+        `day.ends_at` is the closing time ahead. The tables still open are those open now.
+        It is not kept; the night report is made again at the closing time.
+      responses:
+        "200":
+          description: The day so far
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NightReport"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/night-reports:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [reports]
+      operationId: listNightReports
+      summary: The kept night reports of a branch
+      x-access-level: manager
+      description: |
+        The night reports of the days in the range, newest first, each with its totals. A
+        range that is left out is the last 31 days. A day the branch did not exist yet has
+        no report.
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+      responses:
+        "200":
+          description: The night reports, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NightReportList"
+              example:
+                reports:
+                  - day:
+                      date: "2026-12-10"
+                      ethiopian: "2019-04-01"
+                      starts_at: "2026-12-09T20:00:00Z"
+                      ends_at: "2026-12-10T20:00:00Z"
+                    produced_at: "2026-12-10T20:00:03Z"
+                    totals:
+                      payments: 43
+                      taken_cents: 1723000
+                      bank_cents: 1153000
+                      cash_cents: 506000
+                      not_checked_cents: 64000
+                      tip_cents: 43000
+                      sales_cents: 1680000
+                      rounding_cents: 400
+                      balanced: true
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/night-reports/{date}:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/ReportDate"
+    get:
+      tags: [reports]
+      operationId: getNightReport
+      summary: The night report of one day
+      x-access-level: manager
+      description: |
+        The report as it was made at the day's closing time: `final` is `true`.
+
+        A day that has not ended answers 409 `day_not_ended`; its numbers so far are in
+        `GET /branches/{branch_id}/today`. A day before the branch existed answers 404
+        `not_found`.
+      responses:
+        "200":
+          description: The night report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NightReport"
+              example:
+                branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                branch_name: Bole
+                day:
+                  date: "2026-12-10"
+                  ethiopian: "2019-04-01"
+                  starts_at: "2026-12-09T20:00:00Z"
+                  ends_at: "2026-12-10T20:00:00Z"
+                final: true
+                produced_at: "2026-12-10T20:00:03Z"
+                totals:
+                  payments: 43
+                  taken_cents: 1723000
+                  bank_cents: 1153000
+                  cash_cents: 506000
+                  not_checked_cents: 64000
+                  tip_cents: 43000
+                  sales_cents: 1680000
+                  rounding_cents: 400
+                  balanced: true
+                money:
+                  - kind: bank_checked
+                    bank: cbe
+                    into_bank: null
+                    payments: 18
+                    amount_cents: 812000
+                    tip_cents: 22000
+                    sales_cents: 790000
+                    rounding_cents: 0
+                  - kind: bank_checked
+                    bank: telebirr
+                    into_bank: null
+                    payments: 9
+                    amount_cents: 341000
+                    tip_cents: 6000
+                    sales_cents: 335000
+                    rounding_cents: 0
+                  - kind: cash
+                    bank: null
+                    into_bank: null
+                    payments: 14
+                    amount_cents: 506000
+                    tip_cents: 15000
+                    sales_cents: 491000
+                    rounding_cents: 400
+                  - kind: not_checked
+                    bank: null
+                    into_bank: null
+                    payments: 2
+                    amount_cents: 64000
+                    tip_cents: 0
+                    sales_cents: 64000
+                    rounding_cents: 0
+                discounts:
+                  - id: 5b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e
+                    visit_id: 4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b
+                    table_name: Table 4
+                    order_item_id: null
+                    item_name: null
+                    amount_cents: 5000
+                    percent: null
+                    reason: Cold coffee
+                    given_by: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    given_by_name: Sara Haile
+                    asked_by: 8f9e0d1c-2b3a-4c5d-8e6f-7a8b9c0d1e2f
+                    asked_by_name: Dawit Bekele
+                    given_at: "2026-12-10T11:20:00Z"
+                receipt_differences:
+                  - visit_id: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
+                    branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    table_name: Table 9
+                    visit_state: settled
+                    number: "000123"
+                    total_cents: 86000
+                    order_cents: 91000
+                    difference_cents: -5000
+                    edited: true
+                    saved_by: 8f9e0d1c-2b3a-4c5d-8e6f-7a8b9c0d1e2f
+                    saved_by_name: Dawit Bekele
+                    saved_at: "2026-12-10T13:02:00Z"
+                open_tables:
+                  - visit_id: 7b8c9d0e-1f2a-4b3c-9d4e-5f6a7b8c9d0e
+                    table_name: Table 7
+                    table_number: 7
+                    opened_at: "2026-12-10T19:31:00Z"
+                    bill_asked_at: null
+                    opened_by: 8f9e0d1c-2b3a-4c5d-8e6f-7a8b9c0d1e2f
+                    opened_by_name: Dawit Bekele
+                    paid_cents: 0
+                    owed_cents: 45000
+                closed_unpaid:
+                  - visit_id: 8c9d0e1f-2a3b-4c4d-8e5f-6a7b8c9d0e1f
+                    table_name: Table 3
+                    opened_at: "2026-12-10T16:05:00Z"
+                    closed_at: "2026-12-10T17:40:00Z"
+                    closed_by: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    closed_by_name: Sara Haile
+                    owed_cents: 32000
+                people:
+                  - branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    staff_id: 8f9e0d1c-2b3a-4c5d-8e6f-7a8b9c0d1e2f
+                    name: Dawit Bekele
+                    role: waiter
+                    orders_confirmed: 38
+                    confirmed_cents: 920000
+                    average_confirm_seconds: 74
+                    tables_settled: 21
+                    called_again: 2
+                    payments: 24
+                    amount_cents: 951000
+                    tip_cents: 25000
+                    cash_cents: 280000
+                    ratings: 9
+                    stars_average: 4.6
         default:
           $ref: "#/components/responses/Error"
 
@@ -3584,6 +3915,84 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Shift"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /shifts/{shift_id}/cash:
+    parameters:
+      - $ref: "#/components/parameters/ShiftID"
+    get:
+      tags: [reports]
+      operationId: getShiftCash
+      summary: The shift cash check
+      x-access-level: manager
+      description: |
+        For each person of the shift, the cash payments they took at the branch while the
+        shift was open (until now, for a shift still open), tips included, against the cash
+        they handed in. The people are those with tables in the shift, those who took cash
+        in it, and those whose cash was entered; by name.
+
+        A shift never opened has no cash: its list is empty.
+      responses:
+        "200":
+          description: The cash check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShiftCash"
+              example:
+                shift_id: 3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f
+                branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                state: closed
+                opened_at: "2026-12-10T12:00:00Z"
+                closed_at: "2026-12-10T20:00:00Z"
+                people:
+                  - staff_id: 8f9e0d1c-2b3a-4c5d-8e6f-7a8b9c0d1e2f
+                    name: Dawit Bekele
+                    payments: 9
+                    expected_cents: 280000
+                    tip_cents: 8000
+                    handed_in_cents: 275000
+                    difference_cents: -5000
+                    note: A 50 birr note short
+                    entered_by: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    entered_by_name: Sara Haile
+                    entered_at: "2026-12-10T20:05:00Z"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /shifts/{shift_id}/cash/{staff_id}:
+    parameters:
+      - $ref: "#/components/parameters/ShiftID"
+      - $ref: "#/components/parameters/StaffID"
+    put:
+      tags: [reports]
+      operationId: setShiftCash
+      summary: Enter the cash a waiter handed in
+      x-access-level: manager
+      description: |
+        Entering it again replaces it. It can be entered while the shift is open and after
+        it closed. A shift never opened answers 409 `conflict`; a person who is not of the
+        shift's branch, 404 `not_found`.
+
+        Logged as `cash.handed_in`, with the amount before and after, what was expected
+        then, and the note.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CashHandIn"
+            example:
+              handed_in_cents: 275000
+              note: A 50 birr note short
+      responses:
+        "200":
+          description: The person's line of the check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CashCheck"
         default:
           $ref: "#/components/responses/Error"
 
@@ -4837,6 +5246,149 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /reports/today:
+    get:
+      tags: [reports]
+      operationId: getCafeToday
+      summary: Every branch's day so far, and the total
+      x-access-level: owner
+      description: |
+        Live. Each branch switched on, by name, with its own day so far; the total adds
+        them up. `price_changes` counts the prices changed today
+        (`GET /reports/price-changes`).
+      responses:
+        "200":
+          description: Today, for every branch
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CafeToday"
+              example:
+                branches:
+                  - branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    branch_name: Bole
+                    day:
+                      date: "2026-12-11"
+                      ethiopian: "2019-04-02"
+                      starts_at: "2026-12-10T20:00:00Z"
+                      ends_at: "2026-12-11T20:00:00Z"
+                    totals:
+                      payments: 12
+                      taken_cents: 402000
+                      bank_cents: 260000
+                      cash_cents: 130000
+                      not_checked_cents: 12000
+                      tip_cents: 9000
+                      sales_cents: 393000
+                      rounding_cents: 0
+                      balanced: true
+                    open_tables: 5
+                    open_owed_cents: 151000
+                    closed_unpaid: 0
+                    closed_unpaid_cents: 0
+                    discount_cents: 0
+                    receipt_differences: 1
+                total:
+                  payments: 12
+                  taken_cents: 402000
+                  bank_cents: 260000
+                  cash_cents: 130000
+                  not_checked_cents: 12000
+                  tip_cents: 9000
+                  sales_cents: 393000
+                  rounding_cents: 0
+                  balanced: true
+                price_changes: 3
+        default:
+          $ref: "#/components/responses/Error"
+
+  /reports/staff:
+    get:
+      tags: [reports]
+      operationId: getStaffNumbers
+      summary: What each person did, over some days
+      x-access-level: owner
+      description: |
+        The people who did anything in the range, by branch and name, by the rules of the
+        waiter app's My day, with their stars. A person who moved branch has a line in
+        each.
+      parameters:
+        - $ref: "#/components/parameters/ReportBranch"
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+      responses:
+        "200":
+          description: Each person's numbers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffNumbers"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /reports/receipt-differences:
+    get:
+      tags: [reports]
+      operationId: listReceiptDifferences
+      summary: The printed receipts that differ from their order
+      x-access-level: owner
+      description: |
+        The printed receipts saved in the range whose total is not the order's, that have
+        no number, or whose total the waiter changed from the one the phone read. Oldest
+        first.
+      parameters:
+        - $ref: "#/components/parameters/ReportBranch"
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+      responses:
+        "200":
+          description: The receipts that differ
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceiptDifferenceList"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /reports/price-changes:
+    get:
+      tags: [reports]
+      operationId: listPriceChanges
+      summary: The prices changed, over some days
+      x-access-level: owner
+      description: |
+        Each price of an item, a size or an option that was changed in the range, newest
+        first, with who changed it: "3 price changes today". A new item is not a change.
+        A shared menu's change has no branch (`branch_id` is `null`): every branch that
+        serves the menu has it. Asked for one branch, the list holds that branch's own
+        menu's changes and those of the shared menu it serves.
+      parameters:
+        - $ref: "#/components/parameters/ReportBranch"
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+      responses:
+        "200":
+          description: The price changes, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PriceChangeList"
+              example:
+                changes:
+                  - audit_id: 8d7c6b5a-4f3e-4d2c-9b1a-0f9e8d7c6b5a
+                    at: "2026-12-11T07:49:04Z"
+                    branch_id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
+                    thing_type: menu_item
+                    thing_id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+                    item_name: Tibs
+                    part_name: null
+                    from_cents: 45000
+                    to_cents: 50000
+                    staff_id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                    staff_name: Sara Haile
+        default:
+          $ref: "#/components/responses/Error"
+
   /audit-log:
     get:
       tags: [audit]
@@ -4852,6 +5404,10 @@ paths:
 
         **It is read in pages.** An answer holds at most `limit` entries. When `next` is
         not `null`, send it back as `before` to get the entries before these.
+
+        **It can be filtered** (0.16.0) by branch, person, day and action. Send the same
+        filters with `before`. The days are midnight to midnight in Addis. `branch_id`
+        leaves out the changes that belong to no branch.
 
         The actions so far. New ones come with later phases, so a screen shows an action it
         does not know as a general change.
@@ -4891,9 +5447,16 @@ paths:
         | `ingredient.created`, `ingredient.updated` | `ingredient` | |
         | `recipe.set` | `menu_item`, `item_size` or `item_option` | A recipe was set. `details` holds its lines before and after |
         | `stock.entered` | `stock_entry` | A manager entered a delivery, a count or waste. `details` holds the kind, the note, and each line with its movement |
+        | `branch.closing_time_set` | `branch` | A manager set the time the branch's day ends. `details.closing_time` holds it before and after |
+        | `cash.handed_in` | `shift` | A manager entered the cash a waiter handed in at the end of a shift. `details` holds the waiter, the amount before and after, what was expected then, and the note |
       parameters:
         - $ref: "#/components/parameters/AuditLimit"
         - $ref: "#/components/parameters/AuditBefore"
+        - $ref: "#/components/parameters/AuditBranch"
+        - $ref: "#/components/parameters/AuditStaff"
+        - $ref: "#/components/parameters/AuditFrom"
+        - $ref: "#/components/parameters/AuditTo"
+        - $ref: "#/components/parameters/AuditAction"
       responses:
         "200":
           description: One page of the log
@@ -4940,13 +5503,17 @@ paths:
       x-access-level: manager
       description: |
         The changes that belong to the branch, newest first. It is read in pages, and has
-        the same actions, as `GET /audit-log`.
+        the same actions and filters, as `GET /audit-log`.
 
         A manager reads the log of their own branch. Changes that belong to no branch are
         not in it.
       parameters:
         - $ref: "#/components/parameters/AuditLimit"
         - $ref: "#/components/parameters/AuditBefore"
+        - $ref: "#/components/parameters/AuditStaff"
+        - $ref: "#/components/parameters/AuditFrom"
+        - $ref: "#/components/parameters/AuditTo"
+        - $ref: "#/components/parameters/AuditAction"
       responses:
         "200":
           description: One page of the branch's log
@@ -5605,6 +6172,83 @@ components:
       schema:
         type: string
         maxLength: 200
+    ReportDate:
+      name: date
+      in: path
+      required: true
+      description: The branch's day, by its date (`YYYY-MM-DD`, Gregorian)
+      schema:
+        type: string
+        format: date
+    ReportFrom:
+      name: from
+      in: query
+      required: false
+      description: The first day of the range, included. Left out, the day in progress.
+      schema:
+        type: string
+        format: date
+    ReportTo:
+      name: to
+      in: query
+      required: false
+      description: |
+        The last day of the range, included. Left out, the day in progress. At most 366
+        days after `from`.
+      schema:
+        type: string
+        format: date
+    ReportBranch:
+      name: branch_id
+      in: query
+      required: false
+      description: Only this branch. Left out, every branch.
+      schema:
+        type: string
+        format: uuid
+    AuditBranch:
+      name: branch_id
+      in: query
+      required: false
+      description: Only the changes of this branch
+      schema:
+        type: string
+        format: uuid
+    AuditStaff:
+      name: staff_id
+      in: query
+      required: false
+      description: Only the changes this person made
+      schema:
+        type: string
+        format: uuid
+    AuditFrom:
+      name: from
+      in: query
+      required: false
+      description: Only the changes from this day on, midnight in Addis
+      schema:
+        type: string
+        format: date
+    AuditTo:
+      name: to
+      in: query
+      required: false
+      description: Only the changes up to the end of this day, midnight in Addis
+      schema:
+        type: string
+        format: date
+    AuditAction:
+      name: action
+      in: query
+      required: false
+      description: |
+        Only this action (`menu_item.updated`), or every action of a kind: `menu_item` is
+        each action that starts `menu_item.`.
+      schema:
+        type: string
+        maxLength: 80
+        pattern: "^[a-z_]+(\\.[a-z_]+)?$"
     StickerCode:
       name: sticker_code
       in: path
@@ -5829,7 +6473,7 @@ components:
     Branch:
       type: object
       additionalProperties: false
-      required: [id, name, address, active]
+      required: [id, name, address, active, closing_time]
       properties:
         id:
           type: string
@@ -5842,6 +6486,13 @@ components:
         active:
           type: boolean
           description: "`false` when the branch has been switched off"
+        closing_time:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          description: |
+            When the branch's day ends, `HH:MM` in Addis time (0.16.0). Before `12:00` is
+            the next morning. `00:00`, midnight, until a manager sets it.
+          example: "23:00"
 
     BranchList:
       type: object
@@ -9818,6 +10469,613 @@ components:
           type: integer
           minimum: 0
 
+    # --- Reports (phase 5) -----------------------------------------------------
+
+    ClosingTimeSet:
+      type: object
+      additionalProperties: false
+      required: [closing_time]
+      properties:
+        closing_time:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          description: "`HH:MM` in Addis time. Before `12:00` is the next morning."
+
+    ReportDay:
+      type: object
+      additionalProperties: false
+      required: [date, ethiopian, starts_at, ends_at]
+      description: One day of a branch, from the closing time before to its own (point 24)
+      properties:
+        date:
+          type: string
+          format: date
+          description: The day's date, Gregorian
+        ethiopian:
+          type: string
+          pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          description: The same date in the Ethiopian calendar, year-month-day; month 13 is Pagume
+          example: "2019-04-02"
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+          description: The closing time that ends it; for the day in progress, the one ahead
+
+    MoneyTotals:
+      type: object
+      additionalProperties: false
+      required: [payments, taken_cents, bank_cents, cash_cents, not_checked_cents, tip_cents, sales_cents, rounding_cents, balanced]
+      description: |
+        The money taken, which balances: `taken_cents` is `bank_cents + cash_cents +
+        not_checked_cents`, and `taken_cents - tip_cents` is `sales_cents`.
+      properties:
+        payments:
+          type: integer
+          minimum: 0
+        taken_cents:
+          type: integer
+          format: int64
+          description: All the money taken, every way
+        bank_cents:
+          type: integer
+          format: int64
+          description: Bank-checked
+        cash_cents:
+          type: integer
+          format: int64
+        not_checked_cents:
+          type: integer
+          format: int64
+        tip_cents:
+          type: integer
+          format: int64
+        sales_cents:
+          type: integer
+          format: int64
+          description: The sales parts and the rounding of the payments
+        rounding_cents:
+          type: integer
+          format: int64
+          description: The rounding inside `sales_cents`
+        balanced:
+          type: boolean
+          description: "`false` would mean a payment was lost or counted twice"
+
+    ReportMoneyLine:
+      type: object
+      additionalProperties: false
+      required: [kind, bank, into_bank, payments, amount_cents, tip_cents, sales_cents, rounding_cents]
+      description: The money taken one way, at one bank or wallet
+      properties:
+        kind:
+          $ref: "#/components/schemas/PaymentKind"
+        bank:
+          type: string
+          nullable: true
+          description: The code of the bank or wallet it came from; `null` for cash, and for not checked without one
+        into_bank:
+          type: string
+          nullable: true
+          description: "`bank_checked`: the cafe's bank it reached, when it is not `bank`. `null` otherwise"
+        payments:
+          type: integer
+          minimum: 1
+        amount_cents:
+          type: integer
+          format: int64
+          description: All of it, the tips included
+        tip_cents:
+          type: integer
+          format: int64
+        sales_cents:
+          type: integer
+          format: int64
+          description: "`amount_cents - tip_cents`: the sales parts and the rounding"
+        rounding_cents:
+          type: integer
+          format: int64
+
+    ReportDiscount:
+      type: object
+      additionalProperties: false
+      required: [id, visit_id, table_name, order_item_id, item_name, amount_cents, percent, reason, given_by, given_by_name, asked_by, asked_by_name, given_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        visit_id:
+          type: string
+          format: uuid
+        table_name:
+          type: string
+        order_item_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: "`null` for a discount on the whole visit"
+        item_name:
+          type: string
+          nullable: true
+        amount_cents:
+          type: integer
+          format: int64
+        percent:
+          type: integer
+          nullable: true
+          description: The percent it was given as; `null` for an amount
+        reason:
+          type: string
+        given_by:
+          type: string
+          format: uuid
+        given_by_name:
+          type: string
+        asked_by:
+          type: string
+          format: uuid
+          description: The waiter who asked for it, or the giver
+        asked_by_name:
+          type: string
+        given_at:
+          type: string
+          format: date-time
+
+    ReceiptDifference:
+      type: object
+      additionalProperties: false
+      required: [visit_id, branch_id, table_name, visit_state, number, total_cents, order_cents, difference_cents, edited, saved_by, saved_by_name, saved_at]
+      description: |
+        A printed receipt that differs from its order: a total that is not the order's, no
+        number, or a total the waiter changed from the one the phone read.
+      properties:
+        visit_id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        table_name:
+          type: string
+        visit_state:
+          $ref: "#/components/schemas/VisitState"
+        number:
+          type: string
+          description: Empty when the receipt has no number
+        total_cents:
+          type: integer
+          format: int64
+          description: The receipt's total
+        order_cents:
+          type: integer
+          format: int64
+          description: What the order came to
+        difference_cents:
+          type: integer
+          format: int64
+          description: "`total_cents - order_cents`: below 0 when the receipt is less"
+        edited:
+          type: boolean
+          description: The waiter changed the total the phone read
+        saved_by:
+          type: string
+          format: uuid
+        saved_by_name:
+          type: string
+        saved_at:
+          type: string
+          format: date-time
+
+    ReceiptDifferenceList:
+      type: object
+      additionalProperties: false
+      required: [receipts]
+      properties:
+        receipts:
+          type: array
+          description: Oldest first
+          items:
+            $ref: "#/components/schemas/ReceiptDifference"
+
+    ReportOpenTable:
+      type: object
+      additionalProperties: false
+      required: [visit_id, table_name, table_number, opened_at, bill_asked_at, opened_by, opened_by_name, paid_cents, owed_cents]
+      description: A table still open at the end of the day (or now, for the day in progress)
+      properties:
+        visit_id:
+          type: string
+          format: uuid
+        table_name:
+          type: string
+        table_number:
+          type: integer
+        opened_at:
+          type: string
+          format: date-time
+        bill_asked_at:
+          type: string
+          format: date-time
+          nullable: true
+        opened_by:
+          type: string
+          format: uuid
+        opened_by_name:
+          type: string
+        paid_cents:
+          type: integer
+          format: int64
+          description: What it had paid by then; counted in the day's sales
+        owed_cents:
+          type: integer
+          format: int64
+          description: What it still owed then
+
+    ReportUnpaidTable:
+      type: object
+      additionalProperties: false
+      required: [visit_id, table_name, opened_at, closed_at, closed_by, closed_by_name, owed_cents]
+      description: A visit closed unpaid in the day
+      properties:
+        visit_id:
+          type: string
+          format: uuid
+        table_name:
+          type: string
+        opened_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: string
+          format: date-time
+        closed_by:
+          type: string
+          format: uuid
+        closed_by_name:
+          type: string
+        owed_cents:
+          type: integer
+          format: int64
+          description: What it still owed when it was closed
+
+    PersonNumbers:
+      type: object
+      additionalProperties: false
+      required: [branch_id, staff_id, name, role, orders_confirmed, confirmed_cents, average_confirm_seconds, tables_settled, called_again, payments, amount_cents, tip_cents, cash_cents, ratings, stars_average]
+      description: What one person did in a branch, by the rules of the waiter app's My day
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+        staff_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        orders_confirmed:
+          type: integer
+        confirmed_cents:
+          type: integer
+          format: int64
+          description: The worth of the confirmed items of the orders they confirmed (My day's sales)
+        average_confirm_seconds:
+          type: integer
+          description: How long guests' orders waited for them; 0 with none
+        tables_settled:
+          type: integer
+          description: The visits their payments settled
+        called_again:
+          type: integer
+          description: How often a guest had to call them a second time
+        payments:
+          type: integer
+        amount_cents:
+          type: integer
+          format: int64
+          description: All the money they took, every way, the tips included
+        tip_cents:
+          type: integer
+          format: int64
+        cash_cents:
+          type: integer
+          format: int64
+          description: The cash they took, the tips included
+        ratings:
+          type: integer
+          minimum: 0
+          description: The guests' stars they were given
+        stars_average:
+          type: number
+          nullable: true
+          minimum: 1
+          maximum: 5
+          description: To one decimal; `null` with no rating
+
+    NightReport:
+      type: object
+      additionalProperties: false
+      required: [branch_id, branch_name, day, final, produced_at, totals, money, discounts, receipt_differences, open_tables, closed_unpaid, people]
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+        branch_name:
+          type: string
+        day:
+          $ref: "#/components/schemas/ReportDay"
+        final:
+          type: boolean
+          description: "`true` for the kept report of a day that ended; `false` for the day so far"
+        produced_at:
+          type: string
+          format: date-time
+        totals:
+          $ref: "#/components/schemas/MoneyTotals"
+        money:
+          type: array
+          description: By way, then bank
+          items:
+            $ref: "#/components/schemas/ReportMoneyLine"
+        discounts:
+          type: array
+          description: Oldest first
+          items:
+            $ref: "#/components/schemas/ReportDiscount"
+        receipt_differences:
+          type: array
+          description: Oldest first
+          items:
+            $ref: "#/components/schemas/ReceiptDifference"
+        open_tables:
+          type: array
+          description: By table
+          items:
+            $ref: "#/components/schemas/ReportOpenTable"
+        closed_unpaid:
+          type: array
+          description: Oldest first
+          items:
+            $ref: "#/components/schemas/ReportUnpaidTable"
+        people:
+          type: array
+          description: Those who did anything in the day, by name
+          items:
+            $ref: "#/components/schemas/PersonNumbers"
+
+    NightReportSummary:
+      type: object
+      additionalProperties: false
+      required: [day, produced_at, totals]
+      properties:
+        day:
+          $ref: "#/components/schemas/ReportDay"
+        produced_at:
+          type: string
+          format: date-time
+        totals:
+          $ref: "#/components/schemas/MoneyTotals"
+
+    NightReportList:
+      type: object
+      additionalProperties: false
+      required: [reports]
+      properties:
+        reports:
+          type: array
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/NightReportSummary"
+
+    BranchToday:
+      type: object
+      additionalProperties: false
+      required: [branch_id, branch_name, day, totals, open_tables, open_owed_cents, closed_unpaid, closed_unpaid_cents, discount_cents, receipt_differences]
+      properties:
+        branch_id:
+          type: string
+          format: uuid
+        branch_name:
+          type: string
+        day:
+          $ref: "#/components/schemas/ReportDay"
+        totals:
+          $ref: "#/components/schemas/MoneyTotals"
+        open_tables:
+          type: integer
+          description: The tables open now
+        open_owed_cents:
+          type: integer
+          format: int64
+          description: What they still owe
+        closed_unpaid:
+          type: integer
+        closed_unpaid_cents:
+          type: integer
+          format: int64
+          description: What they owed when they were closed
+        discount_cents:
+          type: integer
+          format: int64
+        receipt_differences:
+          type: integer
+
+    CafeToday:
+      type: object
+      additionalProperties: false
+      required: [branches, total, price_changes]
+      properties:
+        branches:
+          type: array
+          description: Each branch switched on, by name
+          items:
+            $ref: "#/components/schemas/BranchToday"
+        total:
+          $ref: "#/components/schemas/MoneyTotals"
+        price_changes:
+          type: integer
+          description: The prices changed today, in any branch or shared menu
+
+    StaffNumbers:
+      type: object
+      additionalProperties: false
+      required: [from, to, people]
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        people:
+          type: array
+          description: By branch, then name
+          items:
+            $ref: "#/components/schemas/PersonNumbers"
+
+    PriceChange:
+      type: object
+      additionalProperties: false
+      required: [audit_id, at, branch_id, thing_type, thing_id, item_name, part_name, from_cents, to_cents, staff_id, staff_name]
+      properties:
+        audit_id:
+          type: string
+          format: uuid
+          description: The log entry of the change
+        at:
+          type: string
+          format: date-time
+        branch_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: "`null` for a shared menu"
+        thing_type:
+          type: string
+          enum: [menu_item, item_size, item_option]
+        thing_id:
+          type: string
+          format: uuid
+        item_name:
+          type: string
+          description: The item's name then
+        part_name:
+          type: string
+          nullable: true
+          description: The size's or the option's name; `null` for the item's own price
+        from_cents:
+          type: integer
+          format: int64
+        to_cents:
+          type: integer
+          format: int64
+        staff_id:
+          type: string
+          format: uuid
+        staff_name:
+          type: string
+
+    PriceChangeList:
+      type: object
+      additionalProperties: false
+      required: [changes]
+      properties:
+        changes:
+          type: array
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/PriceChange"
+
+    ShiftCash:
+      type: object
+      additionalProperties: false
+      required: [shift_id, branch_id, state, opened_at, closed_at, people]
+      properties:
+        shift_id:
+          type: string
+          format: uuid
+        branch_id:
+          type: string
+          format: uuid
+        state:
+          $ref: "#/components/schemas/ShiftState"
+        opened_at:
+          type: string
+          format: date-time
+          nullable: true
+        closed_at:
+          type: string
+          format: date-time
+          nullable: true
+        people:
+          type: array
+          description: By name
+          items:
+            $ref: "#/components/schemas/CashCheck"
+
+    CashCheck:
+      type: object
+      additionalProperties: false
+      required: [staff_id, name, payments, expected_cents, tip_cents, handed_in_cents, difference_cents, note, entered_by, entered_by_name, entered_at]
+      properties:
+        staff_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        payments:
+          type: integer
+          description: The cash payments they took in the shift
+        expected_cents:
+          type: integer
+          format: int64
+          description: The cash those payments took, the tips included
+        tip_cents:
+          type: integer
+          format: int64
+          description: The tips inside `expected_cents`
+        handed_in_cents:
+          type: integer
+          format: int64
+          nullable: true
+          description: "`null` until it is entered"
+        difference_cents:
+          type: integer
+          format: int64
+          nullable: true
+          description: "`handed_in_cents - expected_cents`: below 0 when cash is missing. `null` until it is entered"
+        note:
+          type: string
+          description: Empty when none was entered
+        entered_by:
+          type: string
+          format: uuid
+          nullable: true
+        entered_by_name:
+          type: string
+          nullable: true
+        entered_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    CashHandIn:
+      type: object
+      additionalProperties: false
+      required: [handed_in_cents]
+      properties:
+        handed_in_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000000
+        note:
+          type: string
+          maxLength: 200
+          description: Left out means empty
     # --- Errors --------------------------------------------------------------
 
     # Named ErrorResponse, not Error: Dart and TypeScript both have their own Error.

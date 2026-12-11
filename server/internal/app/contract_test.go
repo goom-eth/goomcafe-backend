@@ -24,7 +24,18 @@ import (
 // endpoint to the contract, and remove it in the one that builds it. The
 // test below fails if a built endpoint is still listed here.
 var notBuiltYet = []string{
-	// The phase 4 contract: stock and ratings (B5).
+	// The phase 5 contract: the night report, the cash check and the
+	// owner's numbers (GOO-57).
+	"PUT /api/v1/branches/{branch_id}/closing-time",
+	"GET /api/v1/branches/{branch_id}/today",
+	"GET /api/v1/branches/{branch_id}/night-reports",
+	"GET /api/v1/branches/{branch_id}/night-reports/{date}",
+	"GET /api/v1/shifts/{shift_id}/cash",
+	"PUT /api/v1/shifts/{shift_id}/cash/{staff_id}",
+	"GET /api/v1/reports/today",
+	"GET /api/v1/reports/staff",
+	"GET /api/v1/reports/receipt-differences",
+	"GET /api/v1/reports/price-changes",
 }
 
 var (
