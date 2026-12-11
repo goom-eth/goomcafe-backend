@@ -35,7 +35,8 @@ server/
 │   │   ├── ratelimit/     limits per address, slowing down wrong tries; the client's address behind Caddy
 │   │   ├── photos/        the menu's photos on disk: checked by their content, stored, served at /photos/
 │   │   ├── jobs/          the background jobs: each runs every so often, from start to stop
-│   │   └── phone/         Ethiopian mobile numbers, in one form
+│   │   ├── phone/         Ethiopian mobile numbers, in one form
+│   │   └── ethiopian/     a Gregorian date in the Ethiopian calendar
 │   ├── system/            /healthz, /readyz, /api/v1/meta; also the model of a feature package
 │   ├── auth/              the two logins, the token or a page's cookie, the check on every request; a waiter's phone
 │   ├── devices/           the waiters' phones: one-time join codes, joining, removing
@@ -51,9 +52,9 @@ server/
 │   ├── buzz/              what buzzes a waiter's phone: settings, push tokens, the buzzes read from the events, the relay client
 │   ├── ratings/           the guests' stars for a visit and thumbs for their dishes, once settled; each waiter's stars, each dish's thumbs
 │   ├── stock/             each branch's ingredients, the recipes of its menu, the stock's movements (orders, deliveries, counts, waste) and its warnings
-│   ├── reports/           the report queries, read only: the money by way and bank, what each person did, discounts, printed receipts that differ, tables closed unpaid or open
+│   ├── reports/           the report queries: the money by way and bank, what each person did, discounts, printed receipts that differ, tables closed unpaid or open; each branch's days, the night report made at the closing time and kept, the day so far
 │   ├── yeardata/          a year of a cafe's service, made for tests: the report queries are timed on it
-│   └── cafe/              the cafe and its branches; also the model of a feature's queries
+│   └── cafe/              the cafe and its branches, and each one's closing time; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand
 │       └── cafedb/        the Go for it, written by sqlc; never edited
 ├── migrations/            the schema: numbered SQL files, built into the program

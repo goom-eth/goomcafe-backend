@@ -1,7 +1,10 @@
 package cafe
 
 import (
+	"fmt"
 	"net/http"
+	"regexp"
+	"strconv"
 
 	"github.com/google/uuid"
 
@@ -21,6 +24,8 @@ type Branch struct {
 	Name    string    `json:"name"`
 	Address string    `json:"address"`
 	Active  bool      `json:"active"`
+	// ClosingTime ends the branch's day: "HH:MM", Addis time (point 24).
+	ClosingTime string `json:"closing_time"`
 }
 
 // BranchList matches the BranchList schema in the contract.
@@ -40,7 +45,71 @@ type BranchNameList struct {
 }
 
 func branchOf(b cafedb.Branch) Branch {
-	return Branch{ID: b.ID, Name: b.Name, Address: b.Address, Active: b.Active}
+	return Branch{ID: b.ID, Name: b.Name, Address: b.Address, Active: b.Active, ClosingTime: clockTime(b.ClosingMinute)}
+}
+
+// clockTime is minutes after midnight as "HH:MM".
+func clockTime(minute int16) string {
+	return fmt.Sprintf("%02d:%02d", minute/60, minute%60)
+}
+
+// closingTime is "HH:MM", from 00:00 to 23:59.
+var closingTime = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+type closingTimeSet struct {
+	ClosingTime string `json:"closing_time"`
+}
+
+// setClosingTime is PUT /branches/{branch_id}/closing-time: the time the
+// branch's day ends, from the day in progress on. The night report
+// (package reports) reads it; a day that has ended keeps its own end.
+func (h *handlers) setClosingTime(w http.ResponseWriter, r *http.Request) error {
+	id, err := access.PathID(r, "branch_id")
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	if err := access.RequireBranch(ctx, id); err != nil {
+		return err
+	}
+	var req closingTimeSet
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		return err
+	}
+	var v valid.Fields
+	v.Match("closing_time", req.ClosingTime, closingTime, "a time from 00:00 to 23:59")
+	if err := v.Err(); err != nil {
+		return err
+	}
+	hours, _ := strconv.Atoi(req.ClosingTime[:2])
+	minutes, _ := strconv.Atoi(req.ClosingTime[3:])
+
+	var b cafedb.Branch
+	err = h.db.InTx(ctx, func(tx db.Tx) error {
+		q := cafedb.New(tx)
+		old, err := q.GetBranchForUpdate(ctx, id)
+		if db.IsNoRows(err) {
+			return apierr.NotFound("There is no such branch.")
+		}
+		if err != nil {
+			return err
+		}
+		b, err = q.SetClosingMinute(ctx, cafedb.SetClosingMinuteParams{ID: id, ClosingMinute: int16(hours*60 + minutes)})
+		if err != nil {
+			return err
+		}
+		return h.audit.Record(ctx, tx, audit.Entry{
+			Action:    actionClosingTime,
+			ThingType: thingBranch,
+			ThingID:   b.ID,
+			BranchID:  b.ID,
+			Details:   audit.Details{}.Change("closing_time", clockTime(old.ClosingMinute), clockTime(b.ClosingMinute)),
+		})
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, branchOf(b))
 }
 
 // listBranches answers with the branches the caller works for: every branch

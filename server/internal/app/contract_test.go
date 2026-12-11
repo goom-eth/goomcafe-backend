@@ -25,11 +25,7 @@ import (
 // test below fails if a built endpoint is still listed here.
 var notBuiltYet = []string{
 	// The phase 5 contract: the night report, the cash check and the
-	// owner's numbers (GOO-57).
-	"PUT /api/v1/branches/{branch_id}/closing-time",
-	"GET /api/v1/branches/{branch_id}/today",
-	"GET /api/v1/branches/{branch_id}/night-reports",
-	"GET /api/v1/branches/{branch_id}/night-reports/{date}",
+	// owner's numbers (GOO-57). The night report is GOO-62's.
 	"GET /api/v1/shifts/{shift_id}/cash",
 	"PUT /api/v1/shifts/{shift_id}/cash/{staff_id}",
 	"GET /api/v1/reports/today",

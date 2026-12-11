@@ -11,12 +11,13 @@ import (
 )
 
 type Branch struct {
-	ID        uuid.UUID
-	Name      string
-	Address   string
-	Active    bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID            uuid.UUID
+	Name          string
+	Address       string
+	Active        bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	ClosingMinute int16
 }
 
 type Cafe struct {

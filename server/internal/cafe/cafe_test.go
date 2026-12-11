@@ -66,10 +66,10 @@ func TestListBranches(t *testing.T) {
 	if got, want := names(all), []string{"Bole", "Kazanchis", "piassa"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the owner gets %v, want %v", got, want)
 	}
-	if want := (cafe.Branch{ID: bole, Name: "Bole", Address: "Bole road, next to the stadium", Active: true}); all[0] != want {
+	if want := (cafe.Branch{ID: bole, Name: "Bole", Address: "Bole road, next to the stadium", Active: true, ClosingTime: "00:00"}); all[0] != want {
 		t.Errorf("Bole = %+v, want %+v", all[0], want)
 	}
-	if want := (cafe.Branch{ID: piassa, Name: "piassa", Address: "", Active: false}); all[2] != want {
+	if want := (cafe.Branch{ID: piassa, Name: "piassa", Address: "", Active: false, ClosingTime: "00:00"}); all[2] != want {
 		t.Errorf("the switched-off branch = %+v, want %+v", all[2], want)
 	}
 
@@ -130,7 +130,7 @@ func TestListBranchesAnswersExactlyTheContract(t *testing.T) {
 		fields = append(fields, name)
 	}
 	sort.Strings(fields)
-	if want := []string{"active", "address", "id", "name"}; !reflect.DeepEqual(fields, want) {
+	if want := []string{"active", "address", "closing_time", "id", "name"}; !reflect.DeepEqual(fields, want) {
 		t.Errorf("a branch has the fields %v, want %v", fields, want)
 	}
 	if got := rr.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {

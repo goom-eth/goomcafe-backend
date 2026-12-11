@@ -14,7 +14,7 @@ import (
 const createBranch = `-- name: CreateBranch :one
 INSERT INTO branches (name, address)
 VALUES ($1, $2)
-RETURNING id, name, address, active, created_at, updated_at
+RETURNING id, name, address, active, created_at, updated_at, closing_minute
 `
 
 type CreateBranchParams struct {
@@ -33,12 +33,13 @@ func (q *Queries) CreateBranch(ctx context.Context, arg CreateBranchParams) (Bra
 		&i.Active,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ClosingMinute,
 	)
 	return i, err
 }
 
 const getBranch = `-- name: GetBranch :one
-SELECT id, name, address, active, created_at, updated_at
+SELECT id, name, address, active, created_at, updated_at, closing_minute
 FROM branches
 WHERE id = $1
 `
@@ -53,12 +54,13 @@ func (q *Queries) GetBranch(ctx context.Context, id uuid.UUID) (Branch, error) {
 		&i.Active,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ClosingMinute,
 	)
 	return i, err
 }
 
 const getBranchForUpdate = `-- name: GetBranchForUpdate :one
-SELECT id, name, address, active, created_at, updated_at
+SELECT id, name, address, active, created_at, updated_at, closing_minute
 FROM branches
 WHERE id = $1
 FOR UPDATE
@@ -74,6 +76,7 @@ func (q *Queries) GetBranchForUpdate(ctx context.Context, id uuid.UUID) (Branch,
 		&i.Active,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ClosingMinute,
 	)
 	return i, err
 }
@@ -158,7 +161,7 @@ func (q *Queries) ListActiveBranchNames(ctx context.Context) ([]ListActiveBranch
 }
 
 const listBranches = `-- name: ListBranches :many
-SELECT id, name, address, active, created_at, updated_at
+SELECT id, name, address, active, created_at, updated_at, closing_minute
 FROM branches
 ORDER BY lower(name)
 `
@@ -180,6 +183,7 @@ func (q *Queries) ListBranches(ctx context.Context) ([]Branch, error) {
 			&i.Active,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ClosingMinute,
 		); err != nil {
 			return nil, err
 		}
@@ -191,13 +195,41 @@ func (q *Queries) ListBranches(ctx context.Context) ([]Branch, error) {
 	return items, nil
 }
 
+const setClosingMinute = `-- name: SetClosingMinute :one
+UPDATE branches
+SET closing_minute = $1
+WHERE id = $2
+RETURNING id, name, address, active, created_at, updated_at, closing_minute
+`
+
+type SetClosingMinuteParams struct {
+	ClosingMinute int16
+	ID            uuid.UUID
+}
+
+// The closing time, in minutes after midnight, Addis time.
+func (q *Queries) SetClosingMinute(ctx context.Context, arg SetClosingMinuteParams) (Branch, error) {
+	row := q.db.QueryRow(ctx, setClosingMinute, arg.ClosingMinute, arg.ID)
+	var i Branch
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Address,
+		&i.Active,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ClosingMinute,
+	)
+	return i, err
+}
+
 const updateBranch = `-- name: UpdateBranch :one
 UPDATE branches
 SET name    = $1,
     address = $2,
     active  = $3
 WHERE id = $4
-RETURNING id, name, address, active, created_at, updated_at
+RETURNING id, name, address, active, created_at, updated_at, closing_minute
 `
 
 type UpdateBranchParams struct {
@@ -223,6 +255,7 @@ func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Bra
 		&i.Active,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ClosingMinute,
 	)
 	return i, err
 }

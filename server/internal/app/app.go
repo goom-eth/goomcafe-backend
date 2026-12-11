@@ -34,6 +34,7 @@ import (
 	"goomcafe.et/server/internal/platform/jobs"
 	"goomcafe.et/server/internal/platform/photos"
 	"goomcafe.et/server/internal/platform/secretbox"
+	"goomcafe.et/server/internal/reports"
 	"goomcafe.et/server/internal/service"
 	"goomcafe.et/server/internal/stock"
 	"goomcafe.et/server/internal/system"
@@ -77,6 +78,7 @@ type App struct {
 	banks    *banks.Banks
 	payments *payments.Payments
 	stock    *stock.Stock
+	reports  *reports.Reports
 	jobs     *jobs.Runner
 	health   *system.Health
 	api      *access.Router
@@ -140,6 +142,10 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	a.payments = payments.New(a.db, a.audit, a.events, a.service, a.auth, partner, a.log, a.clock)
 	a.service.UseBills(bills{a.payments})
 	a.jobs.Add(jobs.Job{Name: "payments.forget_names", Every: payments.ForgetNamesEvery, Run: a.payments.ForgetNames})
+	// The night reports, made at each branch's closing time, ask paying
+	// what the tables owe.
+	a.reports = reports.New(a.db, reportBills{a.payments}, a.clock)
+	a.jobs.Add(jobs.Job{Name: "reports.night", Every: reports.MakeEvery, Run: a.reports.MakeDue})
 	if partner != nil {
 		a.jobs.Add(jobs.Job{Name: "banks.refresh", Every: banks.RefreshEvery, Run: a.banks.Refresh})
 		a.jobs.Add(jobs.Job{Name: "banks.send_accounts", Every: banks.SendEvery, Run: a.banks.SendAccounts})

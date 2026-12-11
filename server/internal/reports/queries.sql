@@ -152,3 +152,56 @@ WHERE v.branch_id = ANY (@branch_ids::uuid[])
   AND tstzrange(v.opened_at, CASE WHEN v.closed_at < v.opened_at THEN v.opened_at ELSE v.closed_at END, '[)')
       @> @at::timestamptz
 ORDER BY v.branch_id, t.number, v.opened_at;
+
+-- name: Stars :many
+-- The guests' stars given in the time, to each person they were credited
+-- to (ratings.waiter_id), by branch and name.
+SELECT r.branch_id, s.id AS staff_id, s.name, s.role,
+       count(*)::integer AS ratings, avg(r.stars)::float8 AS stars_average
+FROM ratings r
+JOIN staff s ON s.id = r.waiter_id
+WHERE r.branch_id = ANY (@branch_ids::uuid[])
+  AND r.rated_at >= @since::timestamptz AND r.rated_at < @until::timestamptz
+GROUP BY r.branch_id, s.id, s.name, s.role
+ORDER BY r.branch_id, s.name, s.id;
+
+-- name: DayBranch :one
+-- What a branch's days are made from: its closing time, and when it was
+-- made, which is in its first day.
+SELECT id, name, active, closing_minute, created_at
+FROM branches
+WHERE id = $1;
+
+-- name: ActiveBranches :many
+-- The branches switched on: those whose nights are reported.
+SELECT id
+FROM branches
+WHERE active
+ORDER BY id;
+
+-- name: LastNightReport :one
+-- The branch's newest night report: its day, and where it ended.
+SELECT day, ends_at
+FROM night_reports
+WHERE branch_id = $1
+ORDER BY day DESC
+LIMIT 1;
+
+-- name: AddNightReport :exec
+-- A report already made for the day stays: made again, it is the same.
+INSERT INTO night_reports (branch_id, day, starts_at, ends_at, produced_at, report)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (branch_id, day) DO NOTHING;
+
+-- name: GetNightReport :one
+SELECT report
+FROM night_reports
+WHERE branch_id = $1 AND day = $2;
+
+-- name: NightReports :many
+-- The branch's night reports of the days from first to last, newest first:
+-- each one's day and totals, as they were written.
+SELECT (report -> 'day')::text AS day, produced_at, (report -> 'totals')::text AS totals
+FROM night_reports
+WHERE branch_id = @branch_id AND day BETWEEN @first::date AND @last::date
+ORDER BY day DESC;

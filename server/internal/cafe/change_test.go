@@ -292,7 +292,7 @@ func TestChangeABranchAndSwitchItOff(t *testing.T) {
 	}
 	var b cafe.Branch
 	a.decode(t, &b)
-	if b != (cafe.Branch{ID: w.piassa, Name: "Piassa Arada", Address: "", Active: false}) {
+	if b != (cafe.Branch{ID: w.piassa, Name: "Piassa Arada", Address: "", Active: false, ClosingTime: "00:00"}) {
 		t.Errorf("branch = %+v", b)
 	}
 
@@ -342,5 +342,65 @@ func TestBranchChangesAreChecked(t *testing.T) {
 	}
 	if a := w.do(w.owner, "POST", "/branches", map[string]any{"name": ""}); a.status != 422 || a.fields()["name"] != "required" {
 		t.Errorf("a branch with no name: %d %v", a.status, a.fields())
+	}
+}
+
+func TestSetTheClosingTime(t *testing.T) {
+	w := newWorld(t)
+	path := "/branches/" + w.bole.String() + "/closing-time"
+	a := w.do(w.manager, "PUT", path, map[string]any{"closing_time": "23:30"})
+	if a.status != 200 {
+		t.Fatalf("%d %s", a.status, a.body)
+	}
+	var b cafe.Branch
+	a.decode(t, &b)
+	if b != (cafe.Branch{ID: w.bole, Name: "Bole", Active: true, ClosingTime: "23:30"}) {
+		t.Errorf("branch = %+v", b)
+	}
+	e := w.entries()
+	if len(e) != 1 || e[0].Action != "branch.closing_time_set" || e[0].StaffID != w.manager.StaffID ||
+		*e[0].BranchID != w.bole || e[0].Thing != "branch" || *e[0].ThingID != w.bole {
+		t.Fatalf("entries = %+v", e)
+	}
+	if want := map[string]any{"closing_time": change("00:00", "23:30")}; !reflect.DeepEqual(e[0].Details, want) {
+		t.Errorf("details = %v", e[0].Details)
+	}
+
+	// A closing time after midnight, the next morning's.
+	w.do(w.owner, "PUT", path, map[string]any{"closing_time": "02:05"}).decode(t, &b)
+	if b.ClosingTime != "02:05" {
+		t.Errorf("closing time = %q, want 02:05", b.ClosingTime)
+	}
+	var all cafe.BranchList
+	w.do(w.owner, "GET", "/branches", nil).decode(t, &all)
+	if all.Branches[0].ClosingTime != "02:05" || all.Branches[1].ClosingTime != "00:00" {
+		t.Errorf("branches = %+v", all.Branches)
+	}
+}
+
+func TestClosingTimesAreChecked(t *testing.T) {
+	w := newWorld(t)
+	bole := "/branches/" + w.bole.String() + "/closing-time"
+	for _, c := range []struct {
+		who  *actor.Actor
+		path string
+		want int
+	}{
+		{w.waiter, bole, 403},
+		{w.manager, "/branches/" + w.piassa.String() + "/closing-time", 404},
+		{w.owner, "/branches/" + uuid.New().String() + "/closing-time", 404},
+	} {
+		if a := w.do(c.who, "PUT", c.path, map[string]any{"closing_time": "22:00"}); a.status != c.want {
+			t.Errorf("%s as %s: %d, want %d", c.path, c.who.Role, a.status, c.want)
+		}
+	}
+	for _, body := range []string{`{"closing_time": "24:00"}`, `{"closing_time": "7:00"}`, `{"closing_time": "22:60"}`, `{}`} {
+		a := w.do(w.manager, "PUT", bole, body)
+		if a.status != 422 || a.fields()["closing_time"] != "invalid" {
+			t.Errorf("%s: %d %v, want 422 closing_time invalid", body, a.status, a.fields())
+		}
+	}
+	if n := len(w.entries()); n != 0 {
+		t.Errorf("%d entries for refused changes", n)
 	}
 }

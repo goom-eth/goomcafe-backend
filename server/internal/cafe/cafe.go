@@ -38,6 +38,7 @@ const (
 	actionCafeUpdated   = "cafe.updated"
 	actionBranchCreated = "branch.created"
 	actionBranchUpdated = "branch.updated"
+	actionClosingTime   = "branch.closing_time_set"
 	thingBranch         = "branch"
 )
 
@@ -51,6 +52,7 @@ func Register(api *access.Router, database *db.DB, log *audit.Log) {
 	api.Get(access.Staff, "/branches", h.listBranches)
 	api.Post(access.Owner, "/branches", h.createBranch)
 	api.Patch(access.Owner, "/branches/{branch_id}", h.updateBranch)
+	api.Put(access.Manager, "/branches/{branch_id}/closing-time", h.setClosingTime)
 	api.Get(access.Manager, "/branch-names", h.listBranchNames)
 }
 

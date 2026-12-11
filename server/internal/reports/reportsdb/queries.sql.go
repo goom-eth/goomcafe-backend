@@ -10,7 +10,64 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const activeBranches = `-- name: ActiveBranches :many
+SELECT id
+FROM branches
+WHERE active
+ORDER BY id
+`
+
+// The branches switched on: those whose nights are reported.
+func (q *Queries) ActiveBranches(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, activeBranches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const addNightReport = `-- name: AddNightReport :exec
+INSERT INTO night_reports (branch_id, day, starts_at, ends_at, produced_at, report)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (branch_id, day) DO NOTHING
+`
+
+type AddNightReportParams struct {
+	BranchID   uuid.UUID
+	Day        pgtype.Date
+	StartsAt   time.Time
+	EndsAt     time.Time
+	ProducedAt time.Time
+	Report     []byte
+}
+
+// A report already made for the day stays: made again, it is the same.
+func (q *Queries) AddNightReport(ctx context.Context, arg AddNightReportParams) error {
+	_, err := q.db.Exec(ctx, addNightReport,
+		arg.BranchID,
+		arg.Day,
+		arg.StartsAt,
+		arg.EndsAt,
+		arg.ProducedAt,
+		arg.Report,
+	)
+	return err
+}
 
 const closedUnpaid = `-- name: ClosedUnpaid :many
 SELECT v.id AS visit_id, v.branch_id, t.name AS table_name, v.opened_at, v.closed_at,
@@ -67,6 +124,35 @@ func (q *Queries) ClosedUnpaid(ctx context.Context, arg ClosedUnpaidParams) ([]C
 		return nil, err
 	}
 	return items, nil
+}
+
+const dayBranch = `-- name: DayBranch :one
+SELECT id, name, active, closing_minute, created_at
+FROM branches
+WHERE id = $1
+`
+
+type DayBranchRow struct {
+	ID            uuid.UUID
+	Name          string
+	Active        bool
+	ClosingMinute int16
+	CreatedAt     time.Time
+}
+
+// What a branch's days are made from: its closing time, and when it was
+// made, which is in its first day.
+func (q *Queries) DayBranch(ctx context.Context, id uuid.UUID) (DayBranchRow, error) {
+	row := q.db.QueryRow(ctx, dayBranch, id)
+	var i DayBranchRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Active,
+		&i.ClosingMinute,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const discounts = `-- name: Discounts :many
@@ -145,6 +231,45 @@ func (q *Queries) Discounts(ctx context.Context, arg DiscountsParams) ([]Discoun
 	return items, nil
 }
 
+const getNightReport = `-- name: GetNightReport :one
+SELECT report
+FROM night_reports
+WHERE branch_id = $1 AND day = $2
+`
+
+type GetNightReportParams struct {
+	BranchID uuid.UUID
+	Day      pgtype.Date
+}
+
+func (q *Queries) GetNightReport(ctx context.Context, arg GetNightReportParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getNightReport, arg.BranchID, arg.Day)
+	var report []byte
+	err := row.Scan(&report)
+	return report, err
+}
+
+const lastNightReport = `-- name: LastNightReport :one
+SELECT day, ends_at
+FROM night_reports
+WHERE branch_id = $1
+ORDER BY day DESC
+LIMIT 1
+`
+
+type LastNightReportRow struct {
+	Day    pgtype.Date
+	EndsAt time.Time
+}
+
+// The branch's newest night report: its day, and where it ended.
+func (q *Queries) LastNightReport(ctx context.Context, branchID uuid.UUID) (LastNightReportRow, error) {
+	row := q.db.QueryRow(ctx, lastNightReport, branchID)
+	var i LastNightReportRow
+	err := row.Scan(&i.Day, &i.EndsAt)
+	return i, err
+}
+
 const money = `-- name: Money :many
 
 SELECT p.branch_id, p.kind, p.bank, p.into_bank,
@@ -212,6 +337,47 @@ func (q *Queries) Money(ctx context.Context, arg MoneyParams) ([]MoneyRow, error
 			&i.RoundingCents,
 			&i.TipCents,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nightReports = `-- name: NightReports :many
+SELECT (report -> 'day')::text AS day, produced_at, (report -> 'totals')::text AS totals
+FROM night_reports
+WHERE branch_id = $1 AND day BETWEEN $2::date AND $3::date
+ORDER BY day DESC
+`
+
+type NightReportsParams struct {
+	BranchID uuid.UUID
+	First    pgtype.Date
+	Last     pgtype.Date
+}
+
+type NightReportsRow struct {
+	Day        string
+	ProducedAt time.Time
+	Totals     string
+}
+
+// The branch's night reports of the days from first to last, newest first:
+// each one's day and totals, as they were written.
+func (q *Queries) NightReports(ctx context.Context, arg NightReportsParams) ([]NightReportsRow, error) {
+	rows, err := q.db.Query(ctx, nightReports, arg.BranchID, arg.First, arg.Last)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []NightReportsRow{}
+	for rows.Next() {
+		var i NightReportsRow
+		if err := rows.Scan(&i.Day, &i.ProducedAt, &i.Totals); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -467,6 +633,61 @@ func (q *Queries) ReceiptDifferences(ctx context.Context, arg ReceiptDifferences
 			&i.SavedBy,
 			&i.SavedByName,
 			&i.SavedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const stars = `-- name: Stars :many
+SELECT r.branch_id, s.id AS staff_id, s.name, s.role,
+       count(*)::integer AS ratings, avg(r.stars)::float8 AS stars_average
+FROM ratings r
+JOIN staff s ON s.id = r.waiter_id
+WHERE r.branch_id = ANY ($1::uuid[])
+  AND r.rated_at >= $2::timestamptz AND r.rated_at < $3::timestamptz
+GROUP BY r.branch_id, s.id, s.name, s.role
+ORDER BY r.branch_id, s.name, s.id
+`
+
+type StarsParams struct {
+	BranchIds []uuid.UUID
+	Since     time.Time
+	Until     time.Time
+}
+
+type StarsRow struct {
+	BranchID     uuid.UUID
+	StaffID      uuid.UUID
+	Name         string
+	Role         string
+	Ratings      int32
+	StarsAverage float64
+}
+
+// The guests' stars given in the time, to each person they were credited
+// to (ratings.waiter_id), by branch and name.
+func (q *Queries) Stars(ctx context.Context, arg StarsParams) ([]StarsRow, error) {
+	rows, err := q.db.Query(ctx, stars, arg.BranchIds, arg.Since, arg.Until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StarsRow{}
+	for rows.Next() {
+		var i StarsRow
+		if err := rows.Scan(
+			&i.BranchID,
+			&i.StaffID,
+			&i.Name,
+			&i.Role,
+			&i.Ratings,
+			&i.StarsAverage,
 		); err != nil {
 			return nil, err
 		}

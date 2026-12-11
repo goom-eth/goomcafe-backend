@@ -64,3 +64,13 @@ func paid(list []payments.Payment) []waiterapp.Payment {
 	}
 	return out
 }
+
+// reportBills gives the night report what paying says of a visit's own
+// bill (reports.Bills): the sales part of its payments, and what it still
+// owes.
+type reportBills struct{ p *payments.Payments }
+
+func (b reportBills) Bill(ctx context.Context, tx db.Tx, visit uuid.UUID) (paid, owed int64, err error) {
+	bill, _, err := b.p.Owed(ctx, tx, visit)
+	return bill.PaidCents, bill.DueCents, err
+}

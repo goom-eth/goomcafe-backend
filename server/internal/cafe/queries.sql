@@ -57,3 +57,10 @@ SET name    = sqlc.arg(name),
     active  = sqlc.arg(active)
 WHERE id = sqlc.arg(id)
 RETURNING *;
+
+-- name: SetClosingMinute :one
+-- The closing time, in minutes after midnight, Addis time.
+UPDATE branches
+SET closing_minute = sqlc.arg(closing_minute)
+WHERE id = sqlc.arg(id)
+RETURNING *;

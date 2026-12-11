@@ -3,18 +3,18 @@
 // bank, what each person did, the discounts, the printed receipts that
 // differ, the tables closed unpaid and the tables still open.
 //
-// It only reads, and decides no rule. Its queries read the tables of other
-// features, as waiterapp's do. What a table owes is paying's rule: the
-// night report (GOO-62) asks payments for it, as the waiter app's screens
-// do. The guests' stars, the dish ratings and the stock are added here when
-// their tables exist (GOO-55, GOO-47, GOO-48).
+// Its queries decide no rule. They read the tables of other features, as
+// waiterapp's do. What a table owes is paying's rule, which the night
+// report asks through Bills, as the waiter app's screens do.
 //
-// Every query reads some branches over a Range of time. Where a branch's
-// day begins and ends (point 24) is the caller's to say. Read a report in
+// Every query reads some branches over a Range of time. Read a report in
 // one snapshot (db.InSnapshot), so that its parts agree.
 //
-// It has no routes yet: the endpoints come with the phase 5 contract
-// (GOO-57).
+// The night report (GOO-62, night.go) is a branch's day: from the closing
+// time before to its own (point 24, days.go). The job MakeDue makes it a
+// minute after the day ends and keeps it, the only table this package
+// writes; a day made again from the data gives the same numbers. The day
+// so far is the same report, made now and not kept.
 package reports
 
 import (

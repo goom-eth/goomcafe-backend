@@ -823,6 +823,34 @@ func TestSettingUpACafe(t *testing.T) {
 		}
 	}
 
+	// --- The night report (GOO-62) -------------------------------------------
+	// Sara closes Bole at 23:00. The day so far balances; its night report
+	// is made once it has ended.
+	var closing struct {
+		ClosingTime string `json:"closing_time"`
+	}
+	api.ok(sara, "PUT", "/branches/"+bole+"/closing-time", map[string]any{"closing_time": "23:00"}, 200).decode(&closing)
+	if closing.ClosingTime != "23:00" {
+		t.Errorf("Bole closes at %q", closing.ClosingTime)
+	}
+	var today struct {
+		Day struct {
+			Date string `json:"date"`
+		} `json:"day"`
+		Final  bool `json:"final"`
+		Totals struct {
+			Balanced bool `json:"balanced"`
+		} `json:"totals"`
+	}
+	api.ok(sara, "GET", "/branches/"+bole+"/today", nil, 200).decode(&today)
+	if today.Final || !today.Totals.Balanced {
+		t.Errorf("Bole's day so far: %+v", today)
+	}
+	if a := api.send(sara, "GET", "/branches/"+bole+"/night-reports/"+today.Day.Date, nil); a.status != 409 || a.field("code") != "day_not_ended" {
+		t.Errorf("the night report of the day in progress: %d %s", a.status, a.body)
+	}
+	api.ok(sara, "GET", "/branches/"+bole+"/night-reports", nil, 200)
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)
@@ -871,6 +899,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"pay_group.made", "printed_receipt.saved", "printed_receipt.cleared",
 		"table.guests_moved",
 		"stock.entered", "stock.entered",
+		"branch.closing_time_set",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -897,13 +926,14 @@ func TestSettingUpACafe(t *testing.T) {
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (5), its areas and tables (19), its menu (5), its
 	// ingredients, recipes and stock entries (10), its shifts (9), its
-	// service (3) and its payments (4). The shared menu belongs to no branch.
+	// service (3), its payments (4) and its closing time (1). The shared menu
+	// belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 70 {
-		t.Errorf("Bole's log has %d entries, want 70: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 71 {
+		t.Errorf("Bole's log has %d entries, want 71: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

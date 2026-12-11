@@ -90,6 +90,7 @@ func (a *App) routes() http.Handler {
 	rota := shifts.New(a.db, a.audit, a.clock, a.service)
 	rota.Register(api)
 	staff.Register(api, a.db, a.audit, rota)
+	a.reports.Register(api)
 	a.stock.Register(api)
 	system.Register(root, api, a.health, a.build)
 	tables.Register(api, a.db, a.audit, a.cfg.PublicURL, rota)
