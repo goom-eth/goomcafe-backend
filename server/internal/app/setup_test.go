@@ -527,16 +527,25 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("the guest's phone after paying: %+v", paidVisit)
 	}
 	api.ok(sara, "GET", "/visits/"+visitID+"/bill", nil, 200)
-	// Dawit's day: the receipt, and its tip (GOO-144).
+	// Dawit's day in the waiter app (GOO-168): the receipt, its tip, and
+	// the table it settled.
 	var day struct {
-		BankCheckedCents int `json:"bank_checked_cents"`
-		CashCents        int `json:"cash_cents"`
-		TipsCents        int `json:"tips_cents"`
+		Sales         int `json:"sales"`
+		Tips          int `json:"tips"`
+		TablesSettled int `json:"tables_settled"`
+		VerifiedCount int `json:"verified_count"`
+		CashCount     int `json:"cash_count"`
+		Recent        []struct {
+			TableName string `json:"table_name"`
+			Method    string `json:"method"`
+		} `json:"recent"`
 	}
 	api.ok(dawitIn, "GET", "/me/day", nil, 200).decode(&day)
-	if day.BankCheckedCents != 10000 || day.CashCents != 0 || day.TipsCents != 4000 {
+	if day.Sales < 6000 || day.Tips != 4000 || day.TablesSettled != 1 || day.VerifiedCount != 1 || day.CashCount != 0 ||
+		len(day.Recent) != 1 || day.Recent[0].TableName != "T3" || day.Recent[0].Method != "checked" {
 		t.Errorf("Dawit's day: %+v", day)
 	}
+	api.ok(dawitIn, "GET", "/me/payments?day=yesterday", nil, 200)
 
 	// --- Cash on the wrong table, and guests who left (GOO-146) -----------------
 	// Dawit adds a large drink by mouth at tables 5 and 6, and takes 32 ETB

@@ -277,29 +277,6 @@ func (q *Queries) CloseGroup(ctx context.Context, arg CloseGroupParams) error {
 	return err
 }
 
-const countedShift = `-- name: CountedShift :one
-
-SELECT id, opened_at, closed_at FROM shifts
-WHERE branch_id = $1 AND opened_at IS NOT NULL
-ORDER BY state = 'open' DESC, opened_at DESC
-LIMIT 1
-`
-
-type CountedShiftRow struct {
-	ID       uuid.UUID
-	OpenedAt *time.Time
-	ClosedAt *time.Time
-}
-
-// --- My day ------------------------------------------------------------------
-// The branch's open shift, or else the last one that opened.
-func (q *Queries) CountedShift(ctx context.Context, branchID uuid.UUID) (CountedShiftRow, error) {
-	row := q.db.QueryRow(ctx, countedShift, branchID)
-	var i CountedShiftRow
-	err := row.Scan(&i.ID, &i.OpenedAt, &i.ClosedAt)
-	return i, err
-}
-
 const firstTry = `-- name: FirstTry :one
 SELECT first_try_at, query_ref FROM check_tries
 WHERE staff_id = $1 AND client_id = $2
@@ -697,51 +674,134 @@ func (q *Queries) LockTables(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID,
 	return items, nil
 }
 
-const myDay = `-- name: MyDay :one
-SELECT count(*)::int AS payments,
-       coalesce(sum(amount_cents) FILTER (WHERE kind = 'bank_checked'), 0)::bigint AS bank_checked_cents,
-       coalesce(sum(amount_cents) FILTER (WHERE kind = 'cash'), 0)::bigint AS cash_cents,
-       coalesce(sum(amount_cents) FILTER (WHERE kind = 'not_checked'), 0)::bigint AS not_checked_cents,
-       coalesce(sum(sales_cents + rounding_cents), 0)::bigint AS sales_cents,
-       coalesce(sum(tip_cents), 0)::bigint AS tips_cents
-FROM payments
-WHERE taken_by = $1 AND branch_id = $2 AND taken_at >= $3::timestamptz
-  AND ($4::timestamptz IS NULL OR taken_at <= $4::timestamptz)
+const myPayments = `-- name: MyPayments :many
+
+SELECT p.id, p.kind, p.amount_cents, p.tip_cents, p.bank, p.into_bank, p.reference, p.taken_at,
+       s.name AS taken_by_name, t.name AS table_name
+FROM payments p
+JOIN staff s ON s.id = p.taken_by
+JOIN table_visits v ON v.id = coalesce(p.visit_id, (
+    SELECT gv.visit_id FROM pay_group_visits gv WHERE gv.pay_group_id = p.pay_group_id ORDER BY gv.position LIMIT 1))
+JOIN tables t ON t.id = v.table_id
+WHERE p.taken_by = $1 AND p.branch_id = $2
+  AND p.taken_at >= $3::timestamptz AND p.taken_at < $4::timestamptz
+  AND p.amount_cents > 0
+  AND NOT EXISTS (SELECT 1 FROM payments m WHERE m.moved_payment_id = p.id AND m.amount_cents < 0)
+ORDER BY p.taken_at DESC, p.id DESC
 `
 
-type MyDayParams struct {
+type MyPaymentsParams struct {
 	TakenBy  uuid.UUID
 	BranchID uuid.UUID
 	Since    time.Time
-	Until    *time.Time
+	Until    time.Time
 }
 
-type MyDayRow struct {
-	Payments         int32
-	BankCheckedCents int64
-	CashCents        int64
-	NotCheckedCents  int64
-	SalesCents       int64
-	TipsCents        int64
+type MyPaymentsRow struct {
+	ID          uuid.UUID
+	Kind        string
+	AmountCents int64
+	TipCents    int64
+	Bank        *string
+	IntoBank    *string
+	Reference   *string
+	TakenAt     time.Time
+	TakenByName string
+	TableName   string
 }
 
-// The payments a person took in a branch in a time. Rounding is the cafe's,
-// and counts with the sales.
-func (q *Queries) MyDay(ctx context.Context, arg MyDayParams) (MyDayRow, error) {
-	row := q.db.QueryRow(ctx, myDay,
+// --- My day ------------------------------------------------------------------
+// The payments a person took in a branch in a time, newest first, each as
+// it stands now: a payment moved is shown once, at the table it went to.
+// A group's payment is shown at its first table.
+func (q *Queries) MyPayments(ctx context.Context, arg MyPaymentsParams) ([]MyPaymentsRow, error) {
+	rows, err := q.db.Query(ctx, myPayments,
 		arg.TakenBy,
 		arg.BranchID,
 		arg.Since,
 		arg.Until,
 	)
-	var i MyDayRow
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MyPaymentsRow{}
+	for rows.Next() {
+		var i MyPaymentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.AmountCents,
+			&i.TipCents,
+			&i.Bank,
+			&i.IntoBank,
+			&i.Reference,
+			&i.TakenAt,
+			&i.TakenByName,
+			&i.TableName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const myWork = `-- name: MyWork :one
+SELECT
+    (SELECT coalesce(sum(i.quantity * i.unit_price_cents), 0)
+     FROM order_items i
+     JOIN orders o ON o.id = i.order_id
+     WHERE o.handled_by = $1::uuid AND o.branch_id = $2::uuid AND o.state = 'confirmed' AND i.state = 'confirmed'
+       AND o.handled_at >= $3::timestamptz AND o.handled_at < $4::timestamptz)::bigint AS sales_cents,
+    (SELECT count(*)
+     FROM table_visits v
+     WHERE v.closed_by = $1::uuid AND v.branch_id = $2::uuid AND v.state = 'settled'
+       AND v.closed_at >= $3::timestamptz AND v.closed_at < $4::timestamptz)::int AS tables_settled,
+    (SELECT coalesce(round(avg(extract(epoch FROM o.handled_at - o.sent_at))), 0)
+     FROM orders o
+     WHERE o.handled_by = $1::uuid AND o.branch_id = $2::uuid AND o.source = 'guest' AND o.state = 'confirmed'
+       AND o.handled_at >= $3::timestamptz AND o.handled_at < $4::timestamptz)::int AS average_confirm_seconds,
+    (SELECT count(*)
+     FROM requests r
+     WHERE r.waiter_id = $1::uuid AND r.branch_id = $2::uuid AND r.kind = 'call' AND r.taps >= 2
+       AND r.opened_at >= $3::timestamptz AND r.opened_at < $4::timestamptz)::int AS called_again
+`
+
+type MyWorkParams struct {
+	StaffID  uuid.UUID
+	BranchID uuid.UUID
+	Since    time.Time
+	Until    time.Time
+}
+
+type MyWorkRow struct {
+	SalesCents            int64
+	TablesSettled         int32
+	AverageConfirmSeconds int32
+	CalledAgain           int32
+}
+
+// What a person did in a branch in a time, beside their payments: the
+// sales of the orders they confirmed, the visits their payments settled,
+// how long guests' orders waited for them on average, and how often a
+// guest had to call them again.
+func (q *Queries) MyWork(ctx context.Context, arg MyWorkParams) (MyWorkRow, error) {
+	row := q.db.QueryRow(ctx, myWork,
+		arg.StaffID,
+		arg.BranchID,
+		arg.Since,
+		arg.Until,
+	)
+	var i MyWorkRow
 	err := row.Scan(
-		&i.Payments,
-		&i.BankCheckedCents,
-		&i.CashCents,
-		&i.NotCheckedCents,
 		&i.SalesCents,
-		&i.TipsCents,
+		&i.TablesSettled,
+		&i.AverageConfirmSeconds,
+		&i.CalledAgain,
 	)
 	return i, err
 }

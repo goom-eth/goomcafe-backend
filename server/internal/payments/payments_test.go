@@ -51,9 +51,10 @@ func newCafe(t *testing.T) *cafe {
 	t.Helper()
 	c := &cafe{
 		t: t, db: dbtest.New(t), clock: clock.NewFake(time.Date(2026, 12, 10, 17, 0, 0, 0, time.UTC)),
-		partner: partnertest.New(t), service: &settler{settled: map[uuid.UUID]uuid.UUID{}},
-		bole: uuid.New(), piassa: uuid.New(), boleArea: uuid.New(), piassaArea: uuid.New(), item: uuid.New(),
+		partner: partnertest.New(t), bole: uuid.New(), piassa: uuid.New(),
+		boleArea: uuid.New(), piassaArea: uuid.New(), item: uuid.New(),
 	}
+	c.service = &settler{clock: c.clock, settled: map[uuid.UUID]uuid.UUID{}}
 	c.start(c.partner.Client())
 	c.exec(`INSERT INTO cafe (name, calendar, vat_rate_bp) VALUES ('Entoto Cafe', 'ethiopian', 1500)`)
 	c.exec(`INSERT INTO branches (id, name) VALUES ($1, 'Bole'), ($2, 'Piassa')`, c.bole, c.piassa)
@@ -149,6 +150,7 @@ func (c *cafe) order(visit uuid.UUID, state string, prices ...int64) {
 // it settles a visit as service does, and tells every waiter.
 type settler struct {
 	mu      sync.Mutex
+	clock   *clock.Fake
 	settled map[uuid.UUID]uuid.UUID // visit → by
 }
 
@@ -157,7 +159,7 @@ func (s *settler) Audience(context.Context, db.Tx, uuid.UUID, uuid.UUID) (events
 }
 
 func (s *settler) Settle(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error) {
-	if _, err := tx.Exec(ctx, `UPDATE table_visits SET state = 'settled', closed_at = now() WHERE id = $1`, visit); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE table_visits SET state = 'settled', closed_at = $3, closed_by = $2 WHERE id = $1`, visit, by, s.clock.Now()); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()

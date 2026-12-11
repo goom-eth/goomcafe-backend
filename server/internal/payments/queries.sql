@@ -224,25 +224,46 @@ SELECT EXISTS (SELECT 1 FROM payments WHERE moved_payment_id = @id::uuid);
 
 -- --- My day ------------------------------------------------------------------
 
--- name: CountedShift :one
--- The branch's open shift, or else the last one that opened.
-SELECT id, opened_at, closed_at FROM shifts
-WHERE branch_id = $1 AND opened_at IS NOT NULL
-ORDER BY state = 'open' DESC, opened_at DESC
-LIMIT 1;
+-- name: MyPayments :many
+-- The payments a person took in a branch in a time, newest first, each as
+-- it stands now: a payment moved is shown once, at the table it went to.
+-- A group's payment is shown at its first table.
+SELECT p.id, p.kind, p.amount_cents, p.tip_cents, p.bank, p.into_bank, p.reference, p.taken_at,
+       s.name AS taken_by_name, t.name AS table_name
+FROM payments p
+JOIN staff s ON s.id = p.taken_by
+JOIN table_visits v ON v.id = coalesce(p.visit_id, (
+    SELECT gv.visit_id FROM pay_group_visits gv WHERE gv.pay_group_id = p.pay_group_id ORDER BY gv.position LIMIT 1))
+JOIN tables t ON t.id = v.table_id
+WHERE p.taken_by = @taken_by AND p.branch_id = @branch_id
+  AND p.taken_at >= @since::timestamptz AND p.taken_at < @until::timestamptz
+  AND p.amount_cents > 0
+  AND NOT EXISTS (SELECT 1 FROM payments m WHERE m.moved_payment_id = p.id AND m.amount_cents < 0)
+ORDER BY p.taken_at DESC, p.id DESC;
 
--- name: MyDay :one
--- The payments a person took in a branch in a time. Rounding is the cafe's,
--- and counts with the sales.
-SELECT count(*)::int AS payments,
-       coalesce(sum(amount_cents) FILTER (WHERE kind = 'bank_checked'), 0)::bigint AS bank_checked_cents,
-       coalesce(sum(amount_cents) FILTER (WHERE kind = 'cash'), 0)::bigint AS cash_cents,
-       coalesce(sum(amount_cents) FILTER (WHERE kind = 'not_checked'), 0)::bigint AS not_checked_cents,
-       coalesce(sum(sales_cents + rounding_cents), 0)::bigint AS sales_cents,
-       coalesce(sum(tip_cents), 0)::bigint AS tips_cents
-FROM payments
-WHERE taken_by = @taken_by AND branch_id = @branch_id AND taken_at >= @since::timestamptz
-  AND (sqlc.narg(until)::timestamptz IS NULL OR taken_at <= sqlc.narg(until)::timestamptz);
+-- name: MyWork :one
+-- What a person did in a branch in a time, beside their payments: the
+-- sales of the orders they confirmed, the visits their payments settled,
+-- how long guests' orders waited for them on average, and how often a
+-- guest had to call them again.
+SELECT
+    (SELECT coalesce(sum(i.quantity * i.unit_price_cents), 0)
+     FROM order_items i
+     JOIN orders o ON o.id = i.order_id
+     WHERE o.handled_by = @staff_id::uuid AND o.branch_id = @branch_id::uuid AND o.state = 'confirmed' AND i.state = 'confirmed'
+       AND o.handled_at >= @since::timestamptz AND o.handled_at < @until::timestamptz)::bigint AS sales_cents,
+    (SELECT count(*)
+     FROM table_visits v
+     WHERE v.closed_by = @staff_id::uuid AND v.branch_id = @branch_id::uuid AND v.state = 'settled'
+       AND v.closed_at >= @since::timestamptz AND v.closed_at < @until::timestamptz)::int AS tables_settled,
+    (SELECT coalesce(round(avg(extract(epoch FROM o.handled_at - o.sent_at))), 0)
+     FROM orders o
+     WHERE o.handled_by = @staff_id::uuid AND o.branch_id = @branch_id::uuid AND o.source = 'guest' AND o.state = 'confirmed'
+       AND o.handled_at >= @since::timestamptz AND o.handled_at < @until::timestamptz)::int AS average_confirm_seconds,
+    (SELECT count(*)
+     FROM requests r
+     WHERE r.waiter_id = @staff_id::uuid AND r.branch_id = @branch_id::uuid AND r.kind = 'call' AND r.taps >= 2
+       AND r.opened_at >= @since::timestamptz AND r.opened_at < @until::timestamptz)::int AS called_again;
 
 -- --- Payers' names ------------------------------------------------------------
 

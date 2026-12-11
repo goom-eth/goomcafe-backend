@@ -416,20 +416,20 @@ RETURNING *;
 
 -- name: SettleVisit :one
 UPDATE table_visits
-SET state = 'settled', closed_at = @now::timestamptz
+SET state = 'settled', closed_at = @now::timestamptz, closed_by = @by::uuid
 WHERE id = @id AND state IN ('open', 'bill')
 RETURNING *;
 
 -- name: CloseVisitUnpaid :one
 UPDATE table_visits
-SET state = 'closed_unpaid', closed_at = @now::timestamptz
+SET state = 'closed_unpaid', closed_at = @now::timestamptz, closed_by = @by::uuid
 WHERE id = @id AND state IN ('open', 'bill')
 RETURNING *;
 
 -- name: ReopenVisit :one
 -- A settled visit that owes again, at the bill stage.
 UPDATE table_visits
-SET state = 'bill', closed_at = NULL, bill_asked_at = coalesce(bill_asked_at, @now::timestamptz)
+SET state = 'bill', closed_at = NULL, closed_by = NULL, bill_asked_at = coalesce(bill_asked_at, @now::timestamptz)
 WHERE id = @id AND state = 'settled'
 RETURNING *;
 

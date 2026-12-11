@@ -195,6 +195,7 @@ func (p *Payments) Register(api *access.Router) {
 	api.Post(access.Staff, "/pay-groups/{pay_group_id}/payments", p.payByHand(groupPayee))
 	api.Get(access.Guest, "/guest/bill", p.guestBill)
 	api.Get(access.Staff, "/me/day", p.myDay)
+	api.Get(access.Staff, "/me/payments", p.myPayments)
 	p.registerByTable(api)
 }
 

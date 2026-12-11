@@ -1,54 +1,140 @@
 package payments
 
 import (
+	"context"
 	"net/http"
-
-	"github.com/google/uuid"
+	"time"
 
 	"goomcafe.et/server/internal/payments/paymentsdb"
 	"goomcafe.et/server/internal/platform/actor"
 	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/httpx"
 )
 
-// MyDay matches the MyDay schema: the payments the caller took in their
-// branch's open shift, or its last one. The amounts by each way add up to
-// the sales and the tips; the rounding, the cafe's, counts with the sales.
-type MyDay struct {
-	ShiftID          *uuid.UUID `json:"shift_id"`
-	Payments         int32      `json:"payments"`
-	BankCheckedCents int64      `json:"bank_checked_cents"`
-	CashCents        int64      `json:"cash_cents"`
-	NotCheckedCents  int64      `json:"not_checked_cents"`
-	SalesCents       int64      `json:"sales_cents"`
-	TipsCents        int64      `json:"tips_cents"`
+// A waiter's day, as the waiter app's "My day" shows it: the cafe's day,
+// today or yesterday, from midnight to midnight in Addis Ababa. Its
+// payments are the ones the caller took, each where it stands now.
+
+// recentPayments is how many of the day's payments My day lists.
+const recentPayments = 5
+
+// DayPayment matches the WaiterDayPayment schema.
+type DayPayment struct {
+	TableName string    `json:"table_name"`
+	Method    string    `json:"method"`
+	Bank      *string   `json:"bank"`
+	IntoBank  *string   `json:"into_bank"`
+	Reference *string   `json:"reference"`
+	Amount    int64     `json:"amount"`
+	Tip       int64     `json:"tip"`
+	At        time.Time `json:"at"`
+	By        *string   `json:"by"`
 }
 
-// myDay is GET /me/day.
+// MyDay matches the WaiterMyDay schema. The guests' stars come with
+// ratings, in phase B5 (GOO-55): until then there are none.
+type MyDay struct {
+	Sales                 int64        `json:"sales"`
+	Tips                  int64        `json:"tips"`
+	TablesSettled         int32        `json:"tables_settled"`
+	Stars                 *float64     `json:"stars"`
+	Ratings               int32        `json:"ratings"`
+	AverageConfirmSeconds int32        `json:"average_confirm_seconds"`
+	CalledAgain           int32        `json:"called_again"`
+	VerifiedCount         int32        `json:"verified_count"`
+	CashCount             int32        `json:"cash_count"`
+	NotCheckedCount       int32        `json:"not_checked_count"`
+	Recent                []DayPayment `json:"recent"`
+}
+
+// theDay is the day the request asks for: today or yesterday, today when
+// it names none. The owner, who has no branch, has no day of payments.
+func (p *Payments) theDay(r *http.Request) (actor.Actor, time.Time, time.Time, error) {
+	a := actor.Must(r.Context())
+	if a.Role == actor.RoleOwner {
+		return a, time.Time{}, time.Time{}, apierr.Forbidden("The owner has no branch: read the reports.")
+	}
+	back := 0
+	switch r.URL.Query().Get("day") {
+	case "", "today":
+	case "yesterday":
+		back = 1
+	default:
+		return a, time.Time{}, time.Time{}, apierr.BadRequest("day is today or yesterday.")
+	}
+	from, to := clock.Day(p.now(), back)
+	return a, from, to, nil
+}
+
+// dayPayments are the caller's payments of the day, newest first.
+func dayPayments(ctx context.Context, q *paymentsdb.Queries, a actor.Actor, from, to time.Time) ([]DayPayment, error) {
+	rows, err := q.MyPayments(ctx, paymentsdb.MyPaymentsParams{TakenBy: a.StaffID, BranchID: a.BranchID, Since: from, Until: to})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DayPayment, len(rows))
+	for i, row := range rows {
+		out[i] = DayPayment{
+			TableName: row.TableName, Method: methods[row.Kind], Bank: row.Bank, IntoBank: row.IntoBank,
+			Reference: row.Reference, Amount: row.AmountCents, Tip: row.TipCents, At: row.TakenAt, By: &row.TakenByName,
+		}
+	}
+	return out, nil
+}
+
+// myPayments is GET /me/payments: every payment of the day.
+func (p *Payments) myPayments(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	a, from, to, err := p.theDay(r)
+	if err != nil {
+		return err
+	}
+	var out []DayPayment
+	err = p.db.InSnapshot(ctx, func(tx db.Tx) error {
+		out, err = dayPayments(ctx, paymentsdb.New(tx), a, from, to)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// myDay is GET /me/day: the caller's numbers of the day, and its last
+// payments.
 func (p *Payments) myDay(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	a := actor.Must(ctx)
-	if a.Role == actor.RoleOwner {
-		return apierr.Forbidden("The owner has no branch, and so no shift: read the reports.")
+	a, from, to, err := p.theDay(r)
+	if err != nil {
+		return err
 	}
-	out := MyDay{}
-	err := p.db.InSnapshot(ctx, func(tx db.Tx) error {
+	var out MyDay
+	err = p.db.InSnapshot(ctx, func(tx db.Tx) error {
 		q := paymentsdb.New(tx)
-		shift, err := q.CountedShift(ctx, a.BranchID)
-		if db.IsNoRows(err) {
-			return nil
-		}
+		list, err := dayPayments(ctx, q, a, from, to)
 		if err != nil {
 			return err
 		}
-		day, err := q.MyDay(ctx, paymentsdb.MyDayParams{TakenBy: a.StaffID, BranchID: a.BranchID, Since: *shift.OpenedAt, Until: shift.ClosedAt})
+		work, err := q.MyWork(ctx, paymentsdb.MyWorkParams{StaffID: a.StaffID, BranchID: a.BranchID, Since: from, Until: to})
 		if err != nil {
 			return err
 		}
 		out = MyDay{
-			ShiftID: &shift.ID, Payments: day.Payments, BankCheckedCents: day.BankCheckedCents, CashCents: day.CashCents,
-			NotCheckedCents: day.NotCheckedCents, SalesCents: day.SalesCents, TipsCents: day.TipsCents,
+			Sales: work.SalesCents, TablesSettled: work.TablesSettled, AverageConfirmSeconds: work.AverageConfirmSeconds,
+			CalledAgain: work.CalledAgain, Recent: list[:min(len(list), recentPayments)],
+		}
+		for _, pay := range list {
+			out.Tips += pay.Tip
+			switch pay.Method {
+			case methods[kindBankChecked]:
+				out.VerifiedCount++
+			case kindCash:
+				out.CashCount++
+			case kindNotChecked:
+				out.NotCheckedCount++
+			}
 		}
 		return nil
 	})
