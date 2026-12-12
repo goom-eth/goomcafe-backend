@@ -1134,7 +1134,7 @@ API to Goom Verify production, and installs the pilot server.
 
 | Area | Check |
 |---|---|
-| Access | Every route has its level, and the test of guarantee 3 covers every route |
+| Access | Every route has its level, and the test of guarantee 3 covers every route *(done: GOO-9)* |
 | Secrets | No key in the log, an answer, an event, the package or a phone |
 | The clock | The server's clock is kept right (NTP). The 30-minute and 2-hour rules depend on it |
 | Open lines | The server and Caddy accept more open connections than the rush-hour test used |
@@ -1169,7 +1169,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 
 | Issue | Task | Class | Sprint | Does | Needs | Done when |
 |---|---|---|---|---|---|---|
-| GOO-9 | **Security pass over every endpoint** | I | 17 | Bethe | — | A checklist per endpoint is ticked; findings are filed as issues. |
+| GOO-9 | **Security pass over every endpoint** *(done: [`docs/SECURITY-PASS.md`](SECURITY-PASS.md), one row for each of the 149 routes, which `TestTheSecurityChecklistNamesEveryRoute` keeps complete. Guarantee 3 is now a test: the setup scenario calls every route that names a thing in its path, with Bole's things and a body that passes, as Piassa's manager, a waiter of Piassa and a guest's phone, and each is refused with nothing written; every read with nothing in its path, by the two of Piassa, names none of Bole's things; and no answer of the scenario holds the partner key or a hash. Two findings, filed under GOO-41: many stars from a photographed sticker (GOO-171), and a manager's cancel that does not ask paying (GOO-172))* | I | 17 | Bethe | — | A checklist per endpoint is ticked; findings are filed as issues. |
 | GOO-16 | **goomcafe-install and goomcafe-update** | J | 17 | Abreham | — | A new test server becomes a running cafe with goomcafe-install. |
 | GOO-20 | **Backups and the restore test** | J | 17 | Abreham | — | The database is restored on another server and works. |
 | GOO-41 | **Fix what the security and rush-hour tests found** | I | 18 | Bethe | GOO-9, GOO-27 (the rush-hour test) | No open findings. |

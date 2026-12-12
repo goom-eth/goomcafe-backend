@@ -1209,7 +1209,233 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 
+	// --- Nobody reaches another branch (guarantee 3, GOO-9) -----------------
+	// Every route, with Bole's things in its path, called by Piassa's
+	// manager, by Tigist, a waiter of Piassa on her phone, and by a guest's
+	// phone, is refused, and changes nothing.
+	meron := api.loginManager("M02", "1357")
+	seqBefore := api.lastSeq()
+	api.nobodyReaches(bole, map[string]person{"Piassa's manager": meron, "a waiter of Piassa": tigist, "a guest's phone": guest})
+	if after := api.lastSeq(); after != seqBefore {
+		t.Errorf("calls from outside Bole left %d audit entries", after-seqBefore)
+	}
+
 	api.everyChangeLeftATrace()
+}
+
+// nobodyReaches is guarantee 3 (docs/BACKEND-PLAN.md, section 3.1): every
+// route with a thing of the branch in its path, called by each of the
+// intruders, none of whom belongs to the branch, answers 401, 403 or 404.
+// Each path parameter is one of the branch's own things, read from the
+// database. A route with no such parameter takes the branch from the login
+// (rule 2), or is the guest's own visit, and is not walked here.
+func (c *client) nobodyReaches(branch string, intruders map[string]person) {
+	c.t.Helper()
+	ctx := context.Background()
+	own := map[string]string{
+		"branch_id":     `SELECT $1::text`,
+		"table_id":      `SELECT id::text FROM tables WHERE branch_id = $1 ORDER BY number LIMIT 1`,
+		"area_id":       `SELECT id::text FROM areas WHERE branch_id = $1 LIMIT 1`,
+		"menu_id":       `SELECT id::text FROM menus WHERE branch_id = $1 LIMIT 1`,
+		"category_id":   `SELECT c.id::text FROM menu_categories c JOIN menus m ON m.id = c.menu_id WHERE m.branch_id = $1 LIMIT 1`,
+		"item_id":       `SELECT i.id::text FROM menu_items i JOIN menus m ON m.id = i.menu_id WHERE m.branch_id = $1 LIMIT 1`,
+		"size_id":       `SELECT s.id::text FROM item_sizes s JOIN menus m ON m.id = s.menu_id WHERE m.branch_id = $1 LIMIT 1`,
+		"option_id":     `SELECT o.id::text FROM item_options o JOIN menus m ON m.id = o.menu_id WHERE m.branch_id = $1 LIMIT 1`,
+		"staff_id":      `SELECT id::text FROM staff WHERE branch_id = $1 AND role = 'waiter' LIMIT 1`,
+		"device_id":     `SELECT d.id::text FROM staff_devices d JOIN staff s ON s.id = d.staff_id WHERE s.branch_id = $1 LIMIT 1`,
+		"shift_id":      `SELECT id::text FROM shifts WHERE branch_id = $1 LIMIT 1`,
+		"order_id":      `SELECT id::text FROM orders WHERE branch_id = $1 LIMIT 1`,
+		"order_item_id": `SELECT i.id::text FROM order_items i JOIN orders o ON o.id = i.order_id WHERE o.branch_id = $1 LIMIT 1`,
+		"visit_id":      `SELECT id::text FROM table_visits WHERE branch_id = $1 LIMIT 1`,
+		"request_id":    `SELECT id::text FROM requests WHERE branch_id = $1 LIMIT 1`,
+		"ingredient_id": `SELECT id::text FROM ingredients WHERE branch_id = $1 LIMIT 1`,
+		"payment_id":    `SELECT id::text FROM payments WHERE branch_id = $1 LIMIT 1`,
+		"pay_group_id":  `SELECT id::text FROM pay_groups WHERE branch_id = $1 LIMIT 1`,
+	}
+	ids := map[string]string{"date": time.Now().Format(time.DateOnly)}
+	for name, query := range own {
+		var id string
+		if err := c.db.QueryRow(ctx, query, branch).Scan(&id); err != nil {
+			c.t.Fatalf("no %s of the branch: %v", name, err)
+		}
+		ids[name] = id
+	}
+	ids["line_id"] = ids["order_item_id"]
+	var otherTable string
+	if err := c.db.QueryRow(ctx, `SELECT id::text FROM tables WHERE branch_id = $1 ORDER BY number OFFSET 1 LIMIT 1`, branch).Scan(&otherTable); err != nil {
+		c.t.Fatal(err)
+	}
+	// A body each change takes, so that the walk reaches the branch check
+	// past the checks of the body. Everything else is sent {}.
+	name := map[string]any{"name": "Not yours"}
+	check := map[string]any{"client_id": uuid.NewString(), "bank": "telebirr", "channel": "qr", "query_ref": "https://telebirr.et/r/CK11NOTYOURS"}
+	cash := map[string]any{"client_id": uuid.NewString(), "kind": "cash", "amount_cents": 100}
+	noLines := map[string]any{"lines": []any{}}
+	bodies := map[string]any{
+		"PATCH /areas/{area_id}":                                   name,
+		"PATCH /ingredients/{ingredient_id}":                       map[string]any{"warn_at": 1},
+		"PATCH /item-options/{option_id}":                          name,
+		"PUT /item-options/{option_id}/recipe":                     noLines,
+		"PATCH /item-sizes/{size_id}":                              name,
+		"PUT /item-sizes/{size_id}/recipe":                         noLines,
+		"PATCH /menu-categories/{category_id}":                     name,
+		"PATCH /menu-items/{item_id}":                              name,
+		"POST /menu-items/{item_id}/options":                       name,
+		"PUT /menu-items/{item_id}/photo":                          pngPhoto(c.t),
+		"PUT /menu-items/{item_id}/recipe":                         noLines,
+		"POST /menu-items/{item_id}/sizes":                         map[string]any{"name": "Not yours", "price_cents": 100},
+		"PUT /menu/items/{item_id}/sold-out":                       map[string]any{"sold_out": true},
+		"PATCH /menus/{menu_id}":                                   name,
+		"POST /menus/{menu_id}/give":                               map[string]any{"branch_ids": []string{branch}},
+		"POST /order-items/{order_item_id}/cancel":                 map[string]any{"reason": "Not yours"},
+		"POST /pay-groups/{pay_group_id}/checks":                   check,
+		"POST /pay-groups/{pay_group_id}/payments":                 cash,
+		"POST /payments/{payment_id}/move":                         map[string]any{"to_visit_id": ids["visit_id"], "reason": "Not yours"},
+		"PATCH /shifts/{shift_id}":                                 name,
+		"PUT /shifts/{shift_id}/assignments":                       map[string]any{"assignments": []any{}},
+		"PUT /shifts/{shift_id}/cash/{staff_id}":                   map[string]any{"handed_in_cents": 0},
+		"PATCH /staff/{staff_id}":                                  name,
+		"POST /staff/{staff_id}/move":                              map[string]any{"branch_id": branch},
+		"PUT /staff/{staff_id}/pin":                                map[string]any{"pin": "9876"},
+		"PATCH /tables/{table_id}":                                 map[string]any{"active": true},
+		"POST /tables/{table_id}/by-mouth":                         map[string]any{"lines": []map[string]any{{"item_id": ids["item_id"], "qty": 1}}},
+		"POST /tables/{table_id}/move":                             map[string]any{"to_table_id": otherTable},
+		"POST /tables/{table_id}/orders":                           map[string]any{"client_id": uuid.NewString(), "items": []map[string]any{{"item_id": ids["item_id"], "quantity": 1}}},
+		"PUT /tables/{table_id}/orders/{order_id}/lines/{line_id}": map[string]any{"qty": 1},
+		"POST /tables/{table_id}/payments/cash":                    map[string]any{"amount": 100},
+		"POST /tables/{table_id}/payments/check":                   map[string]any{"bank": "telebirr", "reference": "CK11NOTYOURS", "read_from": "typed", "first_try": time.Now().UTC()},
+		"POST /tables/{table_id}/payments/not-checked":             map[string]any{"bank": "telebirr", "amount": 100},
+		"PUT /tables/{table_id}/printed-receipt":                   map[string]any{"number": "FS-1", "total": 100},
+		"POST /visits/{visit_id}/checks":                           check,
+		"POST /visits/{visit_id}/close-unpaid":                     map[string]any{"reason": "Not yours"},
+		"POST /visits/{visit_id}/discounts":                        map[string]any{"amount_cents": 100, "reason": "Not yours"},
+		"POST /visits/{visit_id}/payments":                         cash,
+		"PUT /visits/{visit_id}/printed-receipt":                   map[string]any{"number": "FS-1", "total_cents": 100},
+	}
+	param := regexp.MustCompile(`\{([a-z_]+)\}`)
+	walked := 0
+	for _, r := range c.routes {
+		if r.Level == access.Public || r.Level == access.Guest || !strings.Contains(r.Path, "{") {
+			continue
+		}
+		path := param.ReplaceAllStringFunc(strings.TrimPrefix(r.Path, "/api/v1"), func(m string) string {
+			name := m[1 : len(m)-1]
+			if name == "id" { // /tables/{id}, /branches/{id}
+				name = strings.TrimSuffix(strings.Split(strings.TrimPrefix(r.Path, "/api/v1/"), "/")[0], "s") + "_id"
+			}
+			id, ok := ids[name]
+			if !ok {
+				c.t.Fatalf("%s %s: no thing of the branch for %s", r.Method, r.Path, m)
+			}
+			return id
+		})
+		var body any
+		if r.Method != http.MethodGet && r.Method != http.MethodDelete {
+			body = map[string]any{}
+		}
+		if b, ok := bodies[r.Method+" "+strings.TrimPrefix(r.Path, "/api/v1")]; ok {
+			body = b
+		}
+		walked++
+		for who, p := range intruders {
+			a := c.send(p, r.Method, path, body)
+			switch a.status {
+			case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			default:
+				c.t.Errorf("%s %s (%s), by %s: %d %s", r.Method, r.Path, r.Level, who, a.status, a.body)
+			}
+		}
+	}
+	// The two routes that name the branch's things in their body.
+	var visits []string
+	rows, err := c.db.Query(ctx, `SELECT id::text FROM table_visits WHERE branch_id = $1 ORDER BY state = 'open' DESC LIMIT 2`, branch)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			c.t.Fatal(err)
+		}
+		visits = append(visits, v)
+	}
+	rows.Close()
+	if len(visits) != 2 {
+		c.t.Fatalf("the branch has %d visits, want 2", len(visits))
+	}
+	for _, r := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/menus", map[string]any{"name": "Not yours", "branch_id": branch}},
+		{"POST", "/pay-groups", map[string]any{"visit_ids": visits}},
+	} {
+		walked++
+		for who, p := range intruders {
+			a := c.send(p, r.method, r.path, r.body)
+			switch a.status {
+			case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			default:
+				c.t.Errorf("%s %s with the branch's things in its body, by %s: %d %s", r.method, r.path, who, a.status, a.body)
+			}
+		}
+	}
+	if walked < 90 {
+		c.t.Errorf("only %d routes walked", walked)
+	}
+
+	// The reads with nothing in their path take the branch from the login
+	// (rule 2): what they answer the intruders holds no ID of the branch's
+	// things. /events is an open line, with tests of its own; /branch-names
+	// names every branch on purpose, for moving a waiter.
+	var theirs []string
+	rows, err = c.db.Query(ctx, `
+		SELECT $1::uuid::text
+		UNION ALL SELECT id::text FROM tables WHERE branch_id = $1::uuid
+		UNION ALL SELECT id::text FROM areas WHERE branch_id = $1::uuid
+		UNION ALL SELECT id::text FROM staff WHERE branch_id = $1::uuid
+		UNION ALL SELECT id::text FROM shifts WHERE branch_id = $1::uuid
+		UNION ALL SELECT id::text FROM table_visits WHERE branch_id = $1::uuid
+		UNION ALL SELECT id::text FROM orders WHERE branch_id = $1::uuid
+		UNION ALL SELECT id::text FROM requests WHERE branch_id = $1::uuid
+		UNION ALL SELECT id::text FROM payments WHERE branch_id = $1::uuid
+		UNION ALL SELECT id::text FROM ingredients WHERE branch_id = $1::uuid
+		UNION ALL SELECT id::text FROM menus WHERE branch_id = $1::uuid
+		UNION ALL SELECT i.id::text FROM menu_items i JOIN menus m ON m.id = i.menu_id WHERE m.branch_id = $1::uuid`, branch)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			c.t.Fatal(err)
+		}
+		theirs = append(theirs, id)
+	}
+	rows.Close()
+	read := 0
+	for _, r := range c.routes {
+		if r.Method != http.MethodGet || strings.Contains(r.Path, "{") || (r.Level != access.Staff && r.Level != access.Manager) ||
+			r.Path == "/api/v1/events" || r.Path == "/api/v1/branch-names" {
+			continue
+		}
+		read++
+		for who, p := range intruders {
+			if p.token == "" {
+				continue
+			}
+			a := c.send(p, r.Method, strings.TrimPrefix(r.Path, "/api/v1"), nil)
+			for _, id := range theirs {
+				if bytes.Contains(a.body, []byte(id)) {
+					c.t.Errorf("GET %s, by %s, names %s of the branch: %s", r.Path, who, id, a.body)
+					break
+				}
+			}
+		}
+	}
+	if read < 12 {
+		c.t.Errorf("only %d reads with no path parameter", read)
+	}
 }
 
 // --- The client -----------------------------------------------------------------
@@ -1371,6 +1597,13 @@ func (c *client) sendKey(who person, method, path, key string, body any) answer 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		c.t.Fatal(err)
+	}
+	// Rule 8: no answer holds a stored secret, the partner key or a
+	// password's hash, whoever asks (GOO-9).
+	for _, secret := range []string{partnertest.Key, "$2a$", "$2b$", "secret_hash", "pin_hash"} {
+		if bytes.Contains(raw, []byte(secret)) {
+			c.t.Errorf("%s %s: the answer holds %q: %s", method, path, secret, raw)
+		}
 	}
 
 	route, _, _ := strings.Cut(path, "?")
