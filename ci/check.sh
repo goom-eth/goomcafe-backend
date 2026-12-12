@@ -103,11 +103,14 @@ part_server() {
     -e POSTGRES_USER=goomcafe -e POSTGRES_PASSWORD=goomcafe -e POSTGRES_DB=goomcafe \
     "$PG_IMAGE" > /dev/null
   cleanup_cmds+=("docker rm -f $run_id-pg")
+  # Over TCP: on its first start the image runs a server for its set-up
+  # on the socket only, stops it and starts the real one. Asked on the
+  # socket, the check could catch the first and then fall in the gap.
   for _ in $(seq 1 120); do
-    if docker exec "$run_id-pg" pg_isready -U goomcafe -d goomcafe > /dev/null 2>&1; then break; fi
+    if docker exec "$run_id-pg" pg_isready -h 127.0.0.1 -U goomcafe -d goomcafe > /dev/null 2>&1; then break; fi
     sleep 0.5
   done
-  docker exec "$run_id-pg" pg_isready -U goomcafe -d goomcafe
+  docker exec "$run_id-pg" pg_isready -h 127.0.0.1 -U goomcafe -d goomcafe
 
   step "server: format, tidy, vet, generated queries, tests (-race), build, and the program on a new database"
   go_env=(-e "GOOMCAFE_TEST_DATABASE_URL=postgres://goomcafe:goomcafe@$run_id-pg:5432/goomcafe?sslmode=disable"
