@@ -3,7 +3,8 @@
 // a Gregorian leap year. Meskerem 1, 2019 is 11 September 2026.
 //
 // It counts days by the Julian day number, as the usual Amete Mihret
-// conversion does. GOO-98 checks it against Goom Verify's dates.
+// conversion does. Every day from 1950 to 2150 has the date Goom Verify
+// gives it (GOO-98, goomverify_test.go), so both products name a day alike.
 package ethiopian
 
 import (
