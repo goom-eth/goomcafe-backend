@@ -63,6 +63,19 @@ examples <time>", and leaves it to look at in the pages. It needs Docker only: t
 a Go test, `server/internal/app/examples_test.go`, run in the Go image. `ci/check.sh deploy` runs
 them too.
 
+**The rush hour** of phase 6 (GOO-27): `./rushhour.sh 0911234567 <password>` gives this server a
+year of service first (219,000 visits, made once, in about a minute), then a branch of its own,
+"Rush hour <time>", with 40 tables, 6 waiters on a shift and a manager. Each table orders once a
+minute: one order in two from a guest's phone, which the table's waiter confirms from their open
+line, as the waiter app does, and the other by mouth. After ten orders the guest asks for the bill,
+and the waiter takes it: two visits in five by a bank receipt the fake Goom Verify checks, the rest
+in cash. Two guest phones per table and every staff phone keep their open line. It passes when 95%
+of the answers arrive inside 300 ms, 99% inside 1 second, every event reaches the staff's lines
+within 1 second, and no answer is unexpected (point 18, decided by Abreham on 2026-12-12). By
+default it runs 5 minutes at 10 times the speed: an order every 6 seconds per table, as
+`ci/check.sh deploy` runs it. The real hour is `RUSH_MINUTES=60 RUSH_SPEED=1 ./rushhour.sh …`. It
+is a Go test too, `server/internal/app/rushhour_test.go`, run in the Go image.
+
 ## Trust its certificate
 
 Caddy is its own certificate authority here (`local_certs` in the [Caddyfile](Caddyfile)), so a

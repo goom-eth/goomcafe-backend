@@ -262,6 +262,10 @@ part_deploy() {
   if docker compose exec -T db psql -U goomcafe -d goomcafe -tAc "SELECT encode(buzz_key, 'escape') FROM cafe_keys" | grep -q dev-buzz-key; then
     echo "the buzz key is in the database in plain text" >&2; return 1
   fi
+
+  step "deploy: the rush hour (GOO-27): 40 tables and 6 waiters, at 10 times the rush, for 5 minutes"
+  # After the keys: its receipts are checked with the fake Goom Verify.
+  ./rushhour.sh 0911234567 "$password"
   cd "$root"
 }
 
