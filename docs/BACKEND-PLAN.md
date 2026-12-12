@@ -1091,10 +1091,10 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 
 ### Exit
 
-- [ ] The stock examples above hold on the test server.
-- [ ] A guest rates after paying; the stars reach the right waiter; the dish ratings show per dish.
-- [ ] The owner sees two branches and the total, live.
-- [ ] The night report of a test day balances.
+- [x] The stock examples above hold on the test server: `deploy/test/examples.sh`, which `ci/check.sh deploy` runs on a test server of its own over HTTPS.
+- [x] A guest rates after paying; the stars reach the right waiter; the dish ratings show per dish (`TestSettingUpACafe`, table 3).
+- [x] The owner sees two branches and the total, live (`TestSettingUpACafe`, the owner's numbers).
+- [x] The night report of a test day balances (`TestSettingUpACafe`, the test day of GOO-95).
 - [x] The phase 5 contract is approved (by Abreham, 2026-12-12; contract 0.17.1).
 
 ### Watch for

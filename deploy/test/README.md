@@ -54,6 +54,15 @@ The server stores them sealed with `GOOMCAFE_TEST_SECRET_KEY`. `docker compose e
 builds and checks a test server of its own the same way, before every push that touches `deploy/`,
 `server/`, `fake-goomverify/` or `relay/`.
 
+**The stock examples** of phase B5: `./examples.sh 0911234567 <password>` runs them against this
+server, as the owner, through the API over HTTPS. A tibs recipe (250 g beef, 1 onion, 2 injera)
+is entered; 2 tibs confirmed take 500 g beef and 4 injera, and cancelling one of them puts half
+back; 130 injera counted against 136 is "6 missing"; a shiro confirmed with no chickpea flour is
+confirmed, and the flour shows in the warnings. Each run makes a branch of its own, "Stock
+examples <time>", and leaves it to look at in the pages. It needs Docker only: the examples are
+a Go test, `server/internal/app/examples_test.go`, run in the Go image. `ci/check.sh deploy` runs
+them too.
+
 ## Trust its certificate
 
 Caddy is its own certificate authority here (`local_certs` in the [Caddyfile](Caddyfile)), so a

@@ -246,6 +246,9 @@ part_deploy() {
   password="$(docker compose run --rm --no-deps server setup -cafe "CI Cafe" -calendar ethiopian -vat 15 -owner "CI Owner" -phone 0911234567 | awk '$1 == "password" { print $2 }')"
   ./smoke.sh 0911234567 "$password"
 
+  step "deploy: the stock examples of phase B5, through the API over HTTPS"
+  ./examples.sh 0911234567 "$password"
+
   step "deploy: its two keys, stored sealed"
   echo dev-buzz-key-for-this-machine-only | docker compose exec -T server /goomcafe keys set buzz
   echo fake-partner-key | docker compose exec -T server /goomcafe keys set goomverify

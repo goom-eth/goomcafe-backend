@@ -560,6 +560,33 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("the guest's phone after paying: %+v", paidVisit)
 	}
 	api.ok(sara, "GET", "/visits/"+visitID+"/bill", nil, 200)
+
+	// --- The guest rates (GOO-55) ---------------------------------------------
+	// Settled, the visit may be rated: 5 stars, Dawit's, who settled it, and
+	// a thumb up for the drinks of the guest's own order. Sara sees both.
+	api.ok(guest, "POST", "/guest/rating/stars", map[string]any{"stars": 5}, 201)
+	api.ok(guest, "POST", "/guest/rating/stars", map[string]any{"stars": 1}, 409)
+	api.ok(guest, "POST", "/guest/rating/dishes", map[string]any{"order_item_id": sent.Items[0].ID, "thumb": "up"}, 201)
+	var rated struct {
+		Waiters []struct {
+			StaffID      string  `json:"staff_id"`
+			Ratings      int     `json:"ratings"`
+			StarsAverage float64 `json:"stars_average"`
+		} `json:"waiters"`
+		Dishes []struct {
+			ItemID string `json:"item_id"`
+			Up     int    `json:"up"`
+			Down   int    `json:"down"`
+		} `json:"dishes"`
+	}
+	api.ok(sara, "GET", "/branches/"+bole+"/ratings", nil, 200).decode(&rated)
+	if len(rated.Waiters) != 1 || rated.Waiters[0].StaffID != dawitIn.id || rated.Waiters[0].Ratings != 1 || rated.Waiters[0].StarsAverage != 5 {
+		t.Errorf("the waiters' stars: %+v", rated.Waiters)
+	}
+	if len(rated.Dishes) != 1 || rated.Dishes[0].ItemID != drink.ID || rated.Dishes[0].Up != 1 || rated.Dishes[0].Down != 0 {
+		t.Errorf("the dishes' thumbs: %+v", rated.Dishes)
+	}
+
 	// Dawit's day in the waiter app (GOO-168): the receipt, its tip, and
 	// the table it settled.
 	var day struct {

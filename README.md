@@ -49,7 +49,7 @@ ci/check.sh server contract     only some parts, while working
 |---|---|---|
 | server | `server/`, `contract/`, `fake-goomverify/` | format, tidy modules, vet, generated queries, tests against PostgreSQL 16 and the fake Goom Verify with the race detector, build, a smoke test of the program on a new database, the Docker image |
 | contract | `contract/` | both contracts are valid (Redocly), the Dart client and the TypeScript types generate and compile, the mock answers |
-| deploy | `deploy/`, `server/`, `fake-goomverify/`, `relay/` | the whole test server starts from `deploy/test`, answers over HTTPS with its certificate trusted (`/readyz`, a login, `/me`), and stores its two keys sealed |
+| deploy | `deploy/`, `server/`, `fake-goomverify/`, `relay/` | the whole test server starts from `deploy/test`, answers over HTTPS with its certificate trusted (`/readyz`, a login, `/me`), holds phase B5's stock examples through the API, and stores its two keys sealed |
 | fake | `fake-goomverify/`, `contract/` | format, tidy, vet, tests with the race detector, the image builds and answers |
 | relay | `relay/` | format, tidy, vet, tests with the race detector, the image takes a buzz and refuses an unknown key |
 
