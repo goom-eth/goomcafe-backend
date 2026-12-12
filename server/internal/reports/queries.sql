@@ -6,7 +6,9 @@
 -- (point 24): these queries only read a time. They decide no rule: what a
 -- table owes is paying's, and is asked of it.
 --
--- They read the tables of other features, and change nothing.
+-- They read the tables of other features, and change nothing. The cash
+-- handed in at the end of a shift (cash_hand_ins) is the one table that is
+-- theirs.
 
 -- name: Money :many
 -- The money taken, by branch, way, bank and the bank it reached: the
@@ -222,3 +224,75 @@ WHERE ((action IN ('menu_item.updated', 'item_size.updated') AND details ? 'pric
 SELECT starts_at, ends_at
 FROM night_reports
 WHERE branch_id = $1 AND day = $2;
+
+-- name: CashShift :one
+-- A shift, as its cash check reads it.
+SELECT id, branch_id, state, opened_at, closed_at
+FROM shifts
+WHERE id = $1;
+
+-- name: LockCashShift :one
+-- The same, locked until the transaction ends: two entries of the cash of
+-- one shift, and a change to the shift, wait for each other.
+SELECT id, branch_id, state, opened_at, closed_at
+FROM shifts
+WHERE id = $1
+FOR NO KEY UPDATE;
+
+-- name: StaffBranch :one
+-- The branch a person belongs to; NULL for the owner.
+SELECT branch_id
+FROM staff
+WHERE id = $1;
+
+-- name: CashHandIn :one
+-- The cash a person handed in for a shift, when it was entered.
+SELECT handed_in_cents, note
+FROM cash_hand_ins
+WHERE shift_id = $1 AND staff_id = $2;
+
+-- name: SetCashHandIn :exec
+-- Entering it again replaces it.
+INSERT INTO cash_hand_ins (shift_id, branch_id, staff_id, handed_in_cents, note, entered_by, entered_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (shift_id, staff_id) DO UPDATE
+SET handed_in_cents = EXCLUDED.handed_in_cents,
+    note = EXCLUDED.note,
+    entered_by = EXCLUDED.entered_by,
+    entered_at = EXCLUDED.entered_at;
+
+-- name: ShiftCash :many
+-- The shift cash check: for each person, the cash payments they took at
+-- the branch from since up to until (no end while the shift is open), the
+-- tips included, and the cash they handed in. A moved payment's two rows
+-- carry its time and taker, so a move changes nothing here; payments
+-- counts the payments taken, not the rows of moves. The people are those
+-- with tables in the shift, those who took cash in it, and those whose
+-- cash was entered; by name.
+WITH taken AS (
+    SELECT p.taken_by AS staff_id,
+           count(*) FILTER (WHERE p.moved_payment_id IS NULL) AS payments,
+           sum(p.amount_cents) AS amount_cents,
+           sum(p.tip_cents) AS tip_cents
+    FROM payments p
+    WHERE p.branch_id = @branch_id AND p.kind = 'cash'
+      AND p.taken_at >= @since::timestamptz
+      AND (sqlc.narg('until')::timestamptz IS NULL OR p.taken_at < sqlc.narg('until')::timestamptz)
+    GROUP BY p.taken_by
+), people AS (
+    SELECT a.staff_id FROM shift_assignments a WHERE a.shift_id = @shift_id
+    UNION SELECT t.staff_id FROM taken t
+    UNION SELECT h.staff_id FROM cash_hand_ins h WHERE h.shift_id = @shift_id
+)
+SELECT s.id AS staff_id, s.name,
+       coalesce(t.payments, 0)::int AS payments,
+       coalesce(t.amount_cents, 0)::bigint AS expected_cents,
+       coalesce(t.tip_cents, 0)::bigint AS tip_cents,
+       h.handed_in_cents, coalesce(h.note, '')::text AS note,
+       h.entered_by, e.name AS entered_by_name, h.entered_at
+FROM people pe
+JOIN staff s ON s.id = pe.staff_id
+LEFT JOIN taken t ON t.staff_id = s.id
+LEFT JOIN cash_hand_ins h ON h.shift_id = @shift_id AND h.staff_id = s.id
+LEFT JOIN staff e ON e.id = h.entered_by
+ORDER BY s.name, s.id;

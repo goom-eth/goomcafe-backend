@@ -144,7 +144,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	a.jobs.Add(jobs.Job{Name: "payments.forget_names", Every: payments.ForgetNamesEvery, Run: a.payments.ForgetNames})
 	// The night reports, made at each branch's closing time, ask paying
 	// what the tables owe.
-	a.reports = reports.New(a.db, reportBills{a.payments}, a.clock)
+	a.reports = reports.New(a.db, a.audit, reportBills{a.payments}, a.clock)
 	a.jobs.Add(jobs.Job{Name: "reports.night", Every: reports.MakeEvery, Run: a.reports.MakeDue})
 	if partner != nil {
 		a.jobs.Add(jobs.Job{Name: "banks.refresh", Every: banks.RefreshEvery, Run: a.banks.Refresh})

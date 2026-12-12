@@ -977,6 +977,43 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/night-reports", nil, 200)
 
+	// --- The shift cash check (GOO-135) -------------------------------------
+	// Saturday is still open, and every cash payment of the day was taken
+	// in it: the check's cash is the day's cash, person by person.
+	type cashLine struct {
+		StaffID         string `json:"staff_id"`
+		Payments        int    `json:"payments"`
+		ExpectedCents   int64  `json:"expected_cents"`
+		HandedInCents   *int64 `json:"handed_in_cents"`
+		DifferenceCents *int64 `json:"difference_cents"`
+	}
+	var saturdaysCash struct {
+		State  string     `json:"state"`
+		People []cashLine `json:"people"`
+	}
+	api.ok(sara, "GET", "/shifts/"+saturday+"/cash", nil, 200).decode(&saturdaysCash)
+	var cashPayments int
+	var cashTaken, dawitsCash int64
+	for _, p := range saturdaysCash.People {
+		cashPayments += p.Payments
+		cashTaken += p.ExpectedCents
+		if p.StaffID == dawit {
+			dawitsCash = p.ExpectedCents
+		}
+	}
+	if saturdaysCash.State != "open" || cashPayments != 5 || cashTaken != today.Totals.CashCents || dawitsCash == 0 {
+		t.Errorf("Saturday's cash: %d payments, %d, Dawit %d; the day's cash is %d: %+v",
+			cashPayments, cashTaken, dawitsCash, today.Totals.CashCents, saturdaysCash)
+	}
+	// Dawit hands in 5 birr less than he took.
+	var dawitsLine cashLine
+	api.ok(sara, "PUT", "/shifts/"+saturday+"/cash/"+dawit, map[string]any{"handed_in_cents": dawitsCash - 500, "note": "5 birr short"}, 200).
+		decode(&dawitsLine)
+	if d := dawitsLine.DifferenceCents; d == nil || *d != -500 || dawitsLine.ExpectedCents != dawitsCash {
+		t.Errorf("Dawit's cash: %+v", dawitsLine)
+	}
+	api.ok(sara, "PUT", "/shifts/"+saturday+"/cash/"+uuid.NewString(), map[string]any{"handed_in_cents": 0}, 404)
+
 	// --- The owner's numbers (GOO-94) ----------------------------------------
 	// Both branches, live, each on its own day, and the total. Bole's
 	// payments are those of its day so far.
@@ -1067,6 +1104,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"table.guests_moved",
 		"stock.entered", "stock.entered",
 		"branch.closing_time_set", "printed_receipt.saved",
+		"cash.handed_in",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -1093,14 +1131,14 @@ func TestSettingUpACafe(t *testing.T) {
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (5), its areas and tables (19), its menu (5), its
 	// ingredients, recipes and stock entries (10), its shifts (9), its
-	// service (3), its payments (5) and its closing time (1). The shared menu
-	// belongs to no branch.
+	// service (3), its payments (5), its closing time (1) and the cash handed
+	// in (1). The shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 72 {
-		t.Errorf("Bole's log has %d entries, want 72: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 73 {
+		t.Errorf("Bole's log has %d entries, want 73: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

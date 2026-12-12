@@ -52,7 +52,7 @@ server/
 │   ├── buzz/              what buzzes a waiter's phone: settings, push tokens, the buzzes read from the events, the relay client
 │   ├── ratings/           the guests' stars for a visit and thumbs for their dishes, once settled; each waiter's stars, each dish's thumbs
 │   ├── stock/             each branch's ingredients, the recipes of its menu, the stock's movements (orders, deliveries, counts, waste) and its warnings
-│   ├── reports/           the report queries: the money by way and bank, what each person did, discounts, printed receipts that differ, tables closed unpaid or open; each branch's days, the night report made at the closing time and kept, the day so far; the owner's Today of every branch, staff numbers and receipts that differ
+│   ├── reports/           the report queries: the money by way and bank, what each person did, discounts, printed receipts that differ, tables closed unpaid or open; each branch's days, the night report made at the closing time and kept, the day so far; the shift cash check and the cash handed in; the owner's Today of every branch, staff numbers and receipts that differ
 │   ├── yeardata/          a year of a cafe's service, made for tests: the report queries are timed on it
 │   └── cafe/              the cafe and its branches, and each one's closing time; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand

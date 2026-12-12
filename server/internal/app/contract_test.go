@@ -26,9 +26,7 @@ import (
 var notBuiltYet = []string{
 	// The phase 5 contract: the night report, the cash check and the
 	// owner's numbers (GOO-57). The night report is GOO-62's; Today, the
-	// staff and the receipts are GOO-94's.
-	"GET /api/v1/shifts/{shift_id}/cash",
-	"PUT /api/v1/shifts/{shift_id}/cash/{staff_id}",
+	// staff and the receipts are GOO-94's; the cash check, GOO-135's.
 	"GET /api/v1/reports/price-changes",
 }
 

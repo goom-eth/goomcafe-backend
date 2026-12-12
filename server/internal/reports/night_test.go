@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/access/accesstest"
 	"goomcafe.et/server/internal/platform/actor"
@@ -49,7 +50,7 @@ func newNight(t *testing.T) *night {
 	n.exec(`UPDATE branches SET created_at = $1`, dayFrom.Add(-12*time.Hour))
 	// v4 is still open at midnight, with 300 paid and 120 to pay; v3 left
 	// owing 250.
-	n.reports = reports.New(database, fakeBills{n.v4: {Paid: 30000, Owed: 12000}, n.v3: {Owed: 25000}}, n.clock)
+	n.reports = reports.New(database, audit.New(n.clock), fakeBills{n.v4: {Paid: 30000, Owed: 12000}, n.v3: {Owed: 25000}}, n.clock)
 	n.manager = &actor.Actor{StaffID: n.testDay.manager, Role: actor.RoleManager, BranchID: n.bole}
 	return n
 }

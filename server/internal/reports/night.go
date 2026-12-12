@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/apierr"
 	"goomcafe.et/server/internal/platform/clock"
@@ -87,20 +88,24 @@ func (b Bill) owes(visit uuid.UUID) (paid, owed int64) {
 type Reports struct {
 	db    *db.DB
 	q     *reportsdb.Queries
+	audit *audit.Log
 	bills Bills
 	clock clock.Clock
 }
 
 // New returns the reports.
-func New(database *db.DB, bills Bills, clk clock.Clock) *Reports {
-	return &Reports{db: database, q: reportsdb.New(database), bills: bills, clock: clk}
+func New(database *db.DB, log *audit.Log, bills Bills, clk clock.Clock) *Reports {
+	return &Reports{db: database, q: reportsdb.New(database), audit: log, bills: bills, clock: clk}
 }
 
-// Register adds the routes of the night report and the owner's numbers.
+// Register adds the routes of the night report, the shift cash check and
+// the owner's numbers.
 func (s *Reports) Register(api *access.Router) {
 	api.Get(access.Manager, "/branches/{branch_id}/today", s.today)
 	api.Get(access.Manager, "/branches/{branch_id}/night-reports", s.listNightReports)
 	api.Get(access.Manager, "/branches/{branch_id}/night-reports/{date}", s.getNightReport)
+	api.Get(access.Manager, "/shifts/{shift_id}/cash", s.shiftCash)
+	api.Put(access.Manager, "/shifts/{shift_id}/cash/{staff_id}", s.setShiftCash)
 	api.Get(access.Owner, "/reports/today", s.cafeToday)
 	api.Get(access.Owner, "/reports/staff", s.staffNumbers)
 	api.Get(access.Owner, "/reports/receipt-differences", s.receiptDifferences)

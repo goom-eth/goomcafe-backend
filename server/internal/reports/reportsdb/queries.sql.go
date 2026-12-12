@@ -41,6 +41,58 @@ func (q *Queries) AddNightReport(ctx context.Context, arg AddNightReportParams) 
 	return err
 }
 
+const cashHandIn = `-- name: CashHandIn :one
+SELECT handed_in_cents, note
+FROM cash_hand_ins
+WHERE shift_id = $1 AND staff_id = $2
+`
+
+type CashHandInParams struct {
+	ShiftID uuid.UUID
+	StaffID uuid.UUID
+}
+
+type CashHandInRow struct {
+	HandedInCents int64
+	Note          string
+}
+
+// The cash a person handed in for a shift, when it was entered.
+func (q *Queries) CashHandIn(ctx context.Context, arg CashHandInParams) (CashHandInRow, error) {
+	row := q.db.QueryRow(ctx, cashHandIn, arg.ShiftID, arg.StaffID)
+	var i CashHandInRow
+	err := row.Scan(&i.HandedInCents, &i.Note)
+	return i, err
+}
+
+const cashShift = `-- name: CashShift :one
+SELECT id, branch_id, state, opened_at, closed_at
+FROM shifts
+WHERE id = $1
+`
+
+type CashShiftRow struct {
+	ID       uuid.UUID
+	BranchID uuid.UUID
+	State    string
+	OpenedAt *time.Time
+	ClosedAt *time.Time
+}
+
+// A shift, as its cash check reads it.
+func (q *Queries) CashShift(ctx context.Context, id uuid.UUID) (CashShiftRow, error) {
+	row := q.db.QueryRow(ctx, cashShift, id)
+	var i CashShiftRow
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.State,
+		&i.OpenedAt,
+		&i.ClosedAt,
+	)
+	return i, err
+}
+
 const closedUnpaid = `-- name: ClosedUnpaid :many
 SELECT v.id AS visit_id, v.branch_id, t.name AS table_name, v.opened_at, v.closed_at,
        v.closed_by, s.name AS closed_by_name
@@ -285,6 +337,36 @@ func (q *Queries) LastNightReport(ctx context.Context, branchID uuid.UUID) (Last
 	return i, err
 }
 
+const lockCashShift = `-- name: LockCashShift :one
+SELECT id, branch_id, state, opened_at, closed_at
+FROM shifts
+WHERE id = $1
+FOR NO KEY UPDATE
+`
+
+type LockCashShiftRow struct {
+	ID       uuid.UUID
+	BranchID uuid.UUID
+	State    string
+	OpenedAt *time.Time
+	ClosedAt *time.Time
+}
+
+// The same, locked until the transaction ends: two entries of the cash of
+// one shift, and a change to the shift, wait for each other.
+func (q *Queries) LockCashShift(ctx context.Context, id uuid.UUID) (LockCashShiftRow, error) {
+	row := q.db.QueryRow(ctx, lockCashShift, id)
+	var i LockCashShiftRow
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.State,
+		&i.OpenedAt,
+		&i.ClosedAt,
+	)
+	return i, err
+}
+
 const money = `-- name: Money :many
 
 SELECT p.branch_id, p.kind, p.bank, p.into_bank,
@@ -326,7 +408,9 @@ type MoneyRow struct {
 // (point 24): these queries only read a time. They decide no rule: what a
 // table owes is paying's, and is asked of it.
 //
-// They read the tables of other features, and change nothing.
+// They read the tables of other features, and change nothing. The cash
+// handed in at the end of a shift (cash_hand_ins) is the one table that is
+// theirs.
 // The money taken, by branch, way, bank and the bank it reached: the
 // night report's lines, and the owner's "today". A payment counts at the
 // time it was taken (point 24). A moved payment's two rows carry its time,
@@ -680,6 +764,147 @@ func (q *Queries) ReceiptDifferences(ctx context.Context, arg ReceiptDifferences
 		return nil, err
 	}
 	return items, nil
+}
+
+const setCashHandIn = `-- name: SetCashHandIn :exec
+INSERT INTO cash_hand_ins (shift_id, branch_id, staff_id, handed_in_cents, note, entered_by, entered_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (shift_id, staff_id) DO UPDATE
+SET handed_in_cents = EXCLUDED.handed_in_cents,
+    note = EXCLUDED.note,
+    entered_by = EXCLUDED.entered_by,
+    entered_at = EXCLUDED.entered_at
+`
+
+type SetCashHandInParams struct {
+	ShiftID       uuid.UUID
+	BranchID      uuid.UUID
+	StaffID       uuid.UUID
+	HandedInCents int64
+	Note          string
+	EnteredBy     uuid.UUID
+	EnteredAt     time.Time
+}
+
+// Entering it again replaces it.
+func (q *Queries) SetCashHandIn(ctx context.Context, arg SetCashHandInParams) error {
+	_, err := q.db.Exec(ctx, setCashHandIn,
+		arg.ShiftID,
+		arg.BranchID,
+		arg.StaffID,
+		arg.HandedInCents,
+		arg.Note,
+		arg.EnteredBy,
+		arg.EnteredAt,
+	)
+	return err
+}
+
+const shiftCash = `-- name: ShiftCash :many
+WITH taken AS (
+    SELECT p.taken_by AS staff_id,
+           count(*) FILTER (WHERE p.moved_payment_id IS NULL) AS payments,
+           sum(p.amount_cents) AS amount_cents,
+           sum(p.tip_cents) AS tip_cents
+    FROM payments p
+    WHERE p.branch_id = $2 AND p.kind = 'cash'
+      AND p.taken_at >= $3::timestamptz
+      AND ($4::timestamptz IS NULL OR p.taken_at < $4::timestamptz)
+    GROUP BY p.taken_by
+), people AS (
+    SELECT a.staff_id FROM shift_assignments a WHERE a.shift_id = $1
+    UNION SELECT t.staff_id FROM taken t
+    UNION SELECT h.staff_id FROM cash_hand_ins h WHERE h.shift_id = $1
+)
+SELECT s.id AS staff_id, s.name,
+       coalesce(t.payments, 0)::int AS payments,
+       coalesce(t.amount_cents, 0)::bigint AS expected_cents,
+       coalesce(t.tip_cents, 0)::bigint AS tip_cents,
+       h.handed_in_cents, coalesce(h.note, '')::text AS note,
+       h.entered_by, e.name AS entered_by_name, h.entered_at
+FROM people pe
+JOIN staff s ON s.id = pe.staff_id
+LEFT JOIN taken t ON t.staff_id = s.id
+LEFT JOIN cash_hand_ins h ON h.shift_id = $1 AND h.staff_id = s.id
+LEFT JOIN staff e ON e.id = h.entered_by
+ORDER BY s.name, s.id
+`
+
+type ShiftCashParams struct {
+	ShiftID  uuid.UUID
+	BranchID uuid.UUID
+	Since    time.Time
+	Until    *time.Time
+}
+
+type ShiftCashRow struct {
+	StaffID       uuid.UUID
+	Name          string
+	Payments      int32
+	ExpectedCents int64
+	TipCents      int64
+	HandedInCents *int64
+	Note          string
+	EnteredBy     *uuid.UUID
+	EnteredByName *string
+	EnteredAt     *time.Time
+}
+
+// The shift cash check: for each person, the cash payments they took at
+// the branch from since up to until (no end while the shift is open), the
+// tips included, and the cash they handed in. A moved payment's two rows
+// carry its time and taker, so a move changes nothing here; payments
+// counts the payments taken, not the rows of moves. The people are those
+// with tables in the shift, those who took cash in it, and those whose
+// cash was entered; by name.
+func (q *Queries) ShiftCash(ctx context.Context, arg ShiftCashParams) ([]ShiftCashRow, error) {
+	rows, err := q.db.Query(ctx, shiftCash,
+		arg.ShiftID,
+		arg.BranchID,
+		arg.Since,
+		arg.Until,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ShiftCashRow{}
+	for rows.Next() {
+		var i ShiftCashRow
+		if err := rows.Scan(
+			&i.StaffID,
+			&i.Name,
+			&i.Payments,
+			&i.ExpectedCents,
+			&i.TipCents,
+			&i.HandedInCents,
+			&i.Note,
+			&i.EnteredBy,
+			&i.EnteredByName,
+			&i.EnteredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const staffBranch = `-- name: StaffBranch :one
+SELECT branch_id
+FROM staff
+WHERE id = $1
+`
+
+// The branch a person belongs to; NULL for the owner.
+func (q *Queries) StaffBranch(ctx context.Context, id uuid.UUID) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, staffBranch, id)
+	var branch_id *uuid.UUID
+	err := row.Scan(&branch_id)
+	return branch_id, err
 }
 
 const stars = `-- name: Stars :many
