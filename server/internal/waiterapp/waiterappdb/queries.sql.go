@@ -192,7 +192,7 @@ func (q *Queries) OpenRequests(ctx context.Context, branchID uuid.UUID) ([]OpenR
 }
 
 const orderLines = `-- name: OrderLines :many
-SELECT id, order_id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, state
+SELECT id, order_id, item_id, size_id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, state
 FROM order_items
 WHERE order_id = ANY($1::uuid[])
   AND (state <> 'refused' OR refused_reason = 'sold_out')
@@ -202,6 +202,8 @@ ORDER BY order_id, position
 type OrderLinesRow struct {
 	ID             uuid.UUID
 	OrderID        uuid.UUID
+	ItemID         uuid.UUID
+	SizeID         *uuid.UUID
 	Name           string
 	NameAm         *string
 	SizeName       *string
@@ -228,6 +230,8 @@ func (q *Queries) OrderLines(ctx context.Context, orderIds []uuid.UUID) ([]Order
 		if err := rows.Scan(
 			&i.ID,
 			&i.OrderID,
+			&i.ItemID,
+			&i.SizeID,
 			&i.Name,
 			&i.NameAm,
 			&i.SizeName,

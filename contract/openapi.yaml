@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.16.0
+  version: 0.17.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -303,8 +303,16 @@ info:
     - **What a table owes** follows the bill's rules below. `total` is its confirmed
       items; `due` is its bill, or the whole bill when it pays together; `paid` is the
       sales part of the payments toward it.
-    - The stock is not kept until phase 5: every line's stock is `ok`, with no count, and
-      `GET /stock-warnings` answers an empty list.
+    - **What the stock says** of an item (0.17.0, GOO-93), its `stock`, follows the
+      branch's stock. A serving takes what a sale would take (point 22): a size's recipe
+      lines when it has any, in place of the item's own; each option's added; an
+      ingredient that comes to zero or less is not taken. An ingredient switched off is
+      not counted. Then `left` is how many more servings the stock allows, the fewest any
+      of its ingredients allows, and never below 0; `null` when its recipe takes nothing
+      counted. The `level` is `out` when `left` is 0, `low` when one of its ingredients is
+      low (at its `warn_at` or below), and `ok` otherwise. A menu's item is its serving at
+      the size it is priced at (its cheapest), with no option; an order's line is its own
+      size and options. Stock only warns: an item `out` can still be ordered.
     - **The Idempotency-Key header** (0.11.0) is one per waiter action; the app sends the
       same key again when it retries the action. A repeated key of the same waiter is
       answered as the first time was, and nothing is done twice. Confirming keeps the key's
@@ -1163,7 +1171,9 @@ paths:
       operationId: listWaiterStockWarnings
       summary: Items running low or out in the branch's stock
       x-access-level: staff
-      description: The lowest first. The stock is not kept until phase 5, so the list is empty.
+      description: |
+        The items of the branch's menu, as `GET /menu` shows them, whose stock is `low` or
+        `out`: the fewest `left` first, then by name. An item marked sold out is listed too.
       responses:
         "200":
           description: The warnings
@@ -8389,7 +8399,7 @@ components:
           type: integer
           format: int64
           nullable: true
-          description: How many more the stock allows, when known
+          description: How many more servings the stock allows; `null` when its recipe takes nothing counted
 
     WaiterStockWarning:
       type: object

@@ -16,8 +16,10 @@
 package waiterapp
 
 import (
+	"cmp"
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,15 +90,31 @@ type Part struct {
 	Due     int64
 }
 
+// Stocks is what the screens ask of the branch's stock, which owns its
+// rules (GOO-93). app gives it the stock feature.
+type Stocks interface {
+	// Levels is what the stock says of each serving, in order, read in tx.
+	Levels(ctx context.Context, tx db.Tx, branch uuid.UUID, servings []Serving) ([]Stock, error)
+}
+
+// Serving is an item as the stock is asked about it: at a size (nil for
+// none), with options.
+type Serving struct {
+	Item    uuid.UUID
+	Size    *uuid.UUID
+	Options []uuid.UUID
+}
+
 // Screens serves the waiter app's screens.
 type Screens struct {
-	db    *db.DB
-	money Money
+	db     *db.DB
+	money  Money
+	stocks Stocks
 }
 
 // New returns the screens.
-func New(database *db.DB, money Money) *Screens {
-	return &Screens{db: database, money: money}
+func New(database *db.DB, money Money, stocks Stocks) *Screens {
+	return &Screens{db: database, money: money, stocks: stocks}
 }
 
 // Register adds the routes.
@@ -300,13 +318,36 @@ func (s *Screens) alerts(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, http.StatusOK, out)
 }
 
-// stockWarnings answers nothing yet: the branch's stock is not kept until
-// phase 5 (GOO-47), so nothing runs low.
+// stockWarnings is the items of the menu, as GET /menu shows them, whose
+// stock is low or out: the fewest left first, then by name. A sold-out item
+// is listed too: the stock says what the kitchen has, sold out what the
+// waiter decided.
 func (s *Screens) stockWarnings(w http.ResponseWriter, r *http.Request) error {
-	if _, err := branchOf(r.Context()); err != nil {
+	ctx := r.Context()
+	a, err := branchOf(ctx)
+	if err != nil {
 		return err
 	}
-	return httpx.JSON(w, http.StatusOK, []struct{}{})
+	out := []StockWarning{}
+	err = s.db.InSnapshot(ctx, func(tx db.Tx) error {
+		menu, err := s.menuOf(ctx, tx, a.BranchID)
+		for _, c := range menu {
+			for _, it := range c.Items {
+				if it.Stock.Level != stockOK.Level {
+					out = append(out, StockWarning{ItemID: it.ID, Name: it.Name, NameAm: it.NameAm, Stock: it.Stock})
+				}
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	// A warning has a count: an item takes something the stock counts.
+	slices.SortStableFunc(out, func(a, b StockWarning) int {
+		return cmp.Or(cmp.Compare(*a.Stock.Left, *b.Stock.Left), cmp.Compare(a.Name, b.Name))
+	})
+	return httpx.JSON(w, http.StatusOK, out)
 }
 
 // menu is the branch's menu that is switched on, as the waiter adds from it
@@ -319,10 +360,25 @@ func (s *Screens) menu(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out := []MenuCategory{}
+	var out []MenuCategory
 	err = s.db.InSnapshot(ctx, func(tx db.Tx) error {
+		out, err = s.menuOf(ctx, tx, a.BranchID)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// menuOf is the branch's menu, each item with what the stock says of it at
+// the size it is priced at, with no option.
+func (s *Screens) menuOf(ctx context.Context, tx db.Tx, branch uuid.UUID) ([]MenuCategory, error) {
+	out := []MenuCategory{}
+	var servings []Serving
+	err := func() error {
 		q := waiterappdb.New(tx)
-		rows, err := q.Menu(ctx, a.BranchID)
+		rows, err := q.Menu(ctx, branch)
 		if err != nil {
 			return err
 		}
@@ -343,22 +399,36 @@ func (s *Screens) menu(w http.ResponseWriter, r *http.Request) error {
 				out = append(out, MenuCategory{id: row.CategoryID, Name: row.CategoryName, NameAm: row.CategoryNameAm, Items: []MenuItem{}})
 			}
 			item := MenuItem{ID: row.ID, Name: row.Name, NameAm: row.NameAm, Price: row.PriceCents,
-				Sizes: sizesOf[row.ID], SoldOut: row.SoldOut, Stock: stockOK}
+				Sizes: sizesOf[row.ID], SoldOut: row.SoldOut}
 			if item.Sizes == nil {
 				item.Sizes = []MenuSize{}
 			}
+			serving := Serving{Item: row.ID}
 			for i, sz := range item.Sizes {
 				if i == 0 || sz.Price < item.Price {
 					item.Price = sz.Price
+					serving.Size = &item.Sizes[i].ID
 				}
 			}
+			servings = append(servings, serving)
 			c := &out[len(out)-1]
 			c.Items = append(c.Items, item)
 		}
 		return nil
-	})
+	}()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return httpx.JSON(w, http.StatusOK, out)
+	levels, err := s.stocks.Levels(ctx, tx, branch, servings)
+	if err != nil {
+		return nil, err
+	}
+	n := 0
+	for i := range out {
+		for j := range out[i].Items {
+			out[i].Items[j].Stock = levels[n]
+			n++
+		}
+	}
+	return out, nil
 }

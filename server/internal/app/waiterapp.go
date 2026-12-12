@@ -9,8 +9,29 @@ import (
 	"goomcafe.et/server/internal/payments"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/reports"
+	"goomcafe.et/server/internal/stock"
 	"goomcafe.et/server/internal/waiterapp"
 )
+
+// stockLevels gives the waiter app's screens what the branch's stock says
+// of each item (waiterapp.Stocks): the stock owns the rule.
+type stockLevels struct{ s *stock.Stock }
+
+func (l stockLevels) Levels(ctx context.Context, tx db.Tx, branch uuid.UUID, servings []waiterapp.Serving) ([]waiterapp.Stock, error) {
+	in := make([]stock.Serving, len(servings))
+	for i, sv := range servings {
+		in[i] = stock.Serving{Item: sv.Item, Size: sv.Size, Options: sv.Options}
+	}
+	levels, err := l.s.Levels(ctx, tx, branch, in)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]waiterapp.Stock, len(levels))
+	for i, lv := range levels {
+		out[i] = waiterapp.Stock{Level: lv.Level, Left: lv.Left}
+	}
+	return out, nil
+}
 
 // owed gives the waiter app's screens what paying works out of a visit
 // (waiterapp.Money). Paying together, the bill is the group's: what its

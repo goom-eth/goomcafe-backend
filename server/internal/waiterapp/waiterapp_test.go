@@ -31,6 +31,36 @@ func (m money) Owed(_ context.Context, _ db.Tx, visit uuid.UUID) (waiterapp.Owed
 	return m[visit], nil
 }
 
+// stocks is the stock, as the screens see it: what it says of each item,
+// "ok" when it says nothing. It keeps the servings it was asked about.
+type stocks struct {
+	of    map[uuid.UUID]waiterapp.Stock
+	asked []waiterapp.Serving
+}
+
+func (s *stocks) Levels(_ context.Context, _ db.Tx, _ uuid.UUID, servings []waiterapp.Serving) ([]waiterapp.Stock, error) {
+	s.asked = append(s.asked, servings...)
+	out := make([]waiterapp.Stock, len(servings))
+	for i, sv := range servings {
+		out[i] = waiterapp.Stock{Level: "ok"}
+		if st, ok := s.of[sv.Item]; ok {
+			out[i] = st
+		}
+	}
+	return out, nil
+}
+
+// askedOf is every serving of the item the stock was asked about.
+func (s *stocks) askedOf(item uuid.UUID) []waiterapp.Serving {
+	var out []waiterapp.Serving
+	for _, sv := range s.asked {
+		if sv.Item == item {
+			out = append(out, sv)
+		}
+	}
+	return out
+}
+
 // cafe is Bole in the evening shift. Dawit serves tables 1 and 2, and helps
 // at table 4, which has no waiter; Abel serves table 3. Table 5 is switched
 // off.
@@ -43,9 +73,11 @@ type cafe struct {
 	t                       *testing.T
 	db                      *db.DB
 	money                   money
+	stocks                  *stocks
 	bole                    uuid.UUID
 	table                   map[int]uuid.UUID
 	visit2, o1, o2, o3      uuid.UUID
+	macchiato, small, shot  uuid.UUID
 	paid, moved, moveRow    uuid.UUID
 	dawit, abel, sara, hana *actor.Actor
 	owner                   *actor.Actor
@@ -53,9 +85,9 @@ type cafe struct {
 
 func newCafe(t *testing.T) *cafe {
 	t.Helper()
-	c := &cafe{t: t, db: dbtest.New(t), money: money{}, bole: uuid.New(), table: map[int]uuid.UUID{},
+	c := &cafe{t: t, db: dbtest.New(t), money: money{}, stocks: &stocks{of: map[uuid.UUID]waiterapp.Stock{}}, bole: uuid.New(), table: map[int]uuid.UUID{},
 		visit2: uuid.New(), o1: uuid.New(), o2: uuid.New(), o3: uuid.New(),
-		paid: uuid.New(), moved: uuid.New(), moveRow: uuid.New()}
+		paid: uuid.New(), moved: uuid.New(), moveRow: uuid.New(), small: uuid.New(), shot: uuid.New()}
 	piassa := uuid.New()
 	person := func(branch uuid.UUID, role actor.Role) *actor.Actor {
 		return &actor.Actor{StaffID: uuid.New(), Role: role, BranchID: branch}
@@ -85,9 +117,12 @@ func newCafe(t *testing.T) *cafe {
 		phone, c.bole, c.table[1], now)
 	c.exec(`INSERT INTO orders (id, branch_id, table_id, source, client_id, guest_device_id, state, sent_at)
 		VALUES ($1, $2, $3, 'guest', gen_random_uuid(), $4, 'waiting', $5)`, c.o1, c.bole, c.table[1], phone, now.Add(-2*time.Minute))
-	c.exec(`INSERT INTO order_items (order_id, position, item_id, name, name_am, size_name, options, quantity, unit_price_cents, state)
-		VALUES ($1, 0, $2, 'Macchiato', 'ማኪያቶ', 'Small', '[{"option_id":"`+uuid.NewString()+`","name":"Extra shot","name_am":null,"extra_price_cents":1500}]', 2, 9000, 'waiting')`,
-		c.o1, c.menuItem())
+	c.macchiato = c.menuItem()
+	c.exec(`INSERT INTO item_sizes (id, menu_id, item_id, name, price_cents) SELECT $1, menu_id, id, 'Small', 7500 FROM menu_items WHERE id = $2`,
+		c.small, c.macchiato)
+	c.exec(`INSERT INTO order_items (order_id, position, item_id, size_id, name, name_am, size_name, options, quantity, unit_price_cents, state)
+		VALUES ($1, 0, $2, $3, 'Macchiato', 'ማኪያቶ', 'Small', '[{"option_id":"`+c.shot.String()+`","name":"Extra shot","name_am":null,"extra_price_cents":1500}]', 2, 9000, 'waiting')`,
+		c.o1, c.macchiato, c.small)
 	c.exec(`INSERT INTO requests (branch_id, table_id, kind, order_id, waiter_id, opened_at, last_tap_at) VALUES ($1, $2, 'order', $3, $4, $5, $5)`,
 		c.bole, c.table[1], c.o1, c.dawit.StaffID, now.Add(-2*time.Minute))
 	c.exec(`INSERT INTO requests (branch_id, table_id, kind, waiter_id, taps, state, opened_at, last_tap_at) VALUES ($1, $2, 'call', $3, 2, 'called_again', $4, $4)`,
@@ -175,7 +210,7 @@ func (a answer) decode(v any) {
 func (c *cafe) get(who *actor.Actor, path string) answer {
 	c.t.Helper()
 	root := httpx.NewRouter()
-	waiterapp.New(c.db, c.money).Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)))
+	waiterapp.New(c.db, c.money, c.stocks).Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)))
 	rec := httptest.NewRecorder()
 	root.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1"+path, nil))
 	return answer{t: c.t, status: rec.Code, body: rec.Body.Bytes()}
@@ -254,11 +289,14 @@ func TestATableNow(t *testing.T) {
 	}
 
 	// Table 1: before its visit opens, the order that waits is the first;
-	// its options follow its name.
+	// its options follow its name. The stock is asked about the line at its
+	// own size and with its own options.
+	low := waiterapp.Stock{Level: "low", Left: ptr[int64](3)}
+	c.stocks.of[c.macchiato] = low
 	d1 := detail(c.dawit, 1)
 	want1 := []waiterapp.TableOrder{{ID: c.o1, At: now.Add(-2 * time.Minute), First: true, Lines: []waiterapp.OrderLine{{
 		Name: "Macchiato (Extra shot)", NameAm: "ማኪያቶ (Extra shot)", Size: ptr("Small"), Qty: 2, UnitPrice: 9000,
-		State: "waiting", Stock: waiterapp.Stock{Level: "ok"},
+		State: "waiting", Stock: low,
 	}}}}
 	if len(d1.Orders) == 1 && len(d1.Orders[0].Lines) == 1 {
 		want1[0].Lines[0].ID = d1.Orders[0].Lines[0].ID
@@ -266,6 +304,10 @@ func TestATableNow(t *testing.T) {
 	}
 	if !reflect.DeepEqual(d1.Orders, want1) || d1.Calls != 2 || len(d1.Payments) != 0 || d1.Printed != nil || len(d1.Parts) != 0 {
 		t.Errorf("table 1: %+v", d1)
+	}
+	wantAsked := []waiterapp.Serving{{Item: c.macchiato, Size: &c.small, Options: []uuid.UUID{c.shot}}}
+	if got := c.stocks.askedOf(c.macchiato); !reflect.DeepEqual(got, wantAsked) {
+		t.Errorf("the stock was asked about table 1's line as %+v, want %+v", got, wantAsked)
 	}
 
 	// Table 2: the confirmed order is the first; a refused line is sold
@@ -316,6 +358,7 @@ func TestTheAlertsAndTheStock(t *testing.T) {
 	if a := c.get(c.hana, "/alerts"); string(a.body) != "[]\n" {
 		t.Errorf("Piassa's alerts: %s", a.body)
 	}
+	// Bole has no menu, so nothing on it to warn about.
 	if a := c.get(c.dawit, "/stock-warnings"); a.status != http.StatusOK || string(a.body) != "[]\n" {
 		t.Errorf("the stock warnings: %d %s", a.status, a.body)
 	}
@@ -343,20 +386,56 @@ func TestTheMenu(t *testing.T) {
 		($1, $3, $4, 'Large', 'ትልቅ', 6000, 2, true), ($2, $3, $4, 'Small', NULL, 4000, 1, true),
 		(gen_random_uuid(), $3, $4, 'Tiny', NULL, 1000, 0, false)`, large, small, menu, macchiato)
 
+	// The stock: Macchiato is low, Shiro and Tibs are out; Tibs's count
+	// says nothing of Kitfo, which is switched off.
+	ok := waiterapp.Stock{Level: "ok"}
+	lowMacchiato := waiterapp.Stock{Level: "low", Left: ptr[int64](4)}
+	out := waiterapp.Stock{Level: "out", Left: ptr[int64](0)}
+	c.stocks.of[macchiato], c.stocks.of[shiro], c.stocks.of[tibs] = lowMacchiato, out, out
+
 	a := c.get(c.dawit, "/menu")
 	var got []waiterapp.MenuCategory
 	a.decode(&got)
-	ok := waiterapp.Stock{Level: "ok"}
 	want := []waiterapp.MenuCategory{
-		{Name: "Drinks", NameAm: "መጠጥ", Items: []waiterapp.MenuItem{{ID: macchiato, Name: "Macchiato", NameAm: "ማኪያቶ", Price: 4000, Stock: ok,
+		{Name: "Drinks", NameAm: "መጠጥ", Items: []waiterapp.MenuItem{{ID: macchiato, Name: "Macchiato", NameAm: "ማኪያቶ", Price: 4000, Stock: lowMacchiato,
 			Sizes: []waiterapp.MenuSize{{ID: small, Name: "Small", Price: 4000}, {ID: large, Name: "Large", NameAm: "ትልቅ", Price: 6000}}}}},
 		{Name: "Food", Items: []waiterapp.MenuItem{
-			{ID: shiro, Name: "Shiro", Price: 30000, Sizes: []waiterapp.MenuSize{}, SoldOut: true, Stock: ok},
-			{ID: tibs, Name: "Tibs", Price: 48000, Sizes: []waiterapp.MenuSize{}, Stock: ok},
+			{ID: shiro, Name: "Shiro", Price: 30000, Sizes: []waiterapp.MenuSize{}, SoldOut: true, Stock: out},
+			{ID: tibs, Name: "Tibs", Price: 48000, Sizes: []waiterapp.MenuSize{}, Stock: out},
 		}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the menu:\n%+v\nwant\n%+v", got, want)
+	}
+	// An item is asked about at the size it is priced at, with no option.
+	for item, size := range map[uuid.UUID]*uuid.UUID{macchiato: &small, tibs: nil} {
+		if asked := c.stocks.askedOf(item); len(asked) != 1 || !reflect.DeepEqual(asked[0], waiterapp.Serving{Item: item, Size: size}) {
+			t.Errorf("the stock was asked about %s as %+v", item, asked)
+		}
+	}
+
+	// The warnings: what is low or out, the fewest left first, then by
+	// name; an item sold out too. What is ok is not listed.
+	a = c.get(c.dawit, "/stock-warnings")
+	var warnings []waiterapp.StockWarning
+	a.decode(&warnings)
+	wantWarnings := []waiterapp.StockWarning{
+		{ItemID: shiro, Name: "Shiro", Stock: out},
+		{ItemID: tibs, Name: "Tibs", Stock: out},
+		{ItemID: macchiato, Name: "Macchiato", NameAm: "ማኪያቶ", Stock: lowMacchiato},
+	}
+	if !reflect.DeepEqual(warnings, wantWarnings) {
+		t.Errorf("the warnings:\n%+v\nwant\n%+v", warnings, wantWarnings)
+	}
+	c.stocks.of[macchiato] = ok
+	if a := c.get(c.dawit, "/stock-warnings"); !bytes.Contains(a.body, []byte(shiro.String())) || bytes.Contains(a.body, []byte(macchiato.String())) {
+		t.Errorf("Macchiato is ok again: %s", a.body)
+	}
+	if a := c.get(c.hana, "/stock-warnings"); a.status != http.StatusOK || string(a.body) != "[]\n" {
+		t.Errorf("Piassa's warnings: %d %s", a.status, a.body)
+	}
+	if a := c.get(c.owner, "/stock-warnings"); a.status != http.StatusForbidden {
+		t.Errorf("the owner's warnings: %d %s", a.status, a.body)
 	}
 	if a := c.get(c.hana, "/menu"); a.status != http.StatusOK || string(a.body) != "[]\n" {
 		t.Errorf("Piassa has no menu: %d %s", a.status, a.body)

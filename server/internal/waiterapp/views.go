@@ -3,6 +3,7 @@ package waiterapp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -64,16 +65,23 @@ type OrderLine struct {
 	Stock     Stock     `json:"stock"`
 }
 
-// Stock matches the WaiterStock schema. The stock is not kept until phase
-// 5 (GOO-47): every line is "ok", with no count.
+// Stock matches the WaiterStock schema: what the branch's stock says of an
+// item (GOO-93). Left is nil when its recipe takes nothing counted.
 type Stock struct {
 	Level string `json:"level"`
 	Left  *int64 `json:"left"`
 }
 
-// stockOK is every item's stock until the stock is kept, in phase 5
-// (GOO-47).
+// stockOK is the level of an item the stock does not warn about.
 var stockOK = Stock{Level: "ok"}
+
+// StockWarning matches the WaiterStockWarning schema.
+type StockWarning struct {
+	ItemID uuid.UUID `json:"item_id"`
+	Name   string    `json:"name"`
+	NameAm string    `json:"name_am"`
+	Stock  Stock     `json:"stock"`
+}
 
 // MenuCategory matches the WaiterMenuCategory schema.
 type MenuCategory struct {
@@ -154,6 +162,8 @@ type floor struct {
 	q        *waiterappdb.Queries
 	tx       db.Tx
 	money    Money
+	stocks   Stocks
+	branch   uuid.UUID
 	me       uuid.UUID
 	tables   []waiterappdb.TablesRow
 	byID     map[uuid.UUID]waiterappdb.TablesRow
@@ -172,7 +182,7 @@ func (s *Screens) read(ctx context.Context, tx db.Tx, a actor.Actor) (*floor, er
 		return nil, err
 	}
 	f := &floor{
-		q: q, tx: tx, money: s.money, me: a.StaffID, tables: tables,
+		q: q, tx: tx, money: s.money, stocks: s.stocks, branch: a.BranchID, me: a.StaffID, tables: tables,
 		byID: map[uuid.UUID]waiterappdb.TablesRow{}, requests: map[uuid.UUID][]waiterappdb.OpenRequestsRow{},
 		owed: map[uuid.UUID]Owed{},
 	}
@@ -296,9 +306,29 @@ func (f *floor) orders(ctx context.Context, t waiterappdb.TablesRow) ([]TableOrd
 	if err != nil {
 		return nil, err
 	}
+	// What the stock says of each line: its own size and options.
+	servings := make([]Serving, len(lines))
+	for i, l := range lines {
+		var chosen []struct {
+			OptionID uuid.UUID `json:"option_id"`
+		}
+		if err := json.Unmarshal(l.Options, &chosen); err != nil {
+			return nil, fmt.Errorf("waiterapp: the options of line %s: %w", l.ID, err)
+		}
+		servings[i] = Serving{Item: l.ItemID, Size: l.SizeID}
+		for _, o := range chosen {
+			servings[i].Options = append(servings[i].Options, o.OptionID)
+		}
+	}
+	levels, err := f.stocks.Levels(ctx, f.tx, f.branch, servings)
+	if err != nil {
+		return nil, err
+	}
 	byOrder := map[uuid.UUID][]OrderLine{}
-	for _, l := range lines {
-		byOrder[l.OrderID] = append(byOrder[l.OrderID], line(l))
+	for i, l := range lines {
+		ol := line(l)
+		ol.Stock = levels[i]
+		byOrder[l.OrderID] = append(byOrder[l.OrderID], ol)
 	}
 	// An order with no line left on it is not shown: the waiter took every
 	// line off.

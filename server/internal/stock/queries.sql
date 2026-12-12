@@ -216,3 +216,17 @@ JOIN menu_items i ON i.id = l.item_id
 JOIN menus m ON m.id = l.menu_id
 WHERE l.ingredient_id = ANY(@ids::uuid[]) AND l.amount > 0 AND i.active AND m.active
 ORDER BY l.ingredient_id, i.name, i.id;
+
+-- --- What the stock says of a serving (GOO-93) ------------------------------------
+
+-- name: RecipeLinesOf :many
+-- The recipe lines of the items, as Levels combines them (point 22).
+SELECT item_id, size_id, option_id, ingredient_id, amount
+FROM recipe_lines
+WHERE branch_id = @branch_id::uuid AND item_id = ANY(@item_ids::uuid[]);
+
+-- name: CountedIngredients :many
+-- The branch's ingredients that are switched on: the ones the stock counts.
+SELECT id, stock, warn_at
+FROM ingredients
+WHERE branch_id = $1 AND active;

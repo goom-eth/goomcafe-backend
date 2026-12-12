@@ -94,7 +94,7 @@ func (a *App) routes() http.Handler {
 	a.stock.Register(api)
 	system.Register(root, api, a.health, a.build)
 	tables.Register(api, a.db, a.audit, a.cfg.PublicURL, rota)
-	waiterapp.New(a.db, owed{a.payments}).Register(api)
+	waiterapp.New(a.db, owed{a.payments}, stockLevels{a.stock}).Register(api)
 	a.photos.Register(root)
 
 	// Outermost first: every request is observed, a panic becomes a 500

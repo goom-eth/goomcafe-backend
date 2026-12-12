@@ -229,6 +229,39 @@ func (q *Queries) ConfirmedLines(ctx context.Context, ids []uuid.UUID) ([]Confir
 	return items, nil
 }
 
+const countedIngredients = `-- name: CountedIngredients :many
+SELECT id, stock, warn_at
+FROM ingredients
+WHERE branch_id = $1 AND active
+`
+
+type CountedIngredientsRow struct {
+	ID     uuid.UUID
+	Stock  int64
+	WarnAt int64
+}
+
+// The branch's ingredients that are switched on: the ones the stock counts.
+func (q *Queries) CountedIngredients(ctx context.Context, branchID uuid.UUID) ([]CountedIngredientsRow, error) {
+	rows, err := q.db.Query(ctx, countedIngredients, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountedIngredientsRow{}
+	for rows.Next() {
+		var i CountedIngredientsRow
+		if err := rows.Scan(&i.ID, &i.Stock, &i.WarnAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createIngredient = `-- name: CreateIngredient :one
 INSERT INTO ingredients (branch_id, name, name_am, unit, warn_at)
 VALUES ($1, $2, $3, $4, $5)
@@ -913,6 +946,54 @@ func (q *Queries) OneItemUses(ctx context.Context, arg OneItemUsesParams) ([]One
 	for rows.Next() {
 		var i OneItemUsesRow
 		if err := rows.Scan(&i.IngredientID, &i.Amount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recipeLinesOf = `-- name: RecipeLinesOf :many
+
+SELECT item_id, size_id, option_id, ingredient_id, amount
+FROM recipe_lines
+WHERE branch_id = $1::uuid AND item_id = ANY($2::uuid[])
+`
+
+type RecipeLinesOfParams struct {
+	BranchID uuid.UUID
+	ItemIds  []uuid.UUID
+}
+
+type RecipeLinesOfRow struct {
+	ItemID       uuid.UUID
+	SizeID       *uuid.UUID
+	OptionID     *uuid.UUID
+	IngredientID uuid.UUID
+	Amount       int64
+}
+
+// --- What the stock says of a serving (GOO-93) ------------------------------------
+// The recipe lines of the items, as Levels combines them (point 22).
+func (q *Queries) RecipeLinesOf(ctx context.Context, arg RecipeLinesOfParams) ([]RecipeLinesOfRow, error) {
+	rows, err := q.db.Query(ctx, recipeLinesOf, arg.BranchID, arg.ItemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RecipeLinesOfRow{}
+	for rows.Next() {
+		var i RecipeLinesOfRow
+		if err := rows.Scan(
+			&i.ItemID,
+			&i.SizeID,
+			&i.OptionID,
+			&i.IngredientID,
+			&i.Amount,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
