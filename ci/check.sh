@@ -5,11 +5,11 @@
 #   ci/check.sh                      every part
 #   ci/check.sh server contract      only those parts
 #
-# The parts: server, contract, fake, relay, deploy. Run every part before
+# The parts: server, contract, fake, relay, deploy, install. Run every part before
 # pushing to main. It ends with "All checks pass", or stops at the first
 # check that fails.
 #
-# It needs Docker, Node (npx), curl and openssl, and works in Git Bash on
+# It needs Docker, Node (npx), curl, openssl, git and GNU tar, and works in Git Bash on
 # Windows as on Linux and macOS. Go itself runs in Docker, on Linux, as on
 # GitHub's runner: the race detector needs a C compiler, which the Go image
 # has. Every container, network and volume it starts is its own
@@ -29,7 +29,7 @@ docker() { MSYS_NO_PATHCONV=1 command docker "$@"; }
 root="$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })"
 cd "$root"
 
-parts="${*:-server contract fake relay deploy}"
+parts="${*:-server contract fake relay deploy install}"
 run_id="goomcafe-ci-$$"
 work="$(mktemp -d)"
 cleanup_cmds=()
@@ -265,10 +265,16 @@ part_deploy() {
   cd "$root"
 }
 
+part_install() {
+  step "install: goomcafe-install and goomcafe-update, on a new Ubuntu 24.04 server"
+  # Its own stand-in server, packages and images, removed at its end.
+  deploy/cafe/test/run.sh
+}
+
 for part in $parts; do
   case "$part" in
-    server | contract | fake | relay | deploy) "part_$part" ;;
-    *) echo "ci/check.sh: no part \"$part\": server, contract, fake, relay or deploy" >&2; exit 2 ;;
+    server | contract | fake | relay | deploy | install) "part_$part" ;;
+    *) echo "ci/check.sh: no part \"$part\": server, contract, fake, relay, deploy or install" >&2; exit 2 ;;
   esac
 done
 

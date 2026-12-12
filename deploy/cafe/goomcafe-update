@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# goomcafe-update: a cafe's server moves to this package's version. Run by
+# us, as root, only when the cafe asks: nothing updates by itself.
+#
+#   ./goomcafe-update            from the unpacked package of the new version
+#
+# In order:
+#   1. loads the new version's images;
+#   2. stops the server (Caddy answers 502 meanwhile; the guests' and the
+#      waiters' phones try again);
+#   3. copies the database, whole, to /opt/goomcafe/backups/;
+#   4. starts the new version: its migrations run, then the server;
+#   5. checks that it runs, as the new version, and answers over HTTPS.
+#
+# If 4 or 5 fails, the old version and the copy of the database are put
+# back, and the cafe runs as it did before, with its data. It then ends
+# with an error, and the new version's log is kept in /opt/goomcafe/backups/.
+#
+# The menu's photos and Caddy's certificates are in volumes that no update
+# changes.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+[ $# -eq 0 ] || { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2; }
+check_version "$pkg_version"
+
+step "Checking this server"
+need_root
+[ -e "$GOOMCAFE_ROOT/installed" ] || die "Goom Cafe is not installed here: goomcafe-install first"
+read_settings
+old="$(running_version)"
+new="$pkg_version"
+[ "$old" != "$new" ] || die "this server runs $new already"
+say "Goom Cafe $old runs at $CAFE_HOST. Updating it to $new."
+
+step "Loading $new"
+load_images
+put_release
+
+step "Stopping the server"
+compose stop server
+stamp="$(date -u '+%Y%m%dT%H%M%SZ')"
+dump="$GOOMCAFE_ROOT/backups/before-$new-from-$old-$stamp.dump"
+
+step "Copying the database"
+if ! compose exec -T db pg_dump --username goomcafe --format custom goomcafe > "$dump.part" ||
+  [ ! -s "$dump.part" ]; then
+  rm -f "$dump.part"
+  compose start server
+  die "the database could not be copied. Nothing was changed: the cafe runs $old."
+fi
+mv "$dump.part" "$dump"
+chmod 600 "$dump"
+# Only this copy is kept: an older one holds the payer names that the
+# server has removed since (the 30-day rule).
+find "$GOOMCAFE_ROOT/backups" -maxdepth 1 -name 'before-*.dump' ! -path "$dump" -delete
+say "$dump ($(du -h "$dump" | cut -f1))"
+
+# put_back: the old version and the copy of the database, after a failed
+# start of the new one.
+put_back() {
+  warn "Goom Cafe $new did not start well. Putting $old back, with the database as it was."
+  compose logs --no-color --timestamps migrate server > "$GOOMCAFE_ROOT/backups/failed-$new-$stamp.log" 2>&1 || true
+  compose stop server || true
+  use_release "$old"
+  set_setting CAFE_VERSION "$old"
+  compose exec -T db dropdb --username goomcafe --force goomcafe
+  compose exec -T db createdb --username goomcafe goomcafe
+  compose exec -T db pg_restore --username goomcafe --dbname goomcafe --exit-on-error < "$dump"
+  start
+  check_version_runs "$old"
+  read_settings
+  check_https 60 || warn "https://$CAFE_HOST does not answer from this server"
+  rm -rf "${GOOMCAFE_ROOT:?}/releases/$new"
+  die "the update to $new failed. The cafe runs $old again, with its data as it was before the update. The new version's log: $GOOMCAFE_ROOT/backups/failed-$new-$stamp.log"
+}
+
+step "Starting $new"
+if ! { use_release "$new" && set_setting CAFE_VERSION "$new" && start; }; then
+  put_back
+fi
+if ! check_version_runs "$new"; then
+  put_back
+fi
+read_settings
+if ! check_https 60; then
+  put_back
+fi
+
+# The new version's own commands; then only the previous version is kept
+# beside it, to look at.
+put_commands
+for dir in "$GOOMCAFE_ROOT"/releases/*/; do
+  v="$(basename "$dir")"
+  if [ "$v" != "$new" ] && [ "$v" != "$old" ]; then
+    rm -rf "$dir"
+    docker image rm "goomcafe-server:$v" > /dev/null 2>&1 || true
+  fi
+done
+
+step "Goom Cafe $new runs"
+say "The copy of the database from before the update: $dump"

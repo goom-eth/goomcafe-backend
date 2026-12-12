@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# goomcafe-install: a new Ubuntu 24.04 server becomes a running cafe.
+#
+# Run as root, from the unpacked package:
+#
+#   ./goomcafe-install --cafe "Entoto Cafe" --host entoto.goomcafe.et \
+#       --owner "Abebe Kebede" --phone 0911234567 --calendar ethiopian --vat 15
+#
+# It installs Docker if it is missing, keeps the clock right, loads this
+# package's images, makes the cafe's secrets, starts the database, the core
+# and Caddy, and sets up the cafe and its owner. The owner's password is
+# shown once, at the end of "Setting up the cafe": give it to the owner.
+#
+# Options:
+#   --cafe NAME                  the cafe's name (required)
+#   --address TEXT               the cafe's address, for its documents
+#   --host NAME                  where the cafe answers, such as entoto.goomcafe.et (required)
+#   --owner NAME                 the owner's name (required)
+#   --phone NUMBER               the owner's mobile number: the owner's login (required)
+#   --calendar ethiopian|gregorian   dates on pages and reports (required)
+#   --vat PERCENT                the VAT rate inside every price, such as 15 (required)
+#   --goomverify-url URL         Goom Verify's partner API, for payment checks
+#   --goomverify-key-file FILE   the cafe's Goom Verify key, in a file
+#   --buzz-url URL               the buzz relay
+#   --buzz-key-file FILE         the cafe's buzz key, in a file
+#   --test-certificates          a test server with no public name: Caddy is its
+#                                own certificate authority
+#
+# The keys can also be stored later: goomcafe keys set goomverify < FILE.
+#
+# If it stops half way, fix what it says and run it again with the same
+# options: it keeps the secrets it made, and does not set up the cafe twice.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2; }
+
+cafe='' address='' host='' owner='' phone='' calendar='' vat=''
+goomverify_url='' goomverify_key_file='' buzz_url='' buzz_key_file='' test_certs=false
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cafe) cafe="${2:?}"; shift 2 ;;
+    --address) address="${2:?}"; shift 2 ;;
+    --host) host="${2:?}"; shift 2 ;;
+    --owner) owner="${2:?}"; shift 2 ;;
+    --phone) phone="${2:?}"; shift 2 ;;
+    --calendar) calendar="${2:?}"; shift 2 ;;
+    --vat) vat="${2:?}"; shift 2 ;;
+    --goomverify-url) goomverify_url="${2:?}"; shift 2 ;;
+    --goomverify-key-file) goomverify_key_file="${2:?}"; shift 2 ;;
+    --buzz-url) buzz_url="${2:?}"; shift 2 ;;
+    --buzz-key-file) buzz_key_file="${2:?}"; shift 2 ;;
+    --test-certificates) test_certs=true; shift ;;
+    -h | --help) usage ;;
+    *) printf 'goomcafe-install: no option "%s"\n\n' "$1" >&2; usage ;;
+  esac
+done
+for required in cafe host owner phone calendar vat; do
+  [ -n "${!required}" ] || { printf 'goomcafe-install: --%s is required\n\n' "$required" >&2; usage; }
+done
+case "$host" in
+  *[!a-z0-9.-]* | .* | *. | *..*) die "--host \"$host\" is not a name such as entoto.goomcafe.et (small letters, digits, '-' and '.')" ;;
+esac
+for f in "$goomverify_key_file" "$buzz_key_file"; do
+  [ -z "$f" ] || [ -r "$f" ] || die "cannot read the key file $f"
+done
+check_version "$pkg_version"
+
+step "Checking this server"
+need_root
+[ ! -e "$GOOMCAFE_ROOT/installed" ] ||
+  die "Goom Cafe is already installed here ($(running_version)). A new version is installed with goomcafe-update."
+# shellcheck disable=SC1091
+. /etc/os-release
+[ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] ||
+  die "this server runs ${PRETTY_NAME:-an unknown system}; Goom Cafe is installed on Ubuntu 24.04 LTS"
+say "Ubuntu 24.04, as root. Installing Goom Cafe $pkg_version for \"$cafe\" at $host."
+
+step "Docker"
+if docker compose version > /dev/null 2>&1 && systemctl is-active --quiet docker; then
+  say "Docker is installed: $(docker --version)"
+else
+  # Docker's own packages, from Docker's repository, as Docker's
+  # documentation for Ubuntu says.
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq ca-certificates curl > /dev/null
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
+  printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu %s stable\n' \
+    "$(dpkg --print-architecture)" "$VERSION_CODENAME" > /etc/apt/sources.list.d/docker.list
+  apt-get update -qq
+  apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin > /dev/null
+  systemctl enable --now docker
+  say "Docker is installed: $(docker --version)"
+fi
+
+step "The clock"
+# The 30-minute and 2-hour rules, and every report's day, depend on it.
+if ! command -v timedatectl > /dev/null || ! timedatectl set-ntp true 2> /dev/null; then
+  warn "could not switch on the clock's synchronisation (NTP). Switch it on: timedatectl set-ntp true"
+elif [ "$(timedatectl show --property NTPSynchronized --value 2> /dev/null)" = yes ]; then
+  say "The clock is kept right (NTP), and is synchronised now: $(date -u '+%Y-%m-%d %H:%M UTC')."
+else
+  say "The clock is kept right (NTP); it is not synchronised yet. Check later: timedatectl status"
+fi
+
+step "The cafe's settings"
+mkdir -p "$GOOMCAFE_ROOT/releases" "$GOOMCAFE_ROOT/backups"
+chmod 700 "$GOOMCAFE_ROOT" "$GOOMCAFE_ROOT/backups"
+if [ -f "$env_file" ]; then
+  say "$env_file is kept from an earlier run: the same secrets."
+else
+  # A fixed range for the project's network, which Docker does not use
+  # yet: Caddy's address in it is the one the server trusts.
+  # shellcheck disable=SC2046 # one argument per network
+  used="$(docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' $(docker network ls --quiet) 2> /dev/null || true)"
+  subnet=''
+  for candidate in 172.30.37 10.213.37 192.168.237; do
+    case " $used " in *" $candidate.0/"*) continue ;; esac
+    if command -v ip > /dev/null && grep -q "^$candidate\." <<< "$(ip -4 route)"; then continue; fi
+    subnet="$candidate"; break
+  done
+  [ -n "$subnet" ] || die "no free address range for the cafe's network"
+  hex() { od -An -vtx1 -N"$1" /dev/urandom | tr -d ' \n'; }
+  b64() { head -c "$1" /dev/urandom | base64 --wrap=0; }
+  certs=''
+  if $test_certs; then certs=local_certs; fi
+  (
+    umask 077
+    cat > "$env_file.new" << EOF
+# Goom Cafe's settings on this server, made by goomcafe-install on
+# $(date -u '+%Y-%m-%d'). It holds the cafe's secrets: root only, never
+# copied anywhere but the server's backup.
+CAFE_HOST=$host
+CAFE_VERSION=$pkg_version
+CAFE_SUBNET=$subnet.0/24
+CAFE_CADDY_IP=$subnet.10
+CAFE_CADDY_CERTS=$certs
+CAFE_GOOMVERIFY_URL=$goomverify_url
+CAFE_BUZZ_URL=$buzz_url
+CAFE_DB_PASSWORD=$(hex 24)
+CAFE_AUTH_KEY=$(b64 48)
+CAFE_SECRET_KEY=$(b64 48)
+EOF
+  )
+  mv "$env_file.new" "$env_file"
+  say "$env_file is made: the cafe's address, and new secrets."
+fi
+read_settings
+[ "$CAFE_HOST" = "$host" ] || die "$env_file is for $CAFE_HOST, not $host"
+
+step "Goom Cafe $pkg_version"
+load_images
+put_release
+use_release "$pkg_version"
+set_setting CAFE_VERSION "$pkg_version"
+put_commands
+say "Starting the database, the core and Caddy ..."
+start
+check_version_runs "$pkg_version" || die "the server does not run version $pkg_version"
+
+step "Setting up the cafe"
+setup_args=(setup -cafe "$cafe" -calendar "$calendar" -vat "$vat" -owner "$owner" -phone "$phone")
+[ -z "$address" ] || setup_args+=(-address "$address")
+if out="$(compose exec -T server /goomcafe "${setup_args[@]}" 2>&1)"; then
+  printf '%s\n' "$out"
+else
+  case "$out" in
+    *"already set up"*) say "The cafe was set up by an earlier run; the owner's password was shown then." ;;
+    *) printf '%s\n' "$out" >&2; die "the cafe could not be set up" ;;
+  esac
+fi
+
+step "The cafe's keys"
+for name in goomverify buzz; do
+  file_var="${name}_key_file"
+  if [ -n "${!file_var}" ]; then
+    compose exec -T server /goomcafe keys set "$name" < "${!file_var}"
+  fi
+done
+compose exec -T server /goomcafe keys status
+
+step "HTTPS"
+if $test_certs; then
+  check_https 60 || die "https://$host does not answer from this server"
+elif ! check_https 120; then
+  warn "https://$host does not answer yet. Caddy gets its certificate once the name $host points at this server's address, and ports 80 and 443 are open to the internet. Check again with: curl https://$host/readyz"
+fi
+
+date -u '+%Y-%m-%dT%H:%M:%SZ' > "$GOOMCAFE_ROOT/installed"
+step "Goom Cafe $pkg_version is installed"
+cat << EOF
+  The cafe          https://$host
+  Its settings      $env_file (root only)
+  What runs         goomcafe-compose ps
+  The server's log  goomcafe-compose logs -f server
+  Keys              goomcafe keys status
+  A new version     ./goomcafe-update, from that version's package
+EOF

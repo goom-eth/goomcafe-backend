@@ -3,3 +3,6 @@
 
 # The test server's secrets.
 /deploy/test/.env
+
+# Packages made by deploy/cafe/package.sh.
+/dist/

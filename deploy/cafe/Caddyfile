@@ -1,0 +1,23 @@
+# HTTPS for one cafe, at its address (CAFE_HOST, such as
+# entoto.goomcafe.et). Caddy gets a public certificate by itself once the
+# name points at this server, and sends plain HTTP on to HTTPS.
+#
+# CAFE_CADDY_CERTS is empty on a cafe's server. On a test server with no
+# public name it is "local_certs": Caddy is then its own certificate
+# authority, whose root the tests trust.
+{
+	admin off
+	{$CAFE_CADDY_CERTS}
+}
+
+{$CAFE_HOST} {
+	encode zstd gzip
+	reverse_proxy server:8080 {
+		# The open lines (/events) must reach the client at once.
+		flush_interval -1
+		# Who the client is, for the limits per address. It replaces any
+		# X-Real-IP the client sent; the server believes it only from Caddy
+		# (GOOMCAFE_TRUSTED_PROXY).
+		header_up X-Real-IP {remote_host}
+	}
+}

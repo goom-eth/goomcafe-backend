@@ -1,0 +1,127 @@
+# One cafe's installation: what goomcafe-install sets up on the cafe's
+# server, and goomcafe-update replaces with each version. Not run by hand
+# from this folder: on a cafe's server it lives in
+# /opt/goomcafe/releases/<version>/, and the command goomcafe-compose runs
+# it with the cafe's settings (/opt/goomcafe/cafe.env). README.md says more.
+#
+# What runs:
+#   db        PostgreSQL 16, reachable only inside this project
+#   migrate   brings the database to the program's version, then stops
+#   server    the Go core
+#   caddy     HTTPS in front of the server, on ports 80 and 443
+#
+# Every image comes from the package, loaded by goomcafe-install or
+# goomcafe-update: nothing is built or pulled on the cafe's server.
+
+name: goomcafe
+
+# The logs are kept small: a few files of a few megabytes each, per
+# container, so that they never fill the disk.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 20m
+    max-file: "5"
+
+x-server: &server
+  image: goomcafe-server:${CAFE_VERSION:?}
+  logging: *logging
+  environment:
+    GOOMCAFE_ENV: prod
+    GOOMCAFE_DATABASE_URL: postgres://goomcafe:${CAFE_DB_PASSWORD:?}@db:5432/goomcafe?sslmode=disable
+    GOOMCAFE_AUTH_KEY: ${CAFE_AUTH_KEY:?}
+    # Seals the keys the server stores ("goomcafe keys set").
+    GOOMCAFE_SECRET_KEY: ${CAFE_SECRET_KEY:?}
+    # The address the stickers open: the one Caddy answers at.
+    GOOMCAFE_PUBLIC_URL: https://${CAFE_HOST:?}
+    # Caddy's fixed address on the project's network (below): the only
+    # sender believed when it names the client, for the limits per address.
+    GOOMCAFE_TRUSTED_PROXY: ${CAFE_CADDY_IP:?}
+    # The menu's photos, on the server-data volume (below).
+    GOOMCAFE_DATA_DIR: /data
+    # Empty until the cafe has them: no payment checks, or no buzzes.
+    GOOMCAFE_GOOMVERIFY_URL: ${CAFE_GOOMVERIFY_URL:-}
+    GOOMCAFE_BUZZ_URL: ${CAFE_BUZZ_URL:-}
+
+services:
+  db:
+    image: postgres:16.14-bookworm
+    logging: *logging
+    environment:
+      POSTGRES_USER: goomcafe
+      POSTGRES_PASSWORD: ${CAFE_DB_PASSWORD:?}
+      POSTGRES_DB: goomcafe
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: while the image first makes the database, a temporary
+      # server answers on its socket only, and then restarts.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U goomcafe -d goomcafe"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    # Time to write what it holds to disk before it is stopped.
+    stop_grace_period: 60s
+    restart: unless-stopped
+
+  migrate:
+    <<: *server
+    command: ["migrate", "up"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  server:
+    <<: *server
+    command: ["serve"]
+    volumes:
+      - server-data:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # Longer than the server's own wait for requests in flight (20 s), so
+    # that it closes the open lines and finishes before it is killed.
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    logging: *logging
+    networks:
+      default:
+        ipv4_address: ${CAFE_CADDY_IP:?}
+    environment:
+      CAFE_HOST: ${CAFE_HOST:?}
+      # "local_certs" on a test server with no public name; empty on a
+      # cafe's, where Caddy gets a public certificate by itself.
+      CAFE_CADDY_CERTS: ${CAFE_CADDY_CERTS:-}
+    ports:
+      # 80 answers the certificate's challenge, and sends the rest to 443.
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: unless-stopped
+
+# A fixed range, so that Caddy has a fixed address the server can trust.
+# goomcafe-install chooses it (cafe.env), and it never changes after.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${CAFE_SUBNET:?}
+
+# The cafe's data. goomcafe-update never removes a volume.
+volumes:
+  db-data:
+  server-data:
+  caddy-data:
+  caddy-config:

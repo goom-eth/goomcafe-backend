@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# docker compose for this server's Goom Cafe: the version that runs, with
+# the cafe's settings. Put here by goomcafe-install, as root's.
+#
+#   goomcafe-compose ps              what runs, and whether it is healthy
+#   goomcafe-compose logs -f server  the server's log
+#   goomcafe-compose restart server  restart the server
+set -euo pipefail
+root=/opt/goomcafe
+dir="$(readlink -f "$root/current")"
+exec docker compose --project-directory "$dir" --file "$dir/compose.yaml" --env-file "$root/cafe.env" "$@"

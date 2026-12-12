@@ -1136,12 +1136,12 @@ API to Goom Verify production, and installs the pilot server.
 |---|---|
 | Access | Every route has its level, and the test of guarantee 3 covers every route *(done: GOO-9)* |
 | Secrets | No key in the log, an answer, an event, the package or a phone |
-| The clock | The server's clock is kept right (NTP). The 30-minute and 2-hour rules depend on it |
+| The clock | The server's clock is kept right (NTP). The 30-minute and 2-hour rules depend on it *(goomcafe-install switches NTP on, GOO-16; the stand-in, a container, cannot prove it: check it on the pilot server)* |
 | Open lines | The server and Caddy accept more open connections than the rush-hour test used |
-| Disk | The log is limited in size; events are deleted after 24 hours; the photo folder has room |
+| Disk | The log is limited in size; events are deleted after 24 hours; the photo folder has room *(the log: five files of 20 MB per container, GOO-16)* |
 | The database | The connection pool is sized for the rush-hour test; slow queries are logged, without their values |
 | Stopping | Stopping the server closes the open lines first, and loses no committed change |
-| Updating | An update that fails leaves the cafe on the old version with its data |
+| Updating | An update that fails leaves the cafe on the old version with its data *(done: GOO-16)* |
 | Restoring | Someone who did not write the document restores the database on another server |
 
 ### Rules that must hold
@@ -1170,7 +1170,7 @@ Abreham owns every task below. **Bold** marks a task on the sprint plan's critic
 | Issue | Task | Class | Sprint | Does | Needs | Done when |
 |---|---|---|---|---|---|---|
 | GOO-9 | **Security pass over every endpoint** *(done: [`docs/SECURITY-PASS.md`](SECURITY-PASS.md), one row for each of the 149 routes, which `TestTheSecurityChecklistNamesEveryRoute` keeps complete. Guarantee 3 is now a test: the setup scenario calls every route that names a thing in its path, with Bole's things and a body that passes, as Piassa's manager, a waiter of Piassa and a guest's phone, and each is refused with nothing written; every read with nothing in its path, by the two of Piassa, names none of Bole's things; and no answer of the scenario holds the partner key or a hash. Two findings, filed under GOO-41: many stars from a photographed sticker (GOO-171), and a manager's cancel that does not ask paying (GOO-172))* | I | 17 | Bethe | — | A checklist per endpoint is ticked; findings are filed as issues. |
-| GOO-16 | **goomcafe-install and goomcafe-update** | J | 17 | Abreham | — | A new test server becomes a running cafe with goomcafe-install. |
+| GOO-16 | **goomcafe-install and goomcafe-update** *(done: [`deploy/cafe/`](../deploy/cafe/README.md), for Ubuntu 24.04 LTS (decided by Abreham on 2026-12-12). `package.sh` makes one version's package, with its images, so the server pulls nothing but Docker. `goomcafe-install` installs Docker from Docker's repository, switches on NTP, makes the cafe's secrets in `/opt/goomcafe/cafe.env` (root only), starts PostgreSQL 16, the migrations, the core and Caddy, sets up the cafe and shows the owner's password once, stores the keys, and checks HTTPS; run again after a stop, it keeps its secrets; once finished, it refuses. `goomcafe-update` stops the server, copies the database, starts the new version, and checks its version and HTTPS; if anything fails, it puts back the old version and the database. `ci/check.sh install` proves it on a stand-in for a new server, a container with systemd and its own Docker: installed from the commit before migration 00033, refused a second time, an update whose migration fails leaves it on migration 32 with its branch, and the update to this version runs 00033 and 00034 and keeps it. The database's image is Debian's, so that pgBackRest (GOO-20) joins it without moving the data to another C library)* | J | 17 | Abreham | — | A new test server becomes a running cafe with goomcafe-install. |
 | GOO-20 | **Backups and the restore test** | J | 17 | Abreham | — | The database is restored on another server and works. |
 | GOO-41 | **Fix what the security and rush-hour tests found** | I | 18 | Bethe | GOO-9, GOO-27 (the rush-hour test) | No open findings. |
 | GOO-43 | **The signed package** | J | 18 | Abreham | — | One signed package installs with goomcafe-install. |

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# The Goom Cafe program's own commands, run inside the running server. Put
+# here by goomcafe-install, as root's.
+#
+#   goomcafe version                       the version that runs
+#   goomcafe keys status                   which keys are stored
+#   goomcafe keys set goomverify < FILE    store the Goom Verify key
+#   goomcafe keys set buzz < FILE          store the buzz relay's key
+#   goomcafe migrate status                the database's migrations
+set -euo pipefail
+# A terminal only when there is one: "keys set" reads its key from stdin.
+if [ -t 0 ] && [ -t 1 ]; then tty=(); else tty=(-T); fi
+exec /usr/local/sbin/goomcafe-compose exec "${tty[@]}" server /goomcafe "$@"
