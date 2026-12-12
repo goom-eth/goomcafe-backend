@@ -103,7 +103,7 @@ part_server() {
     -e POSTGRES_USER=goomcafe -e POSTGRES_PASSWORD=goomcafe -e POSTGRES_DB=goomcafe \
     "$PG_IMAGE" > /dev/null
   cleanup_cmds+=("docker rm -f $run_id-pg")
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 120); do
     if docker exec "$run_id-pg" pg_isready -U goomcafe -d goomcafe > /dev/null 2>&1; then break; fi
     sleep 0.5
   done
@@ -168,7 +168,7 @@ part_contract() {
   step "contract: the mock answers"
   export GOOMCAFE_MOCK_PORT=14010
   docker compose -p "$run_id-mock" -f contract/compose.yaml up -d --quiet-pull
-  cleanup_cmds+=("docker compose -p $run_id-mock -f contract/compose.yaml down")
+  cleanup_cmds+=("docker compose -p $run_id-mock -f '$root/contract/compose.yaml' down")
   base="http://127.0.0.1:$GOOMCAFE_MOCK_PORT"
   for _ in $(seq 1 60); do curl --silent --output /dev/null "$base/meta" && break; sleep 0.5; done
   expect /meta "$(curl --fail --silent --show-error "$base/meta")" '"service"'
@@ -241,7 +241,7 @@ part_deploy() {
   GOOMCAFE_TEST_SECRET_KEY="$(openssl rand -base64 48)"
   export GOOMCAFE_TEST_DB_PASSWORD GOOMCAFE_TEST_AUTH_KEY GOOMCAFE_TEST_SECRET_KEY
   cd deploy/test
-  cleanup_cmds+=("cd '$root/deploy/test' && COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME docker compose down -v")
+  cleanup_cmds+=("(cd '$root/deploy/test' && COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME docker compose down -v)")
   docker compose up -d --build --quiet-pull --wait --wait-timeout 300
   password="$(docker compose run --rm --no-deps server setup -cafe "CI Cafe" -calendar ethiopian -vat 15 -owner "CI Owner" -phone 0911234567 | awk '$1 == "password" { print $2 }')"
   ./smoke.sh 0911234567 "$password"
