@@ -109,6 +109,7 @@ func (s *Reports) Register(api *access.Router) {
 	api.Get(access.Owner, "/reports/today", s.cafeToday)
 	api.Get(access.Owner, "/reports/staff", s.staffNumbers)
 	api.Get(access.Owner, "/reports/receipt-differences", s.receiptDifferences)
+	api.Get(access.Owner, "/reports/price-changes", s.priceChanges)
 }
 
 // The night report, as the contract's schemas name it.

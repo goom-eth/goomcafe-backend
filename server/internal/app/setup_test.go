@@ -74,7 +74,7 @@ func TestSettingUpACafe(t *testing.T) {
 		map[string]any{"current_password": res.Password, "new_password": "ቡና is served at nine"}, 200))
 
 	// Only the owner adds a manager.
-	api.ok(owner, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Sara Haile", "role": "manager", "code": "M01", "pin": "2468"}, 201)
+	saraID := api.ok(owner, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Sara Haile", "role": "manager", "code": "M01", "pin": "2468"}, 201).id()
 	api.ok(owner, "POST", "/branches/"+piassa+"/staff", map[string]any{"name": "Meron Ayele", "role": "manager", "code": "M02", "pin": "1357"}, 201)
 	sara := api.loginManager("M01", "2468")
 
@@ -1030,6 +1030,7 @@ func TestSettingUpACafe(t *testing.T) {
 			TakenCents int64 `json:"taken_cents"`
 			Balanced   bool  `json:"balanced"`
 		} `json:"total"`
+		PriceChanges int `json:"price_changes"`
 	}
 	api.ok(owner, "GET", "/reports/today", nil, 200).decode(&cafeToday)
 	if b := cafeToday.Branches; len(b) != 2 || b[0].BranchID != bole || b[1].BranchID != piassa ||
@@ -1054,6 +1055,45 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	api.ok(owner, "GET", "/reports/receipt-differences", nil, 200)
 	api.ok(sara, "GET", "/reports/today", nil, 403)
+
+	// The prices changed today (GOO-134): the size's and the option's, on
+	// the shared menu, and Sara's two of the coffee, as many as Today
+	// counts. Each is named, and says what it was and what it became.
+	var priceChanges struct {
+		Changes []struct {
+			BranchID  *string `json:"branch_id"`
+			ThingType string  `json:"thing_type"`
+			ItemName  string  `json:"item_name"`
+			FromCents int64   `json:"from_cents"`
+			ToCents   int64   `json:"to_cents"`
+		} `json:"changes"`
+	}
+	api.ok(owner, "GET", "/reports/price-changes", nil, 200).decode(&priceChanges)
+	if len(priceChanges.Changes) != cafeToday.PriceChanges || cafeToday.PriceChanges == 0 {
+		t.Errorf("%d price changes listed, Today counts %d", len(priceChanges.Changes), cafeToday.PriceChanges)
+	}
+	for _, c := range priceChanges.Changes {
+		if c.ItemName == "" || c.FromCents == c.ToCents {
+			t.Errorf("a price change: %+v", c)
+		}
+	}
+	api.ok(owner, "GET", "/reports/price-changes?branch_id="+bole, nil, 200)
+	api.ok(sara, "GET", "/reports/price-changes", nil, 403)
+
+	// The log, filtered (GOO-134): Bole's shifts, and the cash Sara entered.
+	var filtered struct {
+		Entries []struct {
+			Action string `json:"action"`
+		} `json:"entries"`
+	}
+	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?action=shift&from="+bolesDay.AddDate(0, 0, -1).Format(time.DateOnly), nil, 200).decode(&filtered)
+	if len(filtered.Entries) != 9 {
+		t.Errorf("Bole's shift entries: %+v", filtered.Entries)
+	}
+	api.ok(owner, "GET", "/audit-log?branch_id="+bole+"&action=cash.handed_in&staff_id="+saraID, nil, 200).decode(&filtered)
+	if len(filtered.Entries) != 1 {
+		t.Errorf("the cash Sara entered: %+v", filtered.Entries)
+	}
 
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)

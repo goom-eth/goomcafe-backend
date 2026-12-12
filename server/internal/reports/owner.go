@@ -53,6 +53,27 @@ type ReceiptDifferenceList struct {
 	Receipts []ReportReceipt `json:"receipts"`
 }
 
+// PriceChangeList matches the PriceChangeList schema.
+type PriceChangeList struct {
+	Changes []PriceChange `json:"changes"`
+}
+
+// PriceChange matches the PriceChange schema: a price changed, with the
+// names of the moment it was.
+type PriceChange struct {
+	AuditID   uuid.UUID  `json:"audit_id"`
+	At        time.Time  `json:"at"`
+	BranchID  *uuid.UUID `json:"branch_id"`
+	ThingType string     `json:"thing_type"`
+	ThingID   uuid.UUID  `json:"thing_id"`
+	ItemName  string     `json:"item_name"`
+	PartName  *string    `json:"part_name"`
+	FromCents int64      `json:"from_cents"`
+	ToCents   int64      `json:"to_cents"`
+	StaffID   uuid.UUID  `json:"staff_id"`
+	StaffName string     `json:"staff_name"`
+}
+
 // summary is a branch's line of the owner's Today: its day so far, in
 // short.
 func summary(rep NightReport) BranchToday {
@@ -309,5 +330,50 @@ func (s *Reports) receiptDifferences(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	slices.SortStableFunc(out.Receipts, func(a, b ReportReceipt) int { return a.SavedAt.Compare(b.SavedAt) })
+	return httpx.JSON(w, http.StatusOK, out)
+}
+
+// priceChanges is GET /reports/price-changes: "3 price changes today". For
+// one branch, over its days, the changes of its own menu and of the shared
+// menu it serves. For the whole cafe, every change from the start of the
+// earliest branch's first day to the end of the latest's last, as Today
+// counts them.
+func (s *Reports) priceChanges(w http.ResponseWriter, r *http.Request) error {
+	_, _, spans, err := s.spans(r)
+	if err != nil {
+		return err
+	}
+	out := PriceChangeList{Changes: []PriceChange{}}
+	if len(spans) == 0 {
+		return httpx.JSON(w, http.StatusOK, out)
+	}
+	p := reportsdb.PriceChangeListParams{Since: spans[0].from, Until: spans[0].to}
+	for _, sp := range spans[1:] {
+		if sp.from.Before(p.Since) {
+			p.Since = sp.from
+		}
+		if sp.to.After(p.Until) {
+			p.Until = sp.to
+		}
+	}
+	if r.URL.Query().Get("branch_id") != "" {
+		p.BranchID = &spans[0].branch.ID
+	}
+	rows, err := s.q.PriceChangeList(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		c := PriceChange{
+			AuditID: row.AuditID, At: row.At, BranchID: row.BranchID, ThingType: row.ThingType, ThingID: row.ThingID,
+			ItemName: row.ItemName, FromCents: row.FromCents, ToCents: row.ToCents,
+			StaffID: row.StaffID, StaffName: row.StaffName,
+		}
+		// A name is never empty: the item's own price has no part.
+		if row.ThingType != "menu_item" {
+			c.PartName = &row.PartName
+		}
+		out.Changes = append(out.Changes, c)
+	}
 	return httpx.JSON(w, http.StatusOK, out)
 }

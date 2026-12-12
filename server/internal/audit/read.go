@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +16,7 @@ import (
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/actor"
 	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/valid"
@@ -28,6 +31,10 @@ import (
 // "before" for the entries before it. Pages follow the order the entries
 // were written in, so an entry written while somebody reads never makes a
 // page repeat or skip one.
+//
+// Both are filtered (GOO-134) by person, day and action, and the whole
+// log by branch too. The days are midnight to midnight in Addis: the log
+// is a record, not a report, and does not follow a branch's closing time.
 
 // The page sizes of the contract.
 const (
@@ -67,15 +74,11 @@ type Page struct {
 }
 
 func (r *reader) listAll(w http.ResponseWriter, req *http.Request) error {
-	before, limit, err := pageOf(req)
+	p, limit, err := filtersOf(req, true)
 	if err != nil {
 		return err
 	}
-	rows, err := r.q.ListEntries(req.Context(), auditdb.ListEntriesParams{Before: before, MaxRows: limit + 1})
-	if err != nil {
-		return err
-	}
-	return httpx.JSON(w, http.StatusOK, pageFrom(rows, limit))
+	return r.answer(w, req, p, limit)
 }
 
 // listBranch answers with one branch's log. A manager reads his own branch;
@@ -97,21 +100,89 @@ func (r *reader) listBranch(w http.ResponseWriter, req *http.Request) error {
 		return apierr.NotFound("There is no such branch.")
 	}
 
-	before, limit, err := pageOf(req)
+	p, limit, err := filtersOf(req, false)
 	if err != nil {
 		return err
 	}
-	rows, err := r.q.ListBranchEntries(ctx, auditdb.ListBranchEntriesParams{BranchID: branch, Before: before, MaxRows: limit + 1})
+	p.BranchID = &branch
+	return r.answer(w, req, p, limit)
+}
+
+func (r *reader) answer(w http.ResponseWriter, req *http.Request, p auditdb.ListEntriesParams, limit int32) error {
+	p.MaxRows = limit + 1
+	rows, err := r.q.ListEntries(req.Context(), p)
 	if err != nil {
 		return err
 	}
 	return httpx.JSON(w, http.StatusOK, pageFrom(rows, limit))
 }
 
-// pageOf reads "before" and "limit" from the query. Left out, they mean the
-// newest entries and DefaultPage of them.
-func pageOf(req *http.Request) (before int64, limit int32, err error) {
+// actionFilter is the contract's form of the action filter: an action
+// ("menu_item.updated"), or a kind of them ("menu_item").
+var actionFilter = regexp.MustCompile(`^[a-z_]+(\.[a-z_]+)?$`)
+
+// filtersOf reads the page and the filters from the query: "before",
+// "limit", "staff_id", "from", "to", "action", and "branch_id" when
+// withBranch.
+func filtersOf(req *http.Request, withBranch bool) (auditdb.ListEntriesParams, int32, error) {
 	var v valid.Fields
+	before, limit := pageOf(req, &v)
+	query := req.URL.Query()
+	p := auditdb.ListEntriesParams{Before: before}
+
+	ids := map[string]**uuid.UUID{"staff_id": &p.StaffID}
+	if withBranch {
+		ids["branch_id"] = &p.BranchID
+	}
+	for name, dst := range ids {
+		if raw := query.Get(name); raw != "" {
+			id, err := uuid.Parse(raw)
+			if err != nil || len(raw) != 36 {
+				v.Add(name, "invalid", "Must be an ID.")
+				continue
+			}
+			*dst = &id
+		}
+	}
+
+	var from, to *time.Time
+	for name, dst := range map[string]**time.Time{"from": &from, "to": &to} {
+		if raw := query.Get(name); raw != "" {
+			d, err := time.ParseInLocation(time.DateOnly, raw, clock.CafeZone)
+			if err != nil {
+				v.Add(name, "invalid", "Must be a date, YYYY-MM-DD.")
+				continue
+			}
+			*dst = &d
+		}
+	}
+	if from != nil {
+		p.Since = from
+	}
+	if to != nil {
+		end := to.AddDate(0, 0, 1)
+		p.Until = &end
+		if from != nil && to.Before(*from) {
+			v.Add("to", "out_of_range", "Must be the day of from or after it.")
+		}
+	}
+
+	if raw := query.Get("action"); raw != "" {
+		switch {
+		case len(raw) > 80 || !actionFilter.MatchString(raw):
+			v.Add("action", "invalid", `Must be an action, "menu_item.updated", or a kind of them, "menu_item".`)
+		case strings.Contains(raw, "."):
+			p.Action = &raw
+		default:
+			p.Kind = &raw
+		}
+	}
+	return p, limit, v.Err()
+}
+
+// pageOf reads "before" and "limit" from the query, into v's problems.
+// Left out, they mean the newest entries and DefaultPage of them.
+func pageOf(req *http.Request, v *valid.Fields) (before int64, limit int32) {
 	query := req.URL.Query()
 
 	limit = DefaultPage
@@ -131,7 +202,7 @@ func pageOf(req *http.Request) (before int64, limit int32, err error) {
 		}
 		before = seq
 	}
-	return before, limit, v.Err()
+	return before, limit
 }
 
 // pageFrom turns up to limit+1 rows into a page: the extra row, when there

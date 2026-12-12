@@ -296,3 +296,53 @@ LEFT JOIN taken t ON t.staff_id = s.id
 LEFT JOIN cash_hand_ins h ON h.shift_id = @shift_id AND h.staff_id = s.id
 LEFT JOIN staff e ON e.id = h.entered_by
 ORDER BY s.name, s.id;
+
+-- name: PriceChangeList :many
+-- The prices changed in the time, newest first, with who changed them.
+-- The first condition is the index audit_log_price_changes_idx's
+-- (migration 00032), word for word. The names are those of the moment of
+-- the change: the "from" of the thing's first rename after it, or its
+-- name now; the renames' condition is audit_log_renames_idx's (migration
+-- 00034). Asked for a branch, the list holds the changes of its own menu,
+-- and those of a shared menu it serves: one its menu was copied from.
+WITH changes AS (
+    SELECT a.id, a.seq, a.at, a.branch_id, a.action, a.thing_type, a.thing_id, a.staff_id, a.staff_name,
+           a.details -> (CASE WHEN a.action = 'item_option.updated' THEN 'extra_price_cents' ELSE 'price_cents' END) AS price
+    FROM audit_log a
+    WHERE ((a.action IN ('menu_item.updated', 'item_size.updated') AND a.details ? 'price_cents')
+           OR (a.action = 'item_option.updated' AND a.details ? 'extra_price_cents'))
+      AND a.at >= @since::timestamptz AND a.at < @until::timestamptz
+), things AS (
+    SELECT c.*,
+           coalesce(sz.item_id, op.item_id, CASE WHEN c.thing_type = 'menu_item' THEN c.thing_id END) AS item_id,
+           coalesce(sz.name, op.name) AS part_now
+    FROM changes c
+    LEFT JOIN item_sizes sz ON c.thing_type = 'item_size' AND sz.id = c.thing_id
+    LEFT JOIN item_options op ON c.thing_type = 'item_option' AND op.id = c.thing_id
+)
+SELECT t.id AS audit_id, t.at, t.branch_id, t.thing_type, t.thing_id::uuid AS thing_id,
+       coalesce((SELECT r.details -> 'name' ->> 'from'
+                 FROM audit_log r
+                 WHERE r.action IN ('menu_item.updated', 'item_size.updated', 'item_option.updated') AND r.details ? 'name'
+                   AND r.thing_id = t.item_id AND r.seq > t.seq
+                 ORDER BY r.seq
+                 LIMIT 1), i.name, '')::text AS item_name,
+       CASE WHEN t.thing_type = 'menu_item' THEN ''
+            ELSE coalesce((SELECT r.details -> 'name' ->> 'from'
+                           FROM audit_log r
+                           WHERE r.action IN ('menu_item.updated', 'item_size.updated', 'item_option.updated') AND r.details ? 'name'
+                             AND r.thing_id = t.thing_id AND r.seq > t.seq
+                           ORDER BY r.seq
+                           LIMIT 1), t.part_now, '')
+       END::text AS part_name,
+       (t.price ->> 'from')::bigint AS from_cents,
+       (t.price ->> 'to')::bigint AS to_cents,
+       t.staff_id, t.staff_name
+FROM things t
+LEFT JOIN menu_items i ON i.id = t.item_id
+WHERE sqlc.narg('branch_id')::uuid IS NULL
+   OR t.branch_id = sqlc.narg('branch_id')::uuid
+   OR (t.branch_id IS NULL AND EXISTS (
+          SELECT 1 FROM menus m
+          WHERE m.branch_id = sqlc.narg('branch_id')::uuid AND m.source_menu_id = i.menu_id))
+ORDER BY t.seq DESC;

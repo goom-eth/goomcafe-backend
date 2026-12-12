@@ -41,7 +41,7 @@ server/
 │   ├── auth/              the two logins, the token or a page's cookie, the check on every request; a waiter's phone
 │   ├── devices/           the waiters' phones: one-time join codes, joining, removing
 │   ├── setup/             creates the cafe and the first owner ("goomcafe setup")
-│   ├── audit/             the audit log: one entry per change, in its transaction; reading it in pages
+│   ├── audit/             the audit log: one entry per change, in its transaction; reading it in pages, filtered by branch, person, day and action
 │   ├── events/            the events of service, in order; the hub and the open lines (GET /api/v1/events)
 │   ├── staff/             the managers and waiters of each branch; who may manage whom
 │   ├── tables/            the areas and tables of each branch, and the codes on their stickers
@@ -52,7 +52,7 @@ server/
 │   ├── buzz/              what buzzes a waiter's phone: settings, push tokens, the buzzes read from the events, the relay client
 │   ├── ratings/           the guests' stars for a visit and thumbs for their dishes, once settled; each waiter's stars, each dish's thumbs
 │   ├── stock/             each branch's ingredients, the recipes of its menu, the stock's movements (orders, deliveries, counts, waste) and its warnings
-│   ├── reports/           the report queries: the money by way and bank, what each person did, discounts, printed receipts that differ, tables closed unpaid or open; each branch's days, the night report made at the closing time and kept, the day so far; the shift cash check and the cash handed in; the owner's Today of every branch, staff numbers and receipts that differ
+│   ├── reports/           the report queries: the money by way and bank, what each person did, discounts, printed receipts that differ, tables closed unpaid or open; each branch's days, the night report made at the closing time and kept, the day so far; the shift cash check and the cash handed in; the owner's Today of every branch, staff numbers, receipts that differ and the prices changed
 │   ├── yeardata/          a year of a cafe's service, made for tests: the report queries are timed on it
 │   └── cafe/              the cafe and its branches, and each one's closing time; also the model of a feature's queries
 │       ├── queries.sql    the SQL, written by hand

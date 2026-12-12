@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -233,5 +234,75 @@ func TestReadingWritesNothing(t *testing.T) {
 	}
 	if got := rows(t, database); len(got) != 6 {
 		t.Errorf("%d entries after reading, want 6", len(got))
+	}
+}
+
+// The log is filtered by branch, person, day and action (GOO-134), and the
+// filters are sent again with "before". Half past midnight in Addis is the
+// next day, though it is still the day before in UTC.
+func TestTheLogIsFiltered(t *testing.T) {
+	database, clk := logged(t)
+	clk.Set(time.Date(2026, 12, 8, 21, 30, 0, 0, time.UTC))
+	if err := record(t, as(sara, actor.RoleManager, bole), database, audit.New(clk),
+		audit.Entry{Action: "table.sticker_replaced", ThingType: "table", ThingID: item, BranchID: bole}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		query string
+		want  []string
+	}{
+		{"branch_id=" + bole.String(), []string{"table.sticker_replaced", "table.updated", "table.created", "table.created", "branch.updated"}},
+		{"branch_id=" + piassa.String(), []string{"branch.updated"}},
+		{"branch_id=" + uuid.NewString(), nil},
+		{"staff_id=" + sara.String(), []string{"table.sticker_replaced", "table.updated", "table.created", "table.created"}},
+		{"staff_id=" + owner.String() + "&branch_id=" + bole.String(), []string{"branch.updated"}},
+		{"from=2026-12-09", []string{"table.sticker_replaced"}},
+		{"to=2026-12-08", []string{"table.updated", "branch.updated", "table.created", "table.created", "branch.updated", "cafe.updated"}},
+		{"from=2026-12-08&to=2026-12-08&action=table", []string{"table.updated", "table.created", "table.created"}},
+		{"from=2026-12-10", nil},
+		{"action=table", []string{"table.sticker_replaced", "table.updated", "table.created", "table.created"}},
+		{"action=table.created", []string{"table.created", "table.created"}},
+		{"action=branch.updated&branch_id=" + piassa.String(), []string{"branch.updated"}},
+		{"action=branch.created", nil},
+		{"action=tab", nil},
+	} {
+		if got := actions(read(t, database, ownerActor, "/audit-log?"+c.query).page(t)); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.query, got, c.want)
+		}
+	}
+
+	// Pages of a filter.
+	p1 := read(t, database, ownerActor, "/audit-log?action=table&limit=3").page(t)
+	if got := actions(p1); !reflect.DeepEqual(got, []string{"table.sticker_replaced", "table.updated", "table.created"}) || p1.Next == nil {
+		t.Fatalf("page 1: %v, next %v", got, p1.Next)
+	}
+	p2 := read(t, database, ownerActor, "/audit-log?action=table&limit=3&before="+*p1.Next).page(t)
+	if got := actions(p2); !reflect.DeepEqual(got, []string{"table.created"}) || p2.Next != nil {
+		t.Errorf("page 2: %v, next %v", got, p2.Next)
+	}
+
+	// A branch's log has the same filters, but for the branch.
+	if got := actions(read(t, database, saraActor, "/branches/"+bole.String()+"/audit-log?staff_id="+owner.String()).page(t)); !reflect.DeepEqual(got, []string{"branch.updated"}) {
+		t.Errorf("Bole's changes by the owner: %v", got)
+	}
+	if got := actions(read(t, database, saraActor, "/branches/"+bole.String()+"/audit-log?from=2026-12-09&action=table.sticker_replaced").page(t)); !reflect.DeepEqual(got, []string{"table.sticker_replaced"}) {
+		t.Errorf("Bole's stickers of the 9th: %v", got)
+	}
+}
+
+func TestFiltersAreChecked(t *testing.T) {
+	database, _ := logged(t)
+	for _, query := range []string{
+		"branch_id=bole", "staff_id=" + sara.String() + "0", "staff_id={" + sara.String() + "}",
+		"from=2026-13-01", "to=8-12-2026", "from=2026-12-09&to=2026-12-08",
+		"action=Table", "action=table.created.again", "action=table.", "action=" + strings.Repeat("a", 81),
+	} {
+		got := read(t, database, ownerActor, "/audit-log?"+query)
+		if got.status != 422 || got.code() != apierr.CodeValidationFailed {
+			t.Errorf("%s: %d %s, want 422 validation_failed", query, got.status, got.code())
+		}
+	}
+	if got := read(t, database, saraActor, "/branches/"+bole.String()+"/audit-log?action=*"); got.status != 422 {
+		t.Errorf("a branch's log, action=*: %d %s", got.status, got.body)
 	}
 }

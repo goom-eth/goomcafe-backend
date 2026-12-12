@@ -67,72 +67,48 @@ func (q *Queries) Insert(ctx context.Context, arg InsertParams) (uuid.UUID, erro
 	return id, err
 }
 
-const listBranchEntries = `-- name: ListBranchEntries :many
-SELECT id, seq, at, staff_id, staff_name, staff_role, branch_id, action, thing_type, thing_id, details
-FROM audit_log
-WHERE branch_id = $1::uuid
-  AND seq < $2::bigint
-ORDER BY seq DESC
-LIMIT $3::int
-`
-
-type ListBranchEntriesParams struct {
-	BranchID uuid.UUID
-	Before   int64
-	MaxRows  int32
-}
-
-// One page of one branch's log, newest first.
-func (q *Queries) ListBranchEntries(ctx context.Context, arg ListBranchEntriesParams) ([]AuditLog, error) {
-	rows, err := q.db.Query(ctx, listBranchEntries, arg.BranchID, arg.Before, arg.MaxRows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []AuditLog{}
-	for rows.Next() {
-		var i AuditLog
-		if err := rows.Scan(
-			&i.ID,
-			&i.Seq,
-			&i.At,
-			&i.StaffID,
-			&i.StaffName,
-			&i.StaffRole,
-			&i.BranchID,
-			&i.Action,
-			&i.ThingType,
-			&i.ThingID,
-			&i.Details,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listEntries = `-- name: ListEntries :many
 SELECT id, seq, at, staff_id, staff_name, staff_role, branch_id, action, thing_type, thing_id, details
 FROM audit_log
 WHERE seq < $1::bigint
+  AND ($2::uuid IS NULL OR branch_id = $2::uuid)
+  AND ($3::uuid IS NULL OR staff_id = $3::uuid)
+  AND ($4::timestamptz IS NULL OR at >= $4::timestamptz)
+  AND ($5::timestamptz IS NULL OR at < $5::timestamptz)
+  AND ($6::text IS NULL OR action = $6::text)
+  AND ($7::text IS NULL OR split_part(action, '.', 1) = $7::text)
 ORDER BY seq DESC
-LIMIT $2::int
+LIMIT $8::int
 `
 
 type ListEntriesParams struct {
-	Before  int64
-	MaxRows int32
+	Before   int64
+	BranchID *uuid.UUID
+	StaffID  *uuid.UUID
+	Since    *time.Time
+	Until    *time.Time
+	Action   *string
+	Kind     *string
+	MaxRows  int32
 }
 
-// One page of the whole log, newest first: the entries before the one
-// numbered before. Asking for one more than a page tells whether there is
-// a next page.
+// One page of the log, newest first: the entries before the one numbered
+// before. Asking for one more than a page tells whether there is a next
+// page. Each filter left NULL is no filter: the branch (which leaves out
+// the changes that belong to no branch), the person, the time from since
+// up to until, and the action, or its kind ("menu_item" for every
+// "menu_item." action).
 func (q *Queries) ListEntries(ctx context.Context, arg ListEntriesParams) ([]AuditLog, error) {
-	rows, err := q.db.Query(ctx, listEntries, arg.Before, arg.MaxRows)
+	rows, err := q.db.Query(ctx, listEntries,
+		arg.Before,
+		arg.BranchID,
+		arg.StaffID,
+		arg.Since,
+		arg.Until,
+		arg.Action,
+		arg.Kind,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
