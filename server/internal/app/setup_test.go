@@ -23,6 +23,7 @@ import (
 	"goomcafe.et/server/internal/goomverify/partnertest"
 	"goomcafe.et/server/internal/keys"
 	"goomcafe.et/server/internal/platform/access"
+	"goomcafe.et/server/internal/platform/clock"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/secretbox"
 	"goomcafe.et/server/internal/setup"
@@ -823,28 +824,153 @@ func TestSettingUpACafe(t *testing.T) {
 		}
 	}
 
-	// --- The night report (GOO-62) -------------------------------------------
-	// Sara closes Bole at 23:00. The day so far balances; its night report
-	// is made once it has ended.
+	// --- The night report (GOO-62, GOO-95) ----------------------------------
+	// Sara closes Bole twelve hours from now, so that the whole scenario is
+	// in its day so far, whenever it runs.
+	closesAt := time.Now().In(clock.CafeZone).Add(12 * time.Hour).Format("15:04")
 	var closing struct {
 		ClosingTime string `json:"closing_time"`
 	}
-	api.ok(sara, "PUT", "/branches/"+bole+"/closing-time", map[string]any{"closing_time": "23:00"}, 200).decode(&closing)
-	if closing.ClosingTime != "23:00" {
-		t.Errorf("Bole closes at %q", closing.ClosingTime)
+	api.ok(sara, "PUT", "/branches/"+bole+"/closing-time", map[string]any{"closing_time": closesAt}, 200).decode(&closing)
+	if closing.ClosingTime != closesAt {
+		t.Errorf("Bole closes at %q, want %s", closing.ClosingTime, closesAt)
+	}
+	// Table 7: a large drink, 32 ETB, and the till's receipt says 30. The
+	// guest pays 20 by telebirr, not checked, and 10.50 in cash: 50 santim
+	// of rounding. The receipt differs from the order by 2 ETB.
+	api.ok(dawitIn, "POST", "/tables/"+table[7]+"/by-mouth", map[string]any{"lines": []map[string]any{
+		{"item_id": drink.ID, "size_id": drink.Sizes[1].ID, "qty": 1},
+	}}, 204)
+	api.ok(dawitIn, "PUT", "/tables/"+table[7]+"/printed-receipt", map[string]any{"number": "FS-90", "total": 3000}, 204)
+	var notChecked, rounded payResult
+	api.okKey(dawitIn, "POST", "/tables/"+table[7]+"/payments/not-checked", "not-checked-at-7", map[string]any{"bank": "telebirr", "amount": 2000}, 200).
+		decode(&notChecked)
+	api.okKey(dawitIn, "POST", "/tables/"+table[7]+"/payments/cash", "cash-at-7", map[string]any{"amount": 1050}, 200).decode(&rounded)
+	if notChecked.Left != 1000 || rounded.Left != 0 || !rounded.Closed {
+		t.Errorf("paying table 7: %+v, then %+v", notChecked, rounded)
+	}
+
+	type money struct {
+		Payments        int   `json:"payments"`
+		TakenCents      int64 `json:"taken_cents"`
+		BankCents       int64 `json:"bank_cents"`
+		CashCents       int64 `json:"cash_cents"`
+		NotCheckedCents int64 `json:"not_checked_cents"`
+		TipCents        int64 `json:"tip_cents"`
+		SalesCents      int64 `json:"sales_cents"`
+		RoundingCents   int64 `json:"rounding_cents"`
+		Balanced        bool  `json:"balanced"`
 	}
 	var today struct {
 		Day struct {
 			Date string `json:"date"`
 		} `json:"day"`
-		Final  bool `json:"final"`
-		Totals struct {
-			Balanced bool `json:"balanced"`
-		} `json:"totals"`
+		Final  bool  `json:"final"`
+		Totals money `json:"totals"`
+		Money  []struct {
+			Kind        string  `json:"kind"`
+			Bank        *string `json:"bank"`
+			AmountCents int64   `json:"amount_cents"`
+		} `json:"money"`
+		Discounts []struct {
+			AmountCents int64 `json:"amount_cents"`
+		} `json:"discounts"`
+		ReceiptDifferences []struct {
+			Number          string `json:"number"`
+			DifferenceCents int64  `json:"difference_cents"`
+		} `json:"receipt_differences"`
+		OpenTables []struct {
+			VisitID   string `json:"visit_id"`
+			OwedCents int64  `json:"owed_cents"`
+		} `json:"open_tables"`
+		ClosedUnpaid []struct {
+			VisitID   string `json:"visit_id"`
+			OwedCents int64  `json:"owed_cents"`
+		} `json:"closed_unpaid"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/today", nil, 200).decode(&today)
-	if today.Final || !today.Totals.Balanced {
-		t.Errorf("Bole's day so far: %+v", today)
+	// The day's money, by way: the checks at tables 3 (100, a tip of 40)
+	// and 2 (46); cash at tables 5 for 6 (32), 9 and 10 together (64), 8
+	// (32), 1 (50) and 7 (10.50); 20 not checked at table 7.
+	if want := (money{Payments: 8, TakenCents: 35450, BankCents: 14600, CashCents: 18850, NotCheckedCents: 2000,
+		TipCents: 4000, SalesCents: 31450, RoundingCents: 50, Balanced: true}); today.Final || today.Totals != want {
+		t.Errorf("Bole's day so far: %+v\nwant %+v", today.Totals, want)
+	}
+	var byWay int64
+	for _, l := range today.Money {
+		byWay += l.AmountCents
+	}
+	if byWay != today.Totals.TakenCents {
+		t.Errorf("the lines by way and bank add up to %d, not %d", byWay, today.Totals.TakenCents)
+	}
+	// Bank + cash + not checked, less the tips, is the sales: what paying
+	// says the day's tables owed. Each settled table, all its bill; each
+	// table open or closed unpaid, what was paid toward it; the open and
+	// closed groups, their own payments. The rounding is the cafe's, on
+	// top. What is open and unpaid is paying's to say too.
+	type bill struct {
+		State       string  `json:"state"`
+		BilledCents int64   `json:"billed_cents"`
+		PaidCents   int64   `json:"paid_cents"`
+		DueCents    int64   `json:"due_cents"`
+		PayGroupID  *string `json:"pay_group_id"`
+	}
+	rows, err := database.Query(context.Background(), `SELECT id::text FROM table_visits WHERE branch_id = $1`, bole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var visits []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		visits = append(visits, id)
+	}
+	rows.Close()
+	var owed, openOwed, unpaidOwed int64
+	groups := map[string]bool{}
+	for _, id := range visits {
+		var b bill
+		api.ok(sara, "GET", "/visits/"+id+"/bill", nil, 200).decode(&b)
+		switch b.State {
+		case "settled":
+			owed += b.BilledCents
+		default:
+			owed += b.PaidCents
+			if b.PayGroupID != nil && !groups[*b.PayGroupID] {
+				groups[*b.PayGroupID] = true
+				var g struct {
+					PaidCents int64 `json:"paid_cents"`
+				}
+				api.ok(sara, "GET", "/pay-groups/"+*b.PayGroupID, nil, 200).decode(&g)
+				owed += g.PaidCents
+			}
+			if b.State == "closed_unpaid" {
+				unpaidOwed += b.DueCents
+			} else {
+				openOwed += b.DueCents
+			}
+		}
+	}
+	if today.Totals.SalesCents != owed+today.Totals.RoundingCents {
+		t.Errorf("sales %d, but the tables owed %d and the rounding is %d", today.Totals.SalesCents, owed, today.Totals.RoundingCents)
+	}
+	var reportOpen, reportUnpaid int64
+	for _, v := range today.OpenTables {
+		reportOpen += v.OwedCents
+	}
+	for _, v := range today.ClosedUnpaid {
+		reportUnpaid += v.OwedCents
+	}
+	if reportOpen != openOwed || reportUnpaid != unpaidOwed || unpaidOwed != 3200 || len(today.ClosedUnpaid) != 1 {
+		t.Errorf("open tables owe %d, paying says %d; closed unpaid %d, paying says %d", reportOpen, openOwed, reportUnpaid, unpaidOwed)
+	}
+	if len(today.Discounts) != 1 || today.Discounts[0].AmountCents != 400 {
+		t.Errorf("discounts: %+v", today.Discounts)
+	}
+	if r := today.ReceiptDifferences; len(r) != 1 || r[0].Number != "FS-90" || r[0].DifferenceCents != -200 {
+		t.Errorf("receipt differences: %+v", r)
 	}
 	if a := api.send(sara, "GET", "/branches/"+bole+"/night-reports/"+today.Day.Date, nil); a.status != 409 || a.field("code") != "day_not_ended" {
 		t.Errorf("the night report of the day in progress: %d %s", a.status, a.body)
@@ -940,7 +1066,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"pay_group.made", "printed_receipt.saved", "printed_receipt.cleared",
 		"table.guests_moved",
 		"stock.entered", "stock.entered",
-		"branch.closing_time_set",
+		"branch.closing_time_set", "printed_receipt.saved",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the audit log says\n  %v\nwant\n  %v", got, want)
@@ -967,14 +1093,14 @@ func TestSettingUpACafe(t *testing.T) {
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (5), its areas and tables (19), its menu (5), its
 	// ingredients, recipes and stock entries (10), its shifts (9), its
-	// service (3), its payments (4) and its closing time (1). The shared menu
+	// service (3), its payments (5) and its closing time (1). The shared menu
 	// belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 71 {
-		t.Errorf("Bole's log has %d entries, want 71: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 72 {
+		t.Errorf("Bole's log has %d entries, want 72: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

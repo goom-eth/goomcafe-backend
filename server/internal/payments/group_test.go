@@ -14,6 +14,7 @@ import (
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/actor"
 	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/httpx"
 )
 
@@ -224,6 +225,30 @@ func TestClosingAGroupUnpaid(t *testing.T) {
 		t.Errorf("%d visits closed in the audit log", n)
 	}
 	c.payGroup(c.dawit, g.ID, byHand("cash", 1000, ""), 409)
+
+	// The night report still sees each table's own bill and the group,
+	// with what the group paid, once the group is closed.
+	nine := c.visit(c.bole, 9, 1000)
+	err := c.db.InSnapshot(context.Background(), func(tx db.Tx) error {
+		b, group, err := c.payments.BillAndGroup(context.Background(), tx, eight)
+		if err != nil {
+			return err
+		}
+		if b.DueCents != 54000 || b.PaidCents != 0 || b.PayGroupID == nil || *b.PayGroupID != g.ID {
+			t.Errorf("table 8's own bill: %+v", b)
+		}
+		if group == nil || group.PaidCents != 50000 || len(group.Visits) != 2 {
+			t.Errorf("its group: %+v", group)
+		}
+		b, group, err = c.payments.BillAndGroup(context.Background(), tx, nine)
+		if b.DueCents != 1000 || group != nil {
+			t.Errorf("a table alone: %+v, %+v", b, group)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A discount that brings a group paid in part to 0 settles the whole

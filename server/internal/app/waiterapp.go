@@ -8,6 +8,7 @@ import (
 	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/payments"
 	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/reports"
 	"goomcafe.et/server/internal/waiterapp"
 )
 
@@ -66,11 +67,20 @@ func paid(list []payments.Payment) []waiterapp.Payment {
 }
 
 // reportBills gives the night report what paying says of a visit's own
-// bill (reports.Bills): the sales part of its payments, and what it still
-// owes.
+// bill, and of its pay group (reports.Bills).
 type reportBills struct{ p *payments.Payments }
 
-func (b reportBills) Bill(ctx context.Context, tx db.Tx, visit uuid.UUID) (paid, owed int64, err error) {
-	bill, _, err := b.p.Owed(ctx, tx, visit)
-	return bill.PaidCents, bill.DueCents, err
+func (b reportBills) Bill(ctx context.Context, tx db.Tx, visit uuid.UUID) (reports.Bill, error) {
+	bill, g, err := b.p.BillAndGroup(ctx, tx, visit)
+	if err != nil {
+		return reports.Bill{}, err
+	}
+	out := reports.Bill{Paid: bill.PaidCents, Owed: bill.DueCents}
+	if g != nil {
+		out.Group = &reports.Group{Paid: g.PaidCents}
+		for _, v := range g.Visits {
+			out.Group.Parts = append(out.Group.Parts, reports.Part{Visit: v.VisitID, Owed: v.DueCents})
+		}
+	}
+	return out, nil
 }

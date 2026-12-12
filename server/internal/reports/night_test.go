@@ -24,12 +24,11 @@ import (
 	"goomcafe.et/server/internal/reports"
 )
 
-// fakeBills is paying, as the night report asks it: what each visit owes.
-type fakeBills map[uuid.UUID][2]int64
+// fakeBills is paying, as the night report asks it: each visit's bill.
+type fakeBills map[uuid.UUID]reports.Bill
 
-func (f fakeBills) Bill(_ context.Context, _ db.Tx, visit uuid.UUID) (paid, owed int64, err error) {
-	b := f[visit]
-	return b[0], b[1], nil
+func (f fakeBills) Bill(_ context.Context, _ db.Tx, visit uuid.UUID) (reports.Bill, error) {
+	return f[visit], nil
 }
 
 // night is the test day with its night reports: Bole was made the day
@@ -50,7 +49,7 @@ func newNight(t *testing.T) *night {
 	n.exec(`UPDATE branches SET created_at = $1`, dayFrom.Add(-12*time.Hour))
 	// v4 is still open at midnight, with 300 paid and 120 to pay; v3 left
 	// owing 250.
-	n.reports = reports.New(database, fakeBills{n.v4: {30000, 12000}, n.v3: {0, 25000}}, n.clock)
+	n.reports = reports.New(database, fakeBills{n.v4: {Paid: 30000, Owed: 12000}, n.v3: {Owed: 25000}}, n.clock)
 	n.manager = &actor.Actor{StaffID: n.testDay.manager, Role: actor.RoleManager, BranchID: n.bole}
 	return n
 }

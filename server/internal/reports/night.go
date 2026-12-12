@@ -34,10 +34,52 @@ const MakeEvery = time.Minute
 // Bills is what the night report asks of paying, which owns the bill's
 // rules. app gives it paying.
 type Bills interface {
-	// Bill is a visit's own bill now, read in tx: the sales part of what
-	// was paid toward it, and what it still owes. A visit that pays with
-	// a group counts only its own payments.
-	Bill(ctx context.Context, tx db.Tx, visit uuid.UUID) (paid, owed int64, err error)
+	// Bill is a visit's own bill now, read in tx, and the group it pays or
+	// paid with.
+	Bill(ctx context.Context, tx db.Tx, visit uuid.UUID) (Bill, error)
+}
+
+// Bill is a visit's bill, as paying works it out.
+type Bill struct {
+	// Paid is the sales part of the visit's own payments; Owed, what its
+	// own bill still owes.
+	Paid, Owed int64
+	// Group is the pay group of the visit, not undone; nil when it pays
+	// alone.
+	Group *Group
+}
+
+// Group is a pay group: the sales part of its own payments, and each of
+// its visits, in paying's order, with what that visit's own bill owes.
+type Group struct {
+	Paid  int64
+	Parts []Part
+}
+
+// Part is a visit of a group, and what its own bill owes.
+type Part struct {
+	Visit uuid.UUID
+	Owed  int64
+}
+
+// owes is what a visit had paid, and what it still owed. A group's
+// payments are shared among its visits, in paying's order, each taking up
+// to what it owes: so the tables of a group, added up, have paid what the
+// group paid and owe what the group owes.
+func (b Bill) owes(visit uuid.UUID) (paid, owed int64) {
+	paid, owed = b.Paid, b.Owed
+	if b.Group == nil {
+		return paid, owed
+	}
+	left := b.Group.Paid
+	for _, part := range b.Group.Parts {
+		share := min(left, part.Owed)
+		left -= share
+		if part.Visit == visit {
+			return paid + share, owed - share
+		}
+	}
+	return paid, owed
 }
 
 // Reports serves the night reports, and makes them at each branch's
@@ -280,10 +322,11 @@ func (s *Reports) build(ctx context.Context, tx db.Tx, b branch, d Day, until ti
 		return out, err
 	}
 	for _, v := range open {
-		paid, owed, err := s.bills.Bill(ctx, tx, v.VisitID)
+		bill, err := s.bills.Bill(ctx, tx, v.VisitID)
 		if err != nil {
 			return out, err
 		}
+		paid, owed := bill.owes(v.VisitID)
 		out.OpenTables = append(out.OpenTables, ReportOpenTable{
 			VisitID: v.VisitID, TableName: v.TableName, TableNumber: v.TableNumber,
 			OpenedAt: v.OpenedAt, BillAskedAt: v.BillAskedAt, OpenedBy: v.OpenedBy, OpenedByName: v.OpenedByName,
@@ -296,10 +339,11 @@ func (s *Reports) build(ctx context.Context, tx db.Tx, b branch, d Day, until ti
 		return out, err
 	}
 	for _, v := range closed {
-		_, owed, err := s.bills.Bill(ctx, tx, v.VisitID)
+		bill, err := s.bills.Bill(ctx, tx, v.VisitID)
 		if err != nil {
 			return out, err
 		}
+		_, owed := bill.owes(v.VisitID)
 		t := ReportUnpaidTable{VisitID: v.VisitID, TableName: v.TableName, OpenedAt: v.OpenedAt, OwedCents: owed}
 		// The database sets all three when a visit is closed unpaid.
 		if v.ClosedAt != nil {

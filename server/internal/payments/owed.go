@@ -35,6 +35,39 @@ func (p *Payments) Owed(ctx context.Context, tx db.Tx, visit uuid.UUID) (Bill, *
 	return b, &g, nil
 }
 
+// BillAndGroup is a visit's own bill now, read in tx, and the group it pays
+// or paid with: open, settled or closed unpaid, not undone; nil when it
+// pays alone. app gives it to the night report, which shares a group's
+// payments among its visits.
+func (p *Payments) BillAndGroup(ctx context.Context, tx db.Tx, visit uuid.UUID) (Bill, *PayGroup, error) {
+	q := paymentsdb.New(tx)
+	v, err := q.GetVisit(ctx, visit)
+	if err != nil {
+		return Bill{}, nil, err
+	}
+	b, err := ownBill(ctx, q, v)
+	if err != nil {
+		return Bill{}, nil, err
+	}
+	g, err := q.GroupOf(ctx, v.ID)
+	if db.IsNoRows(err) {
+		return b, nil, nil
+	}
+	if err != nil {
+		return Bill{}, nil, err
+	}
+	b.PayGroupID = &g.ID
+	pe, err := groupByID(ctx, q, g.ID)
+	if err != nil {
+		return Bill{}, nil, err
+	}
+	group, err := workOutGroup(ctx, q, pe)
+	if err != nil {
+		return Bill{}, nil, err
+	}
+	return b, &group, nil
+}
+
 // BillChanged is a change of what an open visit owes made by live service,
 // as when the waiter app takes a confirmed line off: the visit's payee is
 // told (bill.changed), and settled, by by, when it was paid in part and
