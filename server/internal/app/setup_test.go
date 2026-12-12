@@ -851,6 +851,47 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/night-reports", nil, 200)
 
+	// --- The owner's numbers (GOO-94) ----------------------------------------
+	// Both branches, live, each on its own day, and the total. Bole's
+	// payments are those of its day so far.
+	var cafeToday struct {
+		Branches []struct {
+			BranchID string `json:"branch_id"`
+			Totals   struct {
+				Payments   int   `json:"payments"`
+				TakenCents int64 `json:"taken_cents"`
+			} `json:"totals"`
+		} `json:"branches"`
+		Total struct {
+			Payments   int   `json:"payments"`
+			TakenCents int64 `json:"taken_cents"`
+			Balanced   bool  `json:"balanced"`
+		} `json:"total"`
+	}
+	api.ok(owner, "GET", "/reports/today", nil, 200).decode(&cafeToday)
+	if b := cafeToday.Branches; len(b) != 2 || b[0].BranchID != bole || b[1].BranchID != piassa ||
+		b[0].Totals.Payments+b[1].Totals.Payments != cafeToday.Total.Payments ||
+		b[0].Totals.TakenCents+b[1].Totals.TakenCents != cafeToday.Total.TakenCents || !cafeToday.Total.Balanced {
+		t.Errorf("the owner's today: %+v", cafeToday)
+	}
+	var staffNumbers struct {
+		People []struct {
+			Name string `json:"name"`
+		} `json:"people"`
+	}
+	// From the day before, so that a run across Bole's closing time still
+	// holds the scenario's work.
+	bolesDay, err := time.Parse(time.DateOnly, today.Day.Date)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.ok(owner, "GET", "/reports/staff?branch_id="+bole+"&from="+bolesDay.AddDate(0, 0, -1).Format(time.DateOnly), nil, 200).decode(&staffNumbers)
+	if len(staffNumbers.People) == 0 {
+		t.Errorf("nobody did anything at Bole: %+v", staffNumbers)
+	}
+	api.ok(owner, "GET", "/reports/receipt-differences", nil, 200)
+	api.ok(sara, "GET", "/reports/today", nil, 403)
+
 	// --- Every reader -----------------------------------------------------------
 	api.ok(tigist, "GET", "/cafe", nil, 200)
 	api.ok(owner, "GET", "/me/settings", nil, 200)

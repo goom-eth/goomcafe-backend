@@ -13,34 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const activeBranches = `-- name: ActiveBranches :many
-SELECT id
-FROM branches
-WHERE active
-ORDER BY id
-`
-
-// The branches switched on: those whose nights are reported.
-func (q *Queries) ActiveBranches(ctx context.Context) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, activeBranches)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const addNightReport = `-- name: AddNightReport :exec
 INSERT INTO night_reports (branch_id, day, starts_at, ends_at, produced_at, report)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -153,6 +125,49 @@ func (q *Queries) DayBranch(ctx context.Context, id uuid.UUID) (DayBranchRow, er
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const dayBranches = `-- name: DayBranches :many
+SELECT id, name, active, closing_minute, created_at
+FROM branches
+WHERE active OR NOT $1::boolean
+ORDER BY lower(name), id
+`
+
+type DayBranchesRow struct {
+	ID            uuid.UUID
+	Name          string
+	Active        bool
+	ClosingMinute int16
+	CreatedAt     time.Time
+}
+
+// What the days of the branches are made from, by name: those switched
+// on, or every one.
+func (q *Queries) DayBranches(ctx context.Context, onlyActive bool) ([]DayBranchesRow, error) {
+	rows, err := q.db.Query(ctx, dayBranches, onlyActive)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DayBranchesRow{}
+	for rows.Next() {
+		var i DayBranchesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Active,
+			&i.ClosingMinute,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const discounts = `-- name: Discounts :many
@@ -572,6 +587,29 @@ func (q *Queries) People(ctx context.Context, arg PeopleParams) ([]PeopleRow, er
 	return items, nil
 }
 
+const priceChanges = `-- name: PriceChanges :one
+SELECT count(*)::integer
+FROM audit_log
+WHERE ((action IN ('menu_item.updated', 'item_size.updated') AND details ? 'price_cents')
+       OR (action = 'item_option.updated' AND details ? 'extra_price_cents'))
+  AND at >= $1::timestamptz AND at < $2::timestamptz
+`
+
+type PriceChangesParams struct {
+	Since time.Time
+	Until time.Time
+}
+
+// How many prices were changed in the time, in any branch or shared menu.
+// The condition is the index audit_log_price_changes_idx's (migration
+// 00032), word for word.
+func (q *Queries) PriceChanges(ctx context.Context, arg PriceChangesParams) (int32, error) {
+	row := q.db.QueryRow(ctx, priceChanges, arg.Since, arg.Until)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const receiptDifferences = `-- name: ReceiptDifferences :many
 SELECT r.visit_id, r.branch_id, t.name AS table_name, v.state AS visit_state,
        r.number, r.total_cents, r.order_cents, (r.total_cents - r.order_cents)::bigint AS difference_cents,
@@ -697,4 +735,28 @@ func (q *Queries) Stars(ctx context.Context, arg StarsParams) ([]StarsRow, error
 		return nil, err
 	}
 	return items, nil
+}
+
+const storedDay = `-- name: StoredDay :one
+SELECT starts_at, ends_at
+FROM night_reports
+WHERE branch_id = $1 AND day = $2
+`
+
+type StoredDayParams struct {
+	BranchID uuid.UUID
+	Day      pgtype.Date
+}
+
+type StoredDayRow struct {
+	StartsAt time.Time
+	EndsAt   time.Time
+}
+
+// Where a day that has its night report began and ended.
+func (q *Queries) StoredDay(ctx context.Context, arg StoredDayParams) (StoredDayRow, error) {
+	row := q.db.QueryRow(ctx, storedDay, arg.BranchID, arg.Day)
+	var i StoredDayRow
+	err := row.Scan(&i.StartsAt, &i.EndsAt)
+	return i, err
 }

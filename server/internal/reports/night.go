@@ -54,11 +54,14 @@ func New(database *db.DB, bills Bills, clk clock.Clock) *Reports {
 	return &Reports{db: database, q: reportsdb.New(database), bills: bills, clock: clk}
 }
 
-// Register adds the routes of the night report.
+// Register adds the routes of the night report and the owner's numbers.
 func (s *Reports) Register(api *access.Router) {
 	api.Get(access.Manager, "/branches/{branch_id}/today", s.today)
 	api.Get(access.Manager, "/branches/{branch_id}/night-reports", s.listNightReports)
 	api.Get(access.Manager, "/branches/{branch_id}/night-reports/{date}", s.getNightReport)
+	api.Get(access.Owner, "/reports/today", s.cafeToday)
+	api.Get(access.Owner, "/reports/staff", s.staffNumbers)
+	api.Get(access.Owner, "/reports/receipt-differences", s.receiptDifferences)
 }
 
 // The night report, as the contract's schemas name it.
@@ -384,13 +387,13 @@ func days(ctx context.Context, q *reportsdb.Queries, b branch, now time.Time) ([
 // switched on: at its closing time, and for the days missed while the
 // server was down. It is the job "reports.night".
 func (s *Reports) MakeDue(ctx context.Context) error {
-	ids, err := s.q.ActiveBranches(ctx)
+	rows, err := s.q.DayBranches(ctx, true)
 	if err != nil {
 		return err
 	}
 	var errs []error
-	for _, id := range ids {
-		if err := s.catchUp(ctx, id); err != nil {
+	for _, b := range rows {
+		if err := s.catchUp(ctx, b.ID); err != nil {
 			errs = append(errs, err)
 		}
 	}

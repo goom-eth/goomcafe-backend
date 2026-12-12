@@ -172,13 +172,6 @@ SELECT id, name, active, closing_minute, created_at
 FROM branches
 WHERE id = $1;
 
--- name: ActiveBranches :many
--- The branches switched on: those whose nights are reported.
-SELECT id
-FROM branches
-WHERE active
-ORDER BY id;
-
 -- name: LastNightReport :one
 -- The branch's newest night report: its day, and where it ended.
 SELECT day, ends_at
@@ -205,3 +198,27 @@ SELECT (report -> 'day')::text AS day, produced_at, (report -> 'totals')::text A
 FROM night_reports
 WHERE branch_id = @branch_id AND day BETWEEN @first::date AND @last::date
 ORDER BY day DESC;
+
+-- name: DayBranches :many
+-- What the days of the branches are made from, by name: those switched
+-- on, or every one.
+SELECT id, name, active, closing_minute, created_at
+FROM branches
+WHERE active OR NOT @only_active::boolean
+ORDER BY lower(name), id;
+
+-- name: PriceChanges :one
+-- How many prices were changed in the time, in any branch or shared menu.
+-- The condition is the index audit_log_price_changes_idx's (migration
+-- 00032), word for word.
+SELECT count(*)::integer
+FROM audit_log
+WHERE ((action IN ('menu_item.updated', 'item_size.updated') AND details ? 'price_cents')
+       OR (action = 'item_option.updated' AND details ? 'extra_price_cents'))
+  AND at >= @since::timestamptz AND at < @until::timestamptz;
+
+-- name: StoredDay :one
+-- Where a day that has its night report began and ended.
+SELECT starts_at, ends_at
+FROM night_reports
+WHERE branch_id = $1 AND day = $2;
