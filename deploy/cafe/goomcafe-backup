@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# goomcafe-backup: the cafe's backup, to our backup server. The timer
+# goomcafe-backup.timer runs it every night; root can run it at any time.
+#
+#   1. A full backup of the database (pgBackRest), encrypted. Backups
+#      older than 14 days are then removed, with the log they needed.
+#   2. The menu's photos, added to the backup server's copy (rsync over
+#      SSH). A photo never changes and is never removed (package photos),
+#      so nothing there is ever deleted either.
+#
+# The write-ahead log goes to the backup server all day by itself: a
+# restore brings the database back to its last 15 minutes.
+#
+# When both are done it writes the time in /opt/goomcafe/backup/last-success,
+# which monitoring watches. Its log: journalctl -u goomcafe-backup
+# shellcheck disable=SC2153 # the CAFE_* settings come from cafe.env
+set -euo pipefail
+root=/opt/goomcafe
+# shellcheck disable=SC1091
+. "$root/cafe.env"
+if [ -z "${CAFE_BACKUP_HOST:-}" ]; then
+  echo "goomcafe-backup: this cafe has no backup server (installed with --no-backups)" >&2
+  exit 1
+fi
+
+echo "== The database"
+/usr/local/sbin/goomcafe-compose exec -T --user postgres db pgbackrest backup --type=full
+/usr/local/sbin/goomcafe-compose exec -T --user postgres db pgbackrest info --output=text | sed -n '1,4p'
+
+echo "== The photos"
+ssh_args=(-i "$root/backup/id_ed25519" -p "$CAFE_BACKUP_PORT" -o BatchMode=yes
+  -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$root/backup/known_hosts")
+photos="$(docker volume inspect --format '{{.Mountpoint}}' goomcafe_server-data)/photos"
+if [ -d "$photos" ]; then
+  # shellcheck disable=SC2029 # the path is the backup server's
+  ssh "${ssh_args[@]}" "$CAFE_BACKUP_USER@$CAFE_BACKUP_HOST" "mkdir -p '$CAFE_BACKUP_PATH/photos'"
+  rsync --archive --no-owner --no-group --stats --rsh "ssh ${ssh_args[*]}" \
+    "$photos/" "$CAFE_BACKUP_USER@$CAFE_BACKUP_HOST:$CAFE_BACKUP_PATH/photos/" | grep -E '^Number of (regular )?files'
+else
+  echo "No photo yet."
+fi
+
+date -u '+%Y-%m-%dT%H:%M:%SZ' > "$root/backup/last-success"
+echo "The backup is done: $(cat "$root/backup/last-success")"

@@ -21,5 +21,9 @@ RUN rm -f /etc/apt/apt.conf.d/docker-clean \
  && rm /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc \
  && systemctl mask systemd-logind.service getty.target console-getty.service
 
+# SSH and rsync, for the backups: a rented server has them, this image
+# does not. goomcafe-install installs them from apt's cache.
+RUN apt-get install -y --download-only openssh-client rsync
+
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

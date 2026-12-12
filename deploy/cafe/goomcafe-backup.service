@@ -1,0 +1,10 @@
+# The cafe's backup, to our backup server: /usr/local/sbin/goomcafe-backup.
+# Started by goomcafe-backup.timer. Its log: journalctl -u goomcafe-backup
+[Unit]
+Description=Goom Cafe's backup, to the backup server
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/goomcafe-backup

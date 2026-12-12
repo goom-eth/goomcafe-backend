@@ -1,0 +1,13 @@
+# Goom Cafe's nightly backup: at 03:30 in Addis Ababa (00:30 UTC), when the
+# branches are closed. A night missed while the server was off is made up
+# at its next start (Persistent).
+[Unit]
+Description=Goom Cafe's nightly backup
+
+[Timer]
+OnCalendar=*-*-* 00:30:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

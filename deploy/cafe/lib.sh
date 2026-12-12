@@ -7,9 +7,13 @@
 #   /opt/goomcafe/releases/<version>/    each version's compose.yaml and Caddyfile
 #   /opt/goomcafe/current                the version that runs (a link to one of them)
 #   /opt/goomcafe/backups/               the copy of the database made before an update
+#   /opt/goomcafe/backup/                the SSH key to the backup server, its host
+#                                        key, and the time of the last backup
 #   /opt/goomcafe/installed              written when goomcafe-install has finished
 #   /usr/local/sbin/goomcafe-compose     docker compose, for this installation
 #   /usr/local/sbin/goomcafe             the program's own commands (keys, setup, version)
+#   /usr/local/sbin/goomcafe-backup      the backup, run every night by
+#   /etc/systemd/system/goomcafe-backup.timer
 #
 # The data is in Docker volumes (goomcafe_db-data, goomcafe_server-data,
 # goomcafe_caddy-data), which neither script ever removes.
@@ -85,10 +89,25 @@ use_release() {
   mv -T "$GOOMCAFE_ROOT/current.new" "$GOOMCAFE_ROOT/current"
 }
 
-# put_commands: the two commands of this package, in /usr/local/sbin.
+# put_commands: the commands of this package, in /usr/local/sbin, and the
+# backup's timer (switched on by goomcafe-install, when there are backups).
 put_commands() {
   install -m 755 "$pkg/goomcafe-compose" /usr/local/sbin/goomcafe-compose
   install -m 755 "$pkg/goomcafe" /usr/local/sbin/goomcafe
+  install -m 755 "$pkg/goomcafe-backup" /usr/local/sbin/goomcafe-backup
+  install -m 644 "$pkg/goomcafe-backup.service" "$pkg/goomcafe-backup.timer" /etc/systemd/system/
+  systemctl daemon-reload
+}
+
+# pgbackrest ARGS...: pgBackRest, in the database's container.
+pgbackrest() { compose exec -T --user postgres db pgbackrest "$@"; }
+
+# backup_ssh ARGS...: SSH to the backup server, with the cafe's key, and its
+# host key checked against the one goomcafe-install recorded.
+backup_ssh() {
+  ssh -i "$GOOMCAFE_ROOT/backup/id_ed25519" -p "$CAFE_BACKUP_PORT" -o BatchMode=yes \
+    -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$GOOMCAFE_ROOT/backup/known_hosts" \
+    "$CAFE_BACKUP_USER@$CAFE_BACKUP_HOST" "$@"
 }
 
 # start: every service of the version in current, until each is healthy.

@@ -1,35 +1,55 @@
 #!/usr/bin/env bash
 # goomcafe-install: a new Ubuntu 24.04 server becomes a running cafe.
 #
-# Run as root, from the unpacked package:
+# Run as root, from the unpacked package. A new cafe:
 #
 #   ./goomcafe-install --cafe "Entoto Cafe" --host entoto.goomcafe.et \
-#       --owner "Abebe Kebede" --phone 0911234567 --calendar ethiopian --vat 15
+#       --owner "Abebe Kebede" --phone 0911234567 --calendar ethiopian --vat 15 \
+#       --backup-server cafe-entoto@backup.goomcafe.et \
+#       --backup-path /srv/backups/entoto.goomcafe.et --backup-key-file entoto.key
+#
+# A cafe whose server was lost, on a new server, from its backups:
+#
+#   ./goomcafe-install --restore --host entoto.goomcafe.et \
+#       --backup-server ... --backup-path ... --backup-key-file entoto.key \
+#       --backup-passphrase-file entoto.passphrase
 #
 # It installs Docker if it is missing, keeps the clock right, loads this
 # package's images, makes the cafe's secrets, starts the database, the core
-# and Caddy, and sets up the cafe and its owner. The owner's password is
-# shown once, at the end of "Setting up the cafe": give it to the owner.
+# and Caddy, sets up the cafe and its owner (or restores them), makes the
+# first backup and switches on the nightly one. The owner's password, and
+# the backups' passphrase when it is made here, are shown once: give the
+# first to the owner, and keep the second away from this server.
 #
 # Options:
-#   --cafe NAME                  the cafe's name (required)
+#   --cafe NAME                  the cafe's name (required, but not with --restore)
 #   --address TEXT               the cafe's address, for its documents
 #   --host NAME                  where the cafe answers, such as entoto.goomcafe.et (required)
-#   --owner NAME                 the owner's name (required)
-#   --phone NUMBER               the owner's mobile number: the owner's login (required)
-#   --calendar ethiopian|gregorian   dates on pages and reports (required)
-#   --vat PERCENT                the VAT rate inside every price, such as 15 (required)
+#   --owner NAME                 the owner's name (required, but not with --restore)
+#   --phone NUMBER               the owner's mobile number: the owner's login (idem)
+#   --calendar ethiopian|gregorian   dates on pages and reports (idem)
+#   --vat PERCENT                the VAT rate inside every price, such as 15 (idem)
 #   --goomverify-url URL         Goom Verify's partner API, for payment checks
 #   --goomverify-key-file FILE   the cafe's Goom Verify key, in a file
 #   --buzz-url URL               the buzz relay
 #   --buzz-key-file FILE         the cafe's buzz key, in a file
+#   --backup-server USER@HOST    our backup server, over SSH (required, or --no-backups)
+#   --backup-port PORT           its SSH port (default 22)
+#   --backup-path PATH           the cafe's folder there, an absolute path (required with it)
+#   --backup-key-file FILE       the cafe's SSH key to it (required with it)
+#   --backup-passphrase-file FILE   the passphrase that encrypts the backups. Made
+#                                here when not given; required with --restore
+#   --no-backups                 no backups at all: a test server only
+#   --restore                    the database and the photos come from the backups
+#                                (of a server that is gone), not a new cafe
 #   --test-certificates          a test server with no public name: Caddy is its
 #                                own certificate authority
 #
 # The keys can also be stored later: goomcafe keys set goomverify < FILE.
 #
 # If it stops half way, fix what it says and run it again with the same
-# options: it keeps the secrets it made, and does not set up the cafe twice.
+# options: it keeps the secrets it made, and does not set up the cafe or
+# restore it twice.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -37,6 +57,8 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2; }
 
 cafe='' address='' host='' owner='' phone='' calendar='' vat=''
 goomverify_url='' goomverify_key_file='' buzz_url='' buzz_key_file='' test_certs=false
+backup_server='' backup_port=22 backup_path='' backup_key_file='' backup_passphrase_file=''
+no_backups=false restore=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --cafe) cafe="${2:?}"; shift 2 ;;
@@ -50,19 +72,46 @@ while [ $# -gt 0 ]; do
     --goomverify-key-file) goomverify_key_file="${2:?}"; shift 2 ;;
     --buzz-url) buzz_url="${2:?}"; shift 2 ;;
     --buzz-key-file) buzz_key_file="${2:?}"; shift 2 ;;
+    --backup-server) backup_server="${2:?}"; shift 2 ;;
+    --backup-port) backup_port="${2:?}"; shift 2 ;;
+    --backup-path) backup_path="${2:?}"; shift 2 ;;
+    --backup-key-file) backup_key_file="${2:?}"; shift 2 ;;
+    --backup-passphrase-file) backup_passphrase_file="${2:?}"; shift 2 ;;
+    --no-backups) no_backups=true; shift ;;
+    --restore) restore=true; shift ;;
     --test-certificates) test_certs=true; shift ;;
     -h | --help) usage ;;
     *) printf 'goomcafe-install: no option "%s"\n\n' "$1" >&2; usage ;;
   esac
 done
-for required in cafe host owner phone calendar vat; do
-  [ -n "${!required}" ] || { printf 'goomcafe-install: --%s is required\n\n' "$required" >&2; usage; }
+missing() { printf 'goomcafe-install: %s\n\n' "$1" >&2; usage; }
+required=(host)
+$restore || required+=(cafe owner phone calendar vat)
+for name in "${required[@]}"; do
+  [ -n "${!name}" ] || missing "--$name is required"
 done
 case "$host" in
   *[!a-z0-9.-]* | .* | *. | *..*) die "--host \"$host\" is not a name such as entoto.goomcafe.et (small letters, digits, '-' and '.')" ;;
 esac
-for f in "$goomverify_key_file" "$buzz_key_file"; do
-  [ -z "$f" ] || [ -r "$f" ] || die "cannot read the key file $f"
+if $no_backups; then
+  [ -z "$backup_server" ] || missing "--no-backups and --backup-server: one or the other"
+  ! $restore || missing "--restore needs the backups: --backup-server and the rest"
+else
+  [ -n "$backup_server" ] || missing "--backup-server is required (or --no-backups, on a test server)"
+  [ -n "$backup_path" ] && [ -n "$backup_key_file" ] || missing "--backup-server needs --backup-path and --backup-key-file"
+  case "$backup_server" in
+    *@*) ;;
+    *) die "--backup-server \"$backup_server\" is not USER@HOST" ;;
+  esac
+  case "$backup_path" in
+    /*) ;;
+    *) die "--backup-path \"$backup_path\" is not an absolute path" ;;
+  esac
+  case "$backup_port" in '' | *[!0-9]*) die "--backup-port \"$backup_port\" is not a port" ;; esac
+  ! $restore || [ -n "$backup_passphrase_file" ] || missing "--restore needs --backup-passphrase-file: the backups cannot be read without it"
+fi
+for f in "$goomverify_key_file" "$buzz_key_file" "$backup_key_file" "$backup_passphrase_file"; do
+  [ -z "$f" ] || [ -r "$f" ] || die "cannot read the file $f"
 done
 check_version "$pkg_version"
 
@@ -74,15 +123,19 @@ need_root
 . /etc/os-release
 [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] ||
   die "this server runs ${PRETTY_NAME:-an unknown system}; Goom Cafe is installed on Ubuntu 24.04 LTS"
-say "Ubuntu 24.04, as root. Installing Goom Cafe $pkg_version for \"$cafe\" at $host."
+if $restore; then
+  say "Ubuntu 24.04, as root. Restoring the cafe at $host from its backups, with Goom Cafe $pkg_version."
+else
+  say "Ubuntu 24.04, as root. Installing Goom Cafe $pkg_version for \"$cafe\" at $host."
+fi
 
+export DEBIAN_FRONTEND=noninteractive
 step "Docker"
 if docker compose version > /dev/null 2>&1 && systemctl is-active --quiet docker; then
   say "Docker is installed: $(docker --version)"
 else
   # Docker's own packages, from Docker's repository, as Docker's
   # documentation for Ubuntu says.
-  export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   apt-get install -y -qq ca-certificates curl > /dev/null
   install -m 0755 -d /etc/apt/keyrings
@@ -94,6 +147,10 @@ else
   apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin > /dev/null
   systemctl enable --now docker
   say "Docker is installed: $(docker --version)"
+fi
+if ! $no_backups && ! { command -v ssh-keyscan && command -v rsync; } > /dev/null; then
+  # SSH and rsync, for the backups. A rented Ubuntu server has them.
+  apt-get install -y -qq openssh-client rsync > /dev/null
 fi
 
 step "The clock"
@@ -107,8 +164,9 @@ else
 fi
 
 step "The cafe's settings"
-mkdir -p "$GOOMCAFE_ROOT/releases" "$GOOMCAFE_ROOT/backups"
+mkdir -p "$GOOMCAFE_ROOT/releases" "$GOOMCAFE_ROOT/backups" "$GOOMCAFE_ROOT/backup"
 chmod 700 "$GOOMCAFE_ROOT" "$GOOMCAFE_ROOT/backups"
+passphrase_made=false
 if [ -f "$env_file" ]; then
   say "$env_file is kept from an earlier run: the same secrets."
 else
@@ -127,12 +185,24 @@ else
   b64() { head -c "$1" /dev/urandom | base64 --wrap=0; }
   certs=''
   if $test_certs; then certs=local_certs; fi
+  archive=off backup_user='' backup_host='' passphrase=''
+  if ! $no_backups; then
+    archive=on
+    backup_user="${backup_server%%@*}"
+    backup_host="${backup_server#*@}"
+    if [ -n "$backup_passphrase_file" ]; then
+      passphrase="$(tr -d '\r\n' < "$backup_passphrase_file")"
+      [ "${#passphrase}" -ge 20 ] || die "the passphrase in $backup_passphrase_file is shorter than 20 characters"
+    else
+      passphrase="$(b64 36)"
+      passphrase_made=true
+    fi
+  fi
   (
     umask 077
     cat > "$env_file.new" << EOF
 # Goom Cafe's settings on this server, made by goomcafe-install on
-# $(date -u '+%Y-%m-%d'). It holds the cafe's secrets: root only, never
-# copied anywhere but the server's backup.
+# $(date -u '+%Y-%m-%d'). It holds the cafe's secrets: root only.
 CAFE_HOST=$host
 CAFE_VERSION=$pkg_version
 CAFE_SUBNET=$subnet.0/24
@@ -143,6 +213,12 @@ CAFE_BUZZ_URL=$buzz_url
 CAFE_DB_PASSWORD=$(hex 24)
 CAFE_AUTH_KEY=$(b64 48)
 CAFE_SECRET_KEY=$(b64 48)
+CAFE_WAL_ARCHIVE=$archive
+CAFE_BACKUP_HOST=$backup_host
+CAFE_BACKUP_PORT=$backup_port
+CAFE_BACKUP_USER=$backup_user
+CAFE_BACKUP_PATH=$backup_path
+CAFE_BACKUP_PASSPHRASE=$passphrase
 EOF
   )
   mv "$env_file.new" "$env_file"
@@ -151,26 +227,86 @@ fi
 read_settings
 [ "$CAFE_HOST" = "$host" ] || die "$env_file is for $CAFE_HOST, not $host"
 
+if [ -n "$CAFE_BACKUP_HOST" ]; then
+  step "The backup server"
+  # The database's container reads these as PostgreSQL's user (999).
+  backup_dir="$GOOMCAFE_ROOT/backup"
+  if [ -n "$backup_key_file" ]; then
+    install -o 999 -g 999 -m 600 "$backup_key_file" "$backup_dir/id_ed25519"
+  fi
+  [ -s "$backup_dir/id_ed25519" ] || die "no SSH key to the backup server: --backup-key-file"
+  if [ ! -s "$backup_dir/known_hosts" ]; then
+    ssh-keyscan -p "$CAFE_BACKUP_PORT" "$CAFE_BACKUP_HOST" > "$backup_dir/known_hosts.new" 2> /dev/null || true
+    [ -s "$backup_dir/known_hosts.new" ] || die "the backup server $CAFE_BACKUP_HOST does not answer on port $CAFE_BACKUP_PORT"
+    mv "$backup_dir/known_hosts.new" "$backup_dir/known_hosts"
+  fi
+  chown 999:999 "$backup_dir" "$backup_dir/known_hosts"
+  chmod 700 "$backup_dir"
+  say "Its host keys, recorded now and checked at every backup: compare them with the backup server's own."
+  ssh-keygen -l -f "$backup_dir/known_hosts" | sed 's/^/  /'
+  # The key works, and the cafe's folder is there.
+  # shellcheck disable=SC2029 # the path is the backup server's
+  backup_ssh "mkdir -p '$CAFE_BACKUP_PATH/photos'" ||
+    die "cannot log in to $CAFE_BACKUP_USER@$CAFE_BACKUP_HOST with the key, or make $CAFE_BACKUP_PATH there"
+  say "$CAFE_BACKUP_USER@$CAFE_BACKUP_HOST:$CAFE_BACKUP_PATH answers, with the cafe's key."
+fi
+
 step "Goom Cafe $pkg_version"
 load_images
 put_release
 use_release "$pkg_version"
 set_setting CAFE_VERSION "$pkg_version"
 put_commands
+
+if $restore && [ ! -e "$GOOMCAFE_ROOT/restored" ]; then
+  step "Restoring the database from the backups"
+  # Only into a new, empty database: never over a cafe's data.
+  if docker volume inspect goomcafe_db-data > /dev/null 2>&1; then
+    die "this server has a database already (the volume goomcafe_db-data): a restore goes to a new server"
+  fi
+  # The latest full backup, then the write-ahead log after it, up to the
+  # last file the lost server sent.
+  compose run --rm --no-deps --user postgres db pgbackrest restore
+  compose up --detach --wait db
+  say "PostgreSQL replays the write-ahead log ..."
+  for _ in $(seq 1 600); do
+    in_recovery="$(compose exec -T db psql --username goomcafe --dbname goomcafe -tAc 'SELECT pg_is_in_recovery()' 2> /dev/null || true)"
+    [ "$in_recovery" = f ] && break
+    sleep 1
+  done
+  [ "$in_recovery" = f ] || die "the database is still replaying its log after 10 minutes: goomcafe-compose logs db"
+  # The restored database still knows the lost server's password; the
+  # program logs in with this server's (cafe.env). Inside its container,
+  # PostgreSQL lets its own user in without one.
+  compose exec -T db psql --username goomcafe --dbname goomcafe --quiet \
+    --command "ALTER ROLE goomcafe PASSWORD '$CAFE_DB_PASSWORD'"
+  date -u '+%Y-%m-%dT%H:%M:%SZ' > "$GOOMCAFE_ROOT/restored"
+  say "The database is restored, up to the last write-ahead log the lost server sent."
+fi
+
 say "Starting the database, the core and Caddy ..."
 start
 check_version_runs "$pkg_version" || die "the server does not run version $pkg_version"
 
-step "Setting up the cafe"
-setup_args=(setup -cafe "$cafe" -calendar "$calendar" -vat "$vat" -owner "$owner" -phone "$phone")
-[ -z "$address" ] || setup_args+=(-address "$address")
-if out="$(compose exec -T server /goomcafe "${setup_args[@]}" 2>&1)"; then
-  printf '%s\n' "$out"
+if $restore; then
+  step "Restoring the photos"
+  photos="$(docker volume inspect --format '{{.Mountpoint}}' goomcafe_server-data)/photos"
+  # As the server's own files: it runs as "nonroot" (65532).
+  rsync --archive --chown=65532:65532 --stats \
+    --rsh "ssh -i $GOOMCAFE_ROOT/backup/id_ed25519 -p $CAFE_BACKUP_PORT -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$GOOMCAFE_ROOT/backup/known_hosts" \
+    "$CAFE_BACKUP_USER@$CAFE_BACKUP_HOST:$CAFE_BACKUP_PATH/photos/" "$photos/" | grep -E '^Number of (regular )?files'
 else
-  case "$out" in
-    *"already set up"*) say "The cafe was set up by an earlier run; the owner's password was shown then." ;;
-    *) printf '%s\n' "$out" >&2; die "the cafe could not be set up" ;;
-  esac
+  step "Setting up the cafe"
+  setup_args=(setup -cafe "$cafe" -calendar "$calendar" -vat "$vat" -owner "$owner" -phone "$phone")
+  [ -z "$address" ] || setup_args+=(-address "$address")
+  if out="$(compose exec -T server /goomcafe "${setup_args[@]}" 2>&1)"; then
+    printf '%s\n' "$out"
+  else
+    case "$out" in
+      *"already set up"*) say "The cafe was set up by an earlier run; the owner's password was shown then." ;;
+      *) printf '%s\n' "$out" >&2; die "the cafe could not be set up" ;;
+    esac
+  fi
 fi
 
 step "The cafe's keys"
@@ -180,13 +316,28 @@ for name in goomverify buzz; do
     compose exec -T server /goomcafe keys set "$name" < "${!file_var}"
   fi
 done
-compose exec -T server /goomcafe keys status
+# After a restore, the keys stored by the lost server do not open here:
+# each is stored again (and moved to this server's address, in Goom
+# Verify and the relay).
+compose exec -T server /goomcafe keys status || warn "store each key again: goomcafe keys set NAME < FILE"
 
 step "HTTPS"
 if $test_certs; then
   check_https 60 || die "https://$host does not answer from this server"
 elif ! check_https 120; then
   warn "https://$host does not answer yet. Caddy gets its certificate once the name $host points at this server's address, and ports 80 and 443 are open to the internet. Check again with: curl https://$host/readyz"
+fi
+
+if [ -n "$CAFE_BACKUP_HOST" ]; then
+  step "The first backup"
+  # The cafe's place on the backup server: made once, checked after.
+  pgbackrest stanza-create
+  pgbackrest check
+  /usr/local/sbin/goomcafe-backup
+  systemctl enable --now goomcafe-backup.timer
+  say "The backup runs every night: $(systemctl show goomcafe-backup.timer --property NextElapseUSecRealtime --value)."
+else
+  warn "no backups (--no-backups): this server is a test server."
 fi
 
 date -u '+%Y-%m-%dT%H:%M:%SZ' > "$GOOMCAFE_ROOT/installed"
@@ -197,5 +348,18 @@ cat << EOF
   What runs         goomcafe-compose ps
   The server's log  goomcafe-compose logs -f server
   Keys              goomcafe keys status
+  Backups           goomcafe-backup (by hand), journalctl -u goomcafe-backup (the log)
   A new version     ./goomcafe-update, from that version's package
 EOF
+if $passphrase_made; then
+  cat << EOF
+
+  The backups are encrypted with this passphrase:
+
+    passphrase   $CAFE_BACKUP_PASSPHRASE
+
+  Keep it away from this server, with the cafe's name (in Goom's password
+  manager): a lost server is restored only with it. It is in $env_file
+  too, for the nightly backup; it is not shown again.
+EOF
+fi

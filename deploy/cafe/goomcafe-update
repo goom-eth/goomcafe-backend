@@ -94,7 +94,7 @@ for dir in "$GOOMCAFE_ROOT"/releases/*/; do
   v="$(basename "$dir")"
   if [ "$v" != "$new" ] && [ "$v" != "$old" ]; then
     rm -rf "$dir"
-    docker image rm "goomcafe-server:$v" > /dev/null 2>&1 || true
+    docker image rm "goomcafe-server:$v" "goomcafe-db:$v" > /dev/null 2>&1 || true
   fi
 done
 

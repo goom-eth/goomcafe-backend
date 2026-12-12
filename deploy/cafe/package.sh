@@ -8,7 +8,7 @@
 # It writes dist/goomcafe-VERSION.tar.gz, which holds:
 #
 #   VERSION            the version
-#   images.tar         the images: the core (built here), PostgreSQL and Caddy
+#   images.tar         the images: the core and the database (built here), and Caddy
 #   compose.yaml       what runs (from this folder)
 #   Caddyfile
 #   goomcafe-install   a new server becomes a running cafe
@@ -16,6 +16,8 @@
 #   lib.sh             what the two share
 #   goomcafe-compose   docker compose, on the cafe's server
 #   goomcafe           the program's own commands, on the cafe's server
+#   goomcafe-backup    the nightly backup, on the cafe's server, with its
+#   goomcafe-backup.service and .timer
 #   README.md          how to install, update and look after it
 #
 # On the cafe's server:  tar xzf goomcafe-VERSION.tar.gz && cd goomcafe-VERSION
@@ -55,6 +57,9 @@ docker build --quiet --platform "$platform" --tag "goomcafe-server:$version" \
   --build-arg "VERSION=$version" --build-arg "COMMIT=$commit" \
   --build-arg "DATE=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$(winpath "$server")" > /dev/null
 
+echo "Building goomcafe-db:$version ..."
+docker build --quiet --platform "$platform" --tag "goomcafe-db:$version" "$(winpath "$here/db")" > /dev/null
+
 # The other images, as compose.yaml names them.
 others="$(sed -n 's/^ *image: *\([^$ ]*\) *$/\1/p' "$here/compose.yaml" | sort -u)"
 for image in $others; do
@@ -67,10 +72,11 @@ dir="$stage/goomcafe-$version"
 mkdir "$dir"
 echo "Saving the images ..."
 # shellcheck disable=SC2086
-docker save --platform "$platform" --output "$(winpath "$dir")/images.tar" "goomcafe-server:$version" $others
+docker save --platform "$platform" --output "$(winpath "$dir")/images.tar" \
+  "goomcafe-server:$version" "goomcafe-db:$version" $others
 printf '%s\n' "$version" > "$dir/VERSION"
-data=(compose.yaml Caddyfile lib.sh README.md)
-scripts=(goomcafe-install goomcafe-update goomcafe-compose goomcafe)
+data=(compose.yaml Caddyfile lib.sh README.md goomcafe-backup.service goomcafe-backup.timer)
+scripts=(goomcafe-install goomcafe-update goomcafe-compose goomcafe goomcafe-backup)
 for f in "${data[@]}" "${scripts[@]}"; do cp "$here/$f" "$dir/"; done
 
 # The modes are set here, not read from the disk: on Windows the disk
