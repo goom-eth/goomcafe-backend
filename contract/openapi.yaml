@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.17.0
+  version: 0.17.1
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -215,6 +215,9 @@ info:
 
     ## Live service (phase 2)
 
+    Approved by Abreham on 2026-12-12 (0.17.1), with phase 1's: each point that was open is
+    decided as the backend plan suggested.
+
     ### A guest's phone
 
     - The guest page opens a table's sticker with `POST /guest/tables/{sticker_code}/join`.
@@ -223,8 +226,7 @@ info:
       `/guest/…` request.
     - A phone sees one visit of one table: its orders, their state, and the table's calls.
       It never sees another table.
-    - **Open (point 15 of the backend plan):** what a guest's phone may see. This contract
-      follows the suggestion. A phone is attached to the visit that is open when it opens
+    - **Decided (point 15 of the backend plan):** what a guest's phone may see. A phone is attached to the visit that is open when it opens
       the sticker; when none is, to the visit its first order joins. It keeps that visit
       after the visit closes, and reaches the table's next visit only by opening the
       sticker again. A sticker that is abused is replaced
@@ -245,11 +247,9 @@ info:
     - **An order is sent once.** The phone makes an ID for each order (`client_id`).
       Sending the same ID again answers the first order, so a phone that lost the answer
       sends again safely.
-    - **Open (point 12):** which price an item keeps. This contract follows the suggestion:
-      the price the guest saw when the order was sent. It never changes afterwards, even
+    - **Decided (point 12):** which price an item keeps: the price the guest saw when the order was sent. It never changes afterwards, even
       when the menu's price does.
-    - **Open (point 13):** what a refusal as sold out does to the menu. This contract
-      follows the suggestion: the item is marked sold out on that branch's menu until a
+    - **Decided (point 13):** what a refusal as sold out does to the menu: the item is marked sold out on that branch's menu until a
       manager switches it back (`PATCH /menu-items/{item_id}`), and the log names who
       refused it (`menu_item.sold_out`).
 
@@ -270,8 +270,7 @@ info:
     - A request ends when its next step happens (its order is confirmed or refused; from
       phase 3, the bill is paid), when a waiter taps "I handled it", when a manager clears
       it, or when the guest stops tapping.
-    - **Open (point 14):** when a request nobody tapped again counts as handled. This
-      contract follows the suggestion: 3 minutes after its 2-minute rest, that is 5 minutes
+    - **Decided (point 14):** when a request nobody tapped again counts as handled: 3 minutes after its 2-minute rest, that is 5 minutes
       after the last tap. A later tap starts a new request. An order's request does not end
       this way, because the order still waits: its alert ends, and it stays open until the
       order is confirmed or refused.
@@ -287,8 +286,7 @@ info:
     - **Off shift, nothing buzzes.** A waiter who is not ready for their shift
       (`PUT /me/shift`) gets no buzz, not even for a third tap. Their screens still change.
     - The app gives its phone's notification token with `PUT /me/push-token`.
-    - **Open (point 16):** whether a waiter with the app open is buzzed. This contract
-      follows the suggestion: the buzz is always sent, and the app hides it when it is on
+    - **Decided (point 16):** whether a waiter with the app open is buzzed: the buzz is always sent, and the app hides it when it is on
       screen.
 
     ### The waiter app's screens
@@ -362,8 +360,9 @@ info:
 
     ## Paying (phase 3)
 
-    Written before it is built, so that the screens can build against the mock. Each
-    "Open" point follows the backend plan's suggestion, to be confirmed.
+    Written before it was built, so that the screens could build against the mock.
+    Approved by Abreham on 2026-12-12 (0.17.1): each point that was open is decided as the
+    backend plan suggested.
 
     ### What is due
 
@@ -389,8 +388,8 @@ info:
       | More, by more than 10 ETB | What is due | 0 | The whole extra |
 
       So 870 on 860 is 10 of rounding, and 900 on 860 is a tip of 40.
-    - **Open (point 19):** whether rounding and the tip apply to cash and to "paid, not
-      checked". This contract follows the suggestion: yes, one rule for all three ways. For
+    - **Decided (point 19):** whether rounding and the tip apply to cash and to "paid, not
+      checked": yes, one rule for all three ways. For
       cash, the waiter enters the amount they received.
     - **Payments follow one another** on the same visit, by any of the three ways: 860, then
       560, then 260, then 0. Paying less leaves the visit open, showing what is left. At 0
@@ -414,8 +413,7 @@ info:
 
     ### A check answers; it does not fail
 
-    - **Open (point 20):** how the answers of a check are sent. This contract follows the
-      suggestion: **results, not errors.** A check answers 200 with a `result`, and each
+    - **Decided (point 20):** how the answers of a check are sent: **results, not errors.** A check answers 200 with a `result`, and each
       result has its own screen:
 
       | `result` | What the waiter sees |
@@ -460,13 +458,12 @@ info:
     - **Moving a payment** to the right table, and **closing a table that left without
       paying**, are a manager's, with a reason.
     - All three are written to the audit log.
-    - **Open (new):** when a printed receipt or a discount leaves a visit that was paid in
+    - **Decided:** when a printed receipt or a discount leaves a visit that was paid in
       part owing nothing, the visit is settled, by whoever made the change. Otherwise
-      nothing could close it. This contract follows that suggestion.
-    - **Open (new):** a move that would leave a settled visit owing again, after its table
+      nothing could close it.
+    - **Decided:** a move that would leave a settled visit owing again, after its table
       opened another visit, is refused (409 `conflict`). A table has one open visit at a
-      time, so the old one cannot open beside the new. This contract follows that
-      suggestion.
+      time, so the old one cannot open beside the new.
 
     ### Pay together
 
@@ -490,8 +487,8 @@ info:
 
     ## Stock and ratings (phase 4)
 
-    Written before it is built, like phase 3. Each "Open" point follows the backend plan's
-    suggestion, to be confirmed.
+    Written before it was built, like phase 3. Approved by Abreham on 2026-12-12 (0.17.1):
+    each point that was open is decided as the backend plan suggested.
 
     ### Ingredients and recipes
 
@@ -501,8 +498,7 @@ info:
     - **A recipe** says what one item uses: tibs = 250 g beef, 1 onion, 2 injera. It is set
       on the items of a branch's own menu, with that branch's ingredients. A shared menu's
       items have no recipe: each branch sets its own on its copy.
-    - **Open (point 22):** how an item, its size and its options combine. This contract
-      follows the suggestion: a size's lines, when it has any, replace the item's; an
+    - **Decided (point 22):** how an item, its size and its options combine: a size's lines, when it has any, replace the item's; an
       option's lines are added, and may be negative ("no onion" gives the onion back). For
       one item sold, the amounts are added up per ingredient, and one that comes to less
       than zero counts as zero.
@@ -516,13 +512,13 @@ info:
     - **Confirming an item takes its ingredients off the branch's stock**, times its
       quantity, in the same transaction (`sold`). **Cancelling it puts back exactly what it
       took** (`cancelled`), whatever the recipe says by then. A refused item never took any.
-    - **Open (point 23):** the "refused-back" kind of movement of the technical design. This
-      contract follows the suggestion: there is none, since a refused item never took
+    - **Decided (point 23):** the "refused-back" kind of movement of the technical design:
+      there is none, since a refused item never took
       stock. The kinds are `sold`, `cancelled`, `delivered`, `counted` and `waste`.
-    - **Open (new):** cancelling part of an item's quantity. A cancel takes a whole item, so
-      one of 2 tibs ordered on one line cannot be cancelled alone. Suggested: the cancel
-      takes an optional `quantity`. Not in this contract yet: until it is decided, an item
-      is cancelled whole.
+    - **Decided (0.17.1), not built yet:** cancelling part of an item's quantity. Today a
+      cancel takes a whole item, so one of 2 tibs ordered on one line cannot be cancelled
+      alone. The cancel will take an optional `quantity`; it comes into this contract when
+      it is built, and until then an item is cancelled whole.
     - **A manager enters** a delivery, a real count, or waste
       (`POST /branches/{branch_id}/stock-entries`). A count writes the difference: 130
       counted against 136 expected is a movement of −6, "6 missing".
@@ -535,8 +531,7 @@ info:
 
     - **A guest rates after the visit is settled**, in any of the three ways to pay. A visit
       closed unpaid is not rated: 409 `visit_not_settled`.
-    - **Open (point 21):** one rating per visit, or one per guest phone. This contract
-      follows the suggestion: one per phone, so that every guest at the table can rate. The
+    - **Decided (point 21):** one rating per visit, or one per guest phone: one per phone, so that every guest at the table can rate. The
       waiter's average counts each one.
     - **The stars go to the waiter who settled the visit**; for tables that paid together,
       to the waiter who settled the group.
@@ -548,8 +543,9 @@ info:
 
     ## Owner's numbers and reports (phase 5)
 
-    Written before it is built, like phases 3 and 4. Each "Open" point follows the backend
-    plan's suggestion, to be confirmed.
+    Written before it was built, like phases 3 and 4, and approved by Abreham on 2026-12-12
+    (0.17.1), with the waiter app's stock (0.17.0): each point below that was open is
+    decided as the backend plan suggested.
 
     ### A branch's day (point 24)
 
@@ -570,8 +566,8 @@ info:
       shows the one that the cafe's `calendar` names.
     - **A range of days** is `from` and `to`, both included, at most 366 days. Either one
       that is left out is the branch's day in progress.
-    - **Open (new):** the waiter app's My day (`GET /me/day`) stays midnight to midnight, as
-      its contract says. Suggested: it follows the branch's day when the waiter app's
+    - **Decided (0.17.1):** the waiter app's My day (`GET /me/day`) stays midnight to
+      midnight, as its contract says. It may follow the branch's day when the waiter app's
       contract next changes.
 
     ### The night report
@@ -601,9 +597,8 @@ info:
       the cash payments that waiter took at the branch while the shift was open, tips
       included (`GET /shifts/{shift_id}/cash`). A difference below zero is cash missing.
     - Entering it again replaces it. The log keeps each one.
-    - **Open (new):** who enters the cash handed in. This contract: the manager, as the
-      waiter hands it over. Otherwise the waiter enters it in their app, which is a change
-      to the waiter app's contract.
+    - **Decided (0.17.1):** the manager enters the cash handed in, as the waiter hands it
+      over. The waiter does not enter it in their app.
 
     ### The owner's numbers
 
@@ -2484,8 +2479,7 @@ paths:
         One entry for each table that is switched on, by number: the address its sticker
         opens. The page draws each `url` as a QR and prints the sheet.
 
-        **Open (point 10 of the backend plan):** where the sheet is made. This contract
-        follows the suggestion: on the page. If the server is to make a PDF instead, one
+        **Decided (point 10 of the backend plan):** where the sheet is made: on the page. If the server is to make a PDF instead, one
         endpoint is added for it and this one stays.
       responses:
         "200":
@@ -2670,8 +2664,8 @@ paths:
         The owner gives it to any branch. A manager gives it to their own branch only;
         another branch in `branch_ids` answers `not_found`.
 
-        **Open (point 9 of the backend plan):** what happens to a branch that already has
-        a menu. This contract follows the suggestion:
+        **Decided (point 9 of the backend plan):** what happens to a branch that already has
+        a menu:
 
         | The branch | What happens | `outcome` |
         |---|---|---|
@@ -3762,8 +3756,7 @@ paths:
         The branch's open shift, with which waiter has which tables. The waiter app reads
         it to show a waiter their tables. `shift` is `null` when no shift is open.
 
-        **Open (point 8 of the backend plan):** what "the current shift" is. This contract
-        follows the suggestion: the shift a manager opened and has not closed. If shifts
+        **Decided (point 8 of the backend plan):** what "the current shift" is: the shift a manager opened and has not closed. If shifts
         are to follow the clock instead, a shift gets a start and an end time, and the two
         endpoints that open and close one go away.
       responses:
@@ -4277,10 +4270,10 @@ paths:
 
         A waiter, a manager or the owner may confirm (point 4 of the backend plan).
 
-        **Open (point 13):** a refusal as `sold_out` also marks the item sold out on the
+        **Decided (point 13):** a refusal as `sold_out` also marks the item sold out on the
         branch's menu, until a manager switches it back (`PATCH /menu-items/{item_id}`). The
-        log names who did it (`menu_item.sold_out`). This follows the suggestion; without
-        it, the next guest orders the same item.
+        log names who did it (`menu_item.sold_out`). Without it, the next guest orders the
+        same item.
 
         Own error codes:
 
@@ -7796,8 +7789,7 @@ components:
           description: |
             One of it, with its size and its options, VAT included.
 
-            **Open (point 12 of the backend plan):** which price an item keeps. This
-            contract follows the suggestion: the price the guest saw when the order was
+            **Decided (point 12 of the backend plan):** which price an item keeps: the price the guest saw when the order was
             sent. It never changes afterwards.
         line_cents:
           type: integer
