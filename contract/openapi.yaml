@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.17.1
+  version: 0.18.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -515,10 +515,9 @@ info:
     - **Decided (point 23):** the "refused-back" kind of movement of the technical design:
       there is none, since a refused item never took
       stock. The kinds are `sold`, `cancelled`, `delivered`, `counted` and `waste`.
-    - **Decided (0.17.1), not built yet:** cancelling part of an item's quantity. Today a
-      cancel takes a whole item, so one of 2 tibs ordered on one line cannot be cancelled
-      alone. The cancel will take an optional `quantity`; it comes into this contract when
-      it is built, and until then an item is cancelled whole.
+    - **Cancelling part of an item's quantity** (0.18.0): the cancel takes an optional
+      `quantity`, so that one of 2 tibs ordered on one line comes off alone. The item stays
+      confirmed with the rest, and exactly that part of what it took comes back.
     - **A manager enters** a delivery, a real count, or waste
       (`POST /branches/{branch_id}/stock-entries`). A count writes the difference: 130
       counted against 136 expected is a movement of −6, "6 missing".
@@ -4314,6 +4313,12 @@ paths:
         stays on the order, marked with who cancelled it, when and why. It is logged
         (`order_item.cancelled`).
 
+        **Part of it** (0.18.0): with a `quantity` less than the item's, only that many come
+        off. The item stays confirmed with the rest, as when the waiter app takes some of a
+        line off; the log says how many it went from and to, and why. A `quantity` of all
+        of it cancels it whole, as with none. More than the item has gets 422
+        `out_of_range`.
+
         Only a confirmed item is cancelled: any other gets 409 `conflict`.
       requestBody:
         required: true
@@ -7676,6 +7681,11 @@ components:
           minLength: 1
           maxLength: 200
           description: Why. Spaces at the ends are cut
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 99
+          description: How many of it to cancel (0.18.0); left out, all of it
 
     OrderSource:
       type: string

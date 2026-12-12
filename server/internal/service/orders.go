@@ -770,10 +770,14 @@ func (c *confirming) finish(ctx context.Context) error {
 // --- Cancelling -----------------------------------------------------------------
 
 type cancelBody struct {
-	Reason string `json:"reason"`
+	Reason   string `json:"reason"`
+	Quantity *int64 `json:"quantity"`
 }
 
-// cancelItem takes a confirmed item off the bill. It stays, marked.
+// cancelItem takes a confirmed item off the bill. It stays, marked. With a
+// quantity less than the item's, only that many come off: the item stays
+// confirmed with the rest, as when the waiter app takes some of a line off,
+// and the log says how many it went from and to, and why.
 func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	a := actor.Must(ctx)
@@ -789,6 +793,9 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 	reason := v.Text("reason", body.Reason, maxReason)
 	if reason == "" {
 		v.Add("reason", "required", "Say why.")
+	}
+	if body.Quantity != nil {
+		v.Range("quantity", *body.Quantity, 1, maxAppQuantity)
 	}
 	if err := v.Err(); err != nil {
 		return err
@@ -810,8 +817,26 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 		if item.State != stateConfirmed {
 			return apierr.Conflict(apierr.CodeConflict, "Only a confirmed item is cancelled; this one is "+item.State+".")
 		}
+		// left is how many of it stay on the bill: none when it is
+		// cancelled whole.
+		left := int32(0)
+		if body.Quantity != nil {
+			if *body.Quantity > int64(item.Quantity) {
+				var v valid.Fields
+				v.Range("quantity", *body.Quantity, 1, int64(item.Quantity))
+				return v.Err()
+			}
+			left = item.Quantity - int32(*body.Quantity)
+		}
 		now := s.now()
-		if err := q.CancelItem(ctx, servicedb.CancelItemParams{CancelledBy: a.StaffID, Now: now, Reason: reason, ID: id}); err != nil {
+		details := audit.Details{}.Change("state", stateConfirmed, stateCancelled).Change("reason", nil, reason)
+		if left > 0 {
+			details = audit.Details{}.Change("quantity", item.Quantity, left).Change("reason", nil, reason)
+			err = q.SetQuantity(ctx, servicedb.SetQuantityParams{Quantity: left, ID: id})
+		} else {
+			err = q.CancelItem(ctx, servicedb.CancelItemParams{CancelledBy: a.StaffID, Now: now, Reason: reason, ID: id})
+		}
+		if err != nil {
 			return err
 		}
 		order, err := q.GetOrder(ctx, item.OrderID)
@@ -822,8 +847,7 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		err = s.audit.Record(ctx, tx, audit.Entry{
-			Action: actionItemCancelled, ThingType: thingOrderItem, ThingID: id, BranchID: order.BranchID,
-			Details: audit.Details{}.Change("state", stateConfirmed, stateCancelled).Change("reason", nil, reason),
+			Action: actionItemCancelled, ThingType: thingOrderItem, ThingID: id, BranchID: order.BranchID, Details: details,
 		})
 		if err != nil {
 			return err
@@ -833,7 +857,7 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		// What it took comes back, before the event, the last step.
-		if err := s.stock.PutBack(ctx, tx, id, item.Quantity, 0, a.StaffID, now); err != nil {
+		if err := s.stock.PutBack(ctx, tx, id, item.Quantity, left, a.StaffID, now); err != nil {
 			return err
 		}
 		return s.record(ctx, tx, events.Event{

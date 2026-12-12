@@ -103,12 +103,17 @@ func TestTheStockFollowsTheLines(t *testing.T) {
 	c.as(c.abel, "POST", "/tables/"+c.table[3].String()+"/orders", body, 200)
 	expect("by mouth again")
 
-	// A manager cancels a confirmed item: all of it comes back. Cancelled,
-	// it is not cancelled again.
+	// A manager cancels one of 3: that part comes back. More than it has
+	// moves nothing. Then the rest: all of it comes back. Cancelled, it is
+	// not cancelled again.
 	c.clock.Advance(time.Minute)
 	cancel := "/order-items/" + byMouth.Items[0].ID.String() + "/cancel"
+	c.as(c.sara, "POST", cancel, map[string]any{"reason": "Spilt", "quantity": 4}, 422)
+	expect("4 of 3")
+	c.as(c.sara, "POST", cancel, map[string]any{"reason": "One spilt", "quantity": 1}, 200)
+	expect("a manager cancels one of 3", back(byMouth.Items[0].ID, 3, 2, c.sara.StaffID))
 	c.as(c.sara, "POST", cancel, map[string]any{"reason": "Spilt"}, 200)
-	expect("a manager cancels", back(byMouth.Items[0].ID, 3, 0, c.sara.StaffID))
+	expect("a manager cancels the rest", back(byMouth.Items[0].ID, 2, 0, c.sara.StaffID))
 	c.as(c.sara, "POST", cancel, map[string]any{"reason": "Spilt"}, 409)
 	expect("cancelled again")
 }

@@ -746,6 +746,32 @@ func TestAManagerCancelsAConfirmedItem(t *testing.T) {
 	if a := c.send(c.sara, nil, "POST", "/order-items/"+waiting.Items[0].ID.String()+"/cancel", map[string]any{"reason": "No"}); a.status != 409 {
 		t.Errorf("cancelling a waiting item: %d %s", a.status, a.body)
 	}
+
+	// Part of an item (0.18.0): one of the 2 macchiatos comes off, and the
+	// other stays confirmed. None, or more than it has, is refused.
+	part := "/order-items/" + o.Items[1].ID.String() + "/cancel"
+	for _, n := range []int{0, 3, 100} {
+		if a := c.send(c.sara, nil, "POST", part, map[string]any{"reason": "Spilt", "quantity": n}); a.status != 422 || a.fields()["quantity"] != "out_of_range" {
+			t.Errorf("cancelling %d of 2: %d %s", n, a.status, a.body)
+		}
+	}
+	c.as(c.sara, "POST", part, map[string]any{"reason": "One was spilt", "quantity": 1}, 200).decode(&after)
+	if it := after.Items[1]; it.State != "confirmed" || it.Quantity != 1 || it.CancelledBy != nil || after.TotalCents != 4000 {
+		t.Errorf("one of 2 cancelled: %+v", after)
+	}
+	var details map[string]any
+	if err := c.db.QueryRow(context.Background(), `SELECT details FROM audit_log WHERE thing_id = $1`, o.Items[1].ID).Scan(&details); err != nil {
+		t.Fatal(err)
+	}
+	wantDetails := map[string]any{"quantity": map[string]any{"from": 2.0, "to": 1.0}, "reason": map[string]any{"from": nil, "to": "One was spilt"}}
+	if !reflect.DeepEqual(details, wantDetails) {
+		t.Errorf("the log of one of 2: %v", details)
+	}
+	// The last one, as many as it has: cancelled whole.
+	c.as(c.sara, "POST", part, map[string]any{"reason": "Both spilt", "quantity": 1}, 200).decode(&after)
+	if it := after.Items[1]; it.State != "cancelled" || it.Quantity != 1 || *it.CancelReason != "Both spilt" || after.TotalCents != 0 {
+		t.Errorf("the last one cancelled: %+v", after)
+	}
 }
 
 // --- What a guest's phone may see and do (point 15) -------------------------------------------
