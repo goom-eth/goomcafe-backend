@@ -35,7 +35,7 @@ x-server: &server
     GOOMCAFE_PUBLIC_URL: https://${GOOMCAFE_TEST_HOST:-localhost}:${GOOMCAFE_TEST_HTTPS_PORT:-8443}
     # Caddy's fixed address on the project's network (below): the only sender
     # believed when it names the client, for the limits per address.
-    GOOMCAFE_TRUSTED_PROXY: 172.29.68.10
+    GOOMCAFE_TRUSTED_PROXY: ${GOOMCAFE_TEST_CADDY_IP:-172.29.68.10}
     # The menu's photos, on the server-data volume (below).
     GOOMCAFE_DATA_DIR: /data
     # The relay below, as its development cafe: the server reaches it over
@@ -86,7 +86,7 @@ services:
     image: caddy:2.11.9-alpine
     networks:
       default:
-        ipv4_address: 172.29.68.10
+        ipv4_address: ${GOOMCAFE_TEST_CADDY_IP:-172.29.68.10}
     environment:
       GOOMCAFE_TEST_HOST: ${GOOMCAFE_TEST_HOST:-localhost}
     ports:
@@ -119,11 +119,13 @@ services:
     restart: unless-stopped
 
 # A fixed range, so that Caddy has a fixed address the server can trust.
+# GOOMCAFE_TEST_SUBNET and GOOMCAFE_TEST_CADDY_IP move both, together, when
+# the range is taken on this machine (ci/check.sh does).
 networks:
   default:
     ipam:
       config:
-        - subnet: 172.29.68.0/24
+        - subnet: ${GOOMCAFE_TEST_SUBNET:-172.29.68.0/24}
 
 volumes:
   db-data:

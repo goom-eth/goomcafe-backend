@@ -26,13 +26,9 @@ and is tested against it. Version 1 never changes once it is released.
 | The waiter app | The Dart package `goomcafe_api` | OpenAPI Generator 7.28.0, generator `dart` (the app's version) |
 | The staff pages and the guest page | The TypeScript types `goomcafe-api.d.ts` | openapi-typescript 7.13.0 |
 
-**CI makes them on every change to the contract** and checks that both compile. Each run keeps
-them for 90 days as its artifact **goomcafe-api-clients**. The latest ones from `main`:
-
-```
-id=$(gh run list --repo goom-eth/goomcafe-backend --workflow ci --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
-gh run download "$id" --repo goom-eth/goomcafe-backend --name goomcafe-api-clients --dir goomcafe-api-clients
-```
+**Make them** with `contract/tools/generate.sh` (Docker and Node): they are written to
+`contract/build/clients`, which git ignores. `ci/check.sh contract` makes them too, and checks
+that both compile.
 
 Or make them yourself, with Docker and Node: `contract/tools/generate.sh [out]`. The versions are
 pinned, so the same contract always gives the same code.
@@ -60,10 +56,10 @@ allow, and says why, which also checks the app's requests. It keeps no data. Aft
 contract: `docker compose -f contract/compose.yaml restart`. Another port:
 `GOOMCAFE_MOCK_PORT=4011`.
 
-## What CI checks
+## What the checks run
 
-[`.github/workflows/contract.yml`](../.github/workflows/contract.yml), on every pull request that
-touches `contract/`:
+`ci/check.sh contract` ([`ci/check.sh`](../ci/check.sh)), before every push that touches
+`contract/`:
 
 1. **Both contracts are valid:** Redocly CLI with its recommended rules ([`redocly.yaml`](redocly.yaml)).
    An error fails; a warning is shown.

@@ -50,8 +50,9 @@ The server stores them sealed with `GOOMCAFE_TEST_SECRET_KEY`. `docker compose e
 /goomcafe keys status` says which keys are stored. Within a minute the bank tiles
 (`GET /api/v1/branches/{branch_id}/banks`) show the fake's banks.
 
-**Check it:** `./smoke.sh 0911234567 <password>` logs in over HTTPS and asks who it is. CI runs the
-same on every change to `deploy/`, `server/`, `fake-goomverify/` or `relay/`.
+**Check it:** `./smoke.sh 0911234567 <password>` logs in over HTTPS and asks who it is. `ci/check.sh deploy`
+builds and checks a test server of its own the same way, before every push that touches `deploy/`,
+`server/`, `fake-goomverify/` or `relay/`.
 
 ## Trust its certificate
 

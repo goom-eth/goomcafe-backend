@@ -136,13 +136,11 @@ go generate ./...
 - IDs are `uuid.UUID`, times are `time.Time` in UTC, money is `int64` cents, and a column
   that may be NULL is a pointer.
 
-## What CI runs
+## What the checks run
 
-[`.github/workflows/server.yml`](../.github/workflows/server.yml) runs, through
-[`ci.yml`](../.github/workflows/ci.yml), on every pull request that touches `server/`,
-`contract/` or `fake-goomverify/` and on every push to `main`, with a PostgreSQL 16 and the
-fake Goom Verify beside it. Run the same
-before you push, from the `server/` folder:
+`ci/check.sh server` ([`ci/check.sh`](../ci/check.sh)) runs these before every push that
+touches `server/`, `contract/` or `fake-goomverify/`, in Docker on Linux, with a PostgreSQL 16
+and the fake Goom Verify beside them. While working, the same from the `server/` folder:
 
 ```
 gofmt -l .                                                 prints nothing when all is formatted
@@ -153,9 +151,10 @@ go test -race -count=1 ./...
 go build ./cmd/goomcafe
 ```
 
-CI also starts the built program on a new database (`migrate up`, `setup`, `serve`,
-`/readyz`, a login, `/me`, `/branches`) and builds the Docker image. GitHub sets `CI=true`;
-with it, a test that cannot reach the database fails instead of being skipped.
+The checks also start the built program on a new database (`migrate up`, `setup`, `serve`,
+`/readyz`, a login, `/me`, `/branches`) and build the Docker image. They set `CI=true`; with
+it, a test that cannot reach the database fails instead of being skipped. (`-race` needs a C
+compiler: on Windows, run `ci/check.sh server`, which has one.)
 
 One test, `internal/app/contract_test.go`, compares the server's routes and their levels
 with `contract/openapi.yaml`. A pull request that adds an endpoint to the contract before

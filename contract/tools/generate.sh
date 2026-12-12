@@ -6,9 +6,9 @@
 #
 # Usage: contract/tools/generate.sh [out]   (out defaults to contract/build/clients)
 #
-# It needs Docker and Node. CI runs it on every change to the contract
-# (.github/workflows/contract.yml), so nobody has to: the clients of any run
-# are its "goomcafe-api-clients" artifact. The versions are pinned, so the
+# It needs Docker and Node. ci/check.sh contract runs it, and checks that
+# both clients compile, before every push that changes the contract. The
+# versions are pinned, so the
 # same contract always gives the same code. The Dart generator's version is
 # the one the waiter app uses (its openapitools.json).
 set -euo pipefail
@@ -16,10 +16,11 @@ set -euo pipefail
 GENERATOR_IMAGE="openapitools/openapi-generator-cli:v7.28.0"
 OPENAPI_TYPESCRIPT="openapi-typescript@7.13.0"
 
-contract="$(cd "$(dirname "$0")/.." && pwd)"
+# pwd -W: the C:/... path, which Docker and Node take, in Git Bash on Windows.
+contract="$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })"
 out="${1:-$contract/build/clients}"
 mkdir -p "$out"
-out="$(cd "$out" && pwd)"
+out="$(cd "$out" && { pwd -W 2>/dev/null || pwd; })"
 
 # The package's version follows the contract's info.version.
 version="$(awk '/^info:/ { f = 1 } f && /^  version:/ { print $2; exit }' "$contract/openapi.yaml")"
@@ -31,7 +32,14 @@ fi
 rm -rf "$out/dart" "$out/typescript"
 mkdir -p "$out/dart" "$out/typescript"
 
-docker run --rm --user "$(id -u):$(id -g)" \
+# The generated files belong to the user, not to root. Docker Desktop on
+# Windows gives them to the user anyway, and its folders refuse a container
+# that runs as Git Bash's user ID.
+user=(--user "$(id -u):$(id -g)")
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) user=() ;; esac
+
+# Git Bash must not rewrite the container's paths (/contract, /out).
+MSYS_NO_PATHCONV=1 docker run --rm "${user[@]}" \
   -v "$contract:/contract:ro" -v "$out/dart:/out" \
   "$GENERATOR_IMAGE" generate \
   --input-spec /contract/openapi.yaml \
