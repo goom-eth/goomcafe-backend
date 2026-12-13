@@ -17,11 +17,12 @@
 #      branch there, the owner's login working.
 #   5. goomcafe-update to "new" runs migrations 00033 and 00034: the
 #      branch is still there, and the cafe works.
-#   6. A photo is added, the nightly backup runs, and the backup server
+#   6. The waiter app is given to the phones with goomcafe-app.
+#   7. A photo is added, the nightly backup runs, and the backup server
 #      holds nothing it could read. A branch is made after it, which only
 #      the write-ahead log holds. Then the first server is switched off,
 #      as if lost.
-#   7. goomcafe-install --restore makes a second new server the same cafe,
+#   8. goomcafe-install --restore makes a second new server the same cafe,
 #      at another address: its three branches, the owner's password, the
 #      photo. Its keys are stored again, and its own backups run.
 #
@@ -209,6 +210,30 @@ api POST /branches '{"name":"After the update"}' > /dev/null
 [ "$(on ls /opt/goomcafe/releases | tr '\n' ' ')" = "$new $old " ] || [ "$(on ls /opt/goomcafe/releases | tr '\n' ' ')" = "$old $new " ] ||
   fail "the releases kept are: $(on ls /opt/goomcafe/releases)"
 echo "The cafe runs $new, at migration 34: the branch is there, the owner logs in, and makes another."
+
+step "The waiter app, given to the phones with goomcafe-app"
+# As the app's tool/build_cafe.ps1 writes it on Windows: PowerShell's JSON,
+# CRLF, and SHA256.txt. The APK is a stand-in: the server only serves it.
+apk="goomcafe-$host-1.0.0+3.apk"
+app_dir() { # app_dir DIR BUILD URL: a build's folder, on the server
+  on bash -c "mkdir -p $1 && head -c 300000 /dev/urandom > $1/$apk &&
+    printf '%s  %s\r\n' \"\$(sha256sum $1/$apk | cut -d' ' -f1)\" $apk > $1/SHA256.txt &&
+    printf '{\r\n    \"version\":  \"1.0.0\",\r\n    \"build\":  $2,\r\n    \"download_url\":  \"$3\",\r\n    \"notes\":  \"Steadier, with a comma\"\r\n}' > $1/latest.json"
+}
+grep -q 'no app' <<< "$(on goomcafe-app)" || fail "goomcafe-app does not say that no app is offered"
+app_dir /root/other 3 "https://other.test/app/$apk"
+if on goomcafe-app /root/other > /dev/null 2>&1; then fail "goomcafe-app took another cafe's app"; fi
+app_dir /root/app 3 "https://$host/app/$apk"
+on goomcafe-app /root/app || fail "goomcafe-app could not give the app"
+grep -q '"build":3' <<< "$(https /api/v1/app/latest)" || fail "GET /api/v1/app/latest does not offer build 3"
+[ "$(https "/app/$apk" | sha256sum | cut -d' ' -f1)" = "$(on sha256sum "/root/app/$apk" | cut -d' ' -f1)" ] ||
+  fail "the APK downloaded is not the one given"
+if on goomcafe-app /root/app > /dev/null 2>&1; then fail "goomcafe-app gave the same build twice"; fi
+app_dir /root/bad 4 "https://$host/app/$apk"
+on bash -c 'echo changed >> /root/bad/'"$apk"
+if on goomcafe-app /root/bad > /dev/null 2>&1; then fail "goomcafe-app took an APK that does not match SHA256.txt"; fi
+grep -q 'build 3' <<< "$(on goomcafe-app)" || fail "goomcafe-app does not say build 3 is offered"
+echo "The phones are offered build 3, and download it; another cafe's app, the same build again and a damaged APK are refused."
 
 step "The nightly backup, with a photo"
 # A photo as the server keeps one: a PNG, under a name of its kind.

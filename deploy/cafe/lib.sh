@@ -12,6 +12,7 @@
 #   /opt/goomcafe/installed              written when goomcafe-install has finished
 #   /usr/local/sbin/goomcafe-compose     docker compose, for this installation
 #   /usr/local/sbin/goomcafe             the program's own commands (keys, setup, version)
+#   /usr/local/sbin/goomcafe-app         gives the waiters' phones a new waiter app
 #   /usr/local/sbin/goomcafe-backup      the backup, run every night by
 #   /etc/systemd/system/goomcafe-backup.timer
 #
@@ -95,6 +96,7 @@ put_commands() {
   install -m 755 "$pkg/goomcafe-compose" /usr/local/sbin/goomcafe-compose
   install -m 755 "$pkg/goomcafe" /usr/local/sbin/goomcafe
   install -m 755 "$pkg/goomcafe-backup" /usr/local/sbin/goomcafe-backup
+  install -m 755 "$pkg/goomcafe-app" /usr/local/sbin/goomcafe-app
   install -m 644 "$pkg/goomcafe-backup.service" "$pkg/goomcafe-backup.timer" /etc/systemd/system/
   systemctl daemon-reload
 }

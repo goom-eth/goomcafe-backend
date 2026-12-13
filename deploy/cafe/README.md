@@ -9,6 +9,7 @@ is something else: fake data, on a developer's machine.
 | `package.sh` | Makes the package of one version, on a developer's machine |
 | `goomcafe-install` | A new server becomes a running cafe, new or restored from its backups |
 | `goomcafe-update` | A cafe's server moves to a new version, or stays on its own if the new one fails |
+| `goomcafe-app` | Gives the waiters' phones a new waiter app, built for this cafe |
 | `goomcafe-backup`, `goomcafe-backup.service`, `.timer` | The backup, every night, to our backup server |
 | `compose.yaml`, `Caddyfile` | What runs: PostgreSQL 16 with pgBackRest, the migrations, the core, Caddy |
 | `db/` | The database's image: PostgreSQL 16.14 (Debian's) and pgBackRest |
@@ -114,9 +115,29 @@ they are added to `cafe.env` (`CAFE_GOOMVERIFY_URL`, `CAFE_BUZZ_URL`) and the se
 | A backup now | `goomcafe-backup` |
 | The backups, and their log | `goomcafe-compose exec --user postgres db pgbackrest info`, `journalctl -u goomcafe-backup` |
 | When the last backup finished | `cat /opt/goomcafe/backup/last-success` |
+| The waiter app the phones are offered | `goomcafe-app` |
 
 The data is in Docker volumes: `goomcafe_db-data` (the database), `goomcafe_server-data` (the
-menu's photos) and `goomcafe_caddy-data` (the certificates). Nothing here removes them.
+menu's photos, and the waiter app) and `goomcafe_caddy-data` (the certificates). Nothing here removes them.
+
+## The waiter app
+
+The waiter app is built once per cafe, with the cafe's address in it, so it is not in the package.
+The app's `tool/build_cafe.ps1 -ServerUrl https://<this cafe's address> ...` writes a folder,
+`dist/<address>/`: the APK, `latest.json` and `SHA256.txt`. Copy that folder to the server, then:
+
+```
+sudo goomcafe-app ./entoto.goomcafe.et
+```
+
+It refuses an app built for another address, a build not newer than the one offered, and an APK
+that does not match `SHA256.txt`. It puts the APK, then `latest.json`, in the server's data, and
+checks that `https://<address>/api/v1/app/latest` offers it and the APK downloads. The phones offer
+the update by themselves; older APKs stay. The app is not in the nightly backup: after a restore,
+run `goomcafe-app` again with the latest build.
+
+The first install of the app on a phone is by hand (the APK from the same folder); after that the
+phones update from the cafe's own server.
 
 ## Backups
 
@@ -185,7 +206,8 @@ payer names that the server has removed since (the 30-day rule).
 with systemd and no Docker, as containers that run their own Docker) and for our backup server.
 The first server is installed from an older version, with its backups; refuses a second install;
 is updated to a version whose last migration fails (and stays on the old one with its data); and is
-updated to this version, with two migrations. A photo is added and the nightly backup runs; a branch
+updated to this version, with two migrations. The waiter app is given to the phones, and another
+cafe's app, the same build again and a damaged APK are refused. A photo is added and the nightly backup runs; a branch
 is made after it; then the server is switched off. A second new server is restored from the backups
 at another address: the branch made after the backup is there (from the write-ahead log), the
 owner's password works, the photo is served, the key is stored again, and its own backups run. It

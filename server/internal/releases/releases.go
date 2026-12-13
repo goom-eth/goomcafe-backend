@@ -1,9 +1,10 @@
 // Package releases gives the waiters' phones the waiter app's updates. The
 // app is built once per cafe (the app's tool/build_cafe.ps1), and
-// goomcafe-update puts what that builds in the data folder's "app" folder:
-// the APK, and latest.json, which says its version and build. The server
-// answers GET /app/latest from latest.json, and serves the APK at
-// /app/<file>, the only place the app takes an update from.
+// goomcafe-app, on the cafe's server, puts what that builds in the data
+// folder's "app" folder: the APK, and latest.json, which says its version
+// and build. The server answers GET /app/latest from latest.json, and
+// serves the APK at /app/<file>, the only place the app takes an update
+// from.
 package releases
 
 import (

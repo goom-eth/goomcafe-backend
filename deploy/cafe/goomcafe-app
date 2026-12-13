@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# goomcafe-app: gives the waiters' phones a new waiter app. Put here by
+# goomcafe-install, as root's.
+#
+#   goomcafe-app DIR     DIR: what the app's tool/build_cafe.ps1 wrote for
+#                        this cafe (its dist/<this cafe's host>/ folder)
+#   goomcafe-app         says which app the phones are offered now
+#
+# The waiter app is built once per cafe, with the cafe's address in it, so it
+# comes on its own, not in the server's package. This copies the APK and
+# latest.json into the "app" folder of the server's data (goomcafe_server-data),
+# where the server answers GET /api/v1/app/latest from latest.json and serves
+# the APK at /app/<file> (package releases). The phones offer the update by
+# themselves. Older APKs stay, so a phone that started a download finishes it.
+#
+# The folder is not in the nightly backup: after a restore, run this again.
+# shellcheck disable=SC2153 # CAFE_HOST comes from cafe.env
+set -euo pipefail
+root=/opt/goomcafe
+die() { printf 'goomcafe-app: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || die "run it as root (sudo)"
+[ -f "$root/cafe.env" ] || die "$root/cafe.env is missing: is Goom Cafe installed here?"
+# shellcheck disable=SC1091
+. "$root/cafe.env"
+app="$(docker volume inspect --format '{{.Mountpoint}}' goomcafe_server-data)/app"
+
+# json_value FILE KEY: a string or number of a flat JSON object, as the app's
+# build writes latest.json (one key a line). Only the shell and sed.
+json_value() {
+  sed -n 's/^[[:space:]]*"'"$2"'"[[:space:]]*:[[:space:]]*"\{0,1\}\([^",]*\)"\{0,1\}[[:space:]]*,\{0,1\}[[:space:]]*$/\1/p' "$1" | head -n 1
+}
+
+if [ $# -eq 0 ]; then
+  if [ -f "$app/latest.json" ]; then
+    echo "The phones are offered version $(json_value "$app/latest.json" version), build $(json_value "$app/latest.json" build)."
+  else
+    echo "The phones are offered no app."
+  fi
+  exit 0
+fi
+[ $# -eq 1 ] || die "usage: goomcafe-app DIR"
+dir="$1"
+[ -f "$dir/latest.json" ] || die "$dir/latest.json is missing: give the folder the app's tool/build_cafe.ps1 wrote"
+
+# Refused here as the server would refuse it (it offers nothing then): the
+# app must be this cafe's, with a version and a build, and its APK beside it.
+version="$(json_value "$dir/latest.json" version)"
+build="$(json_value "$dir/latest.json" build)"
+url="$(json_value "$dir/latest.json" download_url)"
+[ -n "$version" ] || die "latest.json has no version"
+case "$build" in '' | *[!0-9]*) die "latest.json has no build" ;; esac
+name="${url#"https://$CAFE_HOST/app/"}"
+[ "$name" != "$url" ] || die "this app is for another address: it downloads from $url, and this cafe is https://$CAFE_HOST (build it with -ServerUrl https://$CAFE_HOST)"
+[[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]{0,199}\.apk$ ]] || die "\"$name\" is not an APK's name"
+[ -f "$dir/$name" ] || die "$dir/$name is missing: latest.json names it"
+if [ -f "$dir/SHA256.txt" ]; then
+  want="$(grep -o '[0-9A-Fa-f]\{64\}' "$dir/SHA256.txt" | head -n 1 | tr 'A-F' 'a-f')"
+  got="$(sha256sum "$dir/$name" | cut -d' ' -f1)"
+  [ "$want" = "$got" ] || die "$name does not match SHA256.txt: copied badly?"
+fi
+if [ -f "$app/latest.json" ]; then
+  now="$(json_value "$app/latest.json" build)"
+  if [ -n "$now" ] && [ "$build" -le "$now" ]; then
+    die "build $build is not newer than build $now, which the phones are offered: a phone updates only to a higher build"
+  fi
+fi
+
+# The APK first, then latest.json, each put whole by a rename: the server
+# never offers an APK that is not all there.
+install -d -m 755 "$app"
+install -m 644 "$dir/$name" "$app/.$name.part"
+mv -f "$app/.$name.part" "$app/$name"
+install -m 644 "$dir/latest.json" "$app/.latest.json.part"
+mv -f "$app/.latest.json.part" "$app/latest.json"
+
+# What the phones now see, through Caddy, as they ask.
+ca=()
+if [ "${CAFE_CADDY_CERTS:-}" = local_certs ] && [ -f "$root/caddy-root.crt" ]; then ca=(--cacert "$root/caddy-root.crt"); fi
+answer="$(curl --silent --fail --max-time 10 "${ca[@]}" --resolve "$CAFE_HOST:443:127.0.0.1" \
+  "https://$CAFE_HOST/api/v1/app/latest" || true)"
+case "$answer" in
+  *"\"build\":$build"*) ;;
+  *) die "the server does not offer it: GET /api/v1/app/latest answered \"$answer\" (goomcafe-compose logs server)" ;;
+esac
+code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 60 "${ca[@]}" \
+  --resolve "$CAFE_HOST:443:127.0.0.1" "https://$CAFE_HOST/app/$name" || true)"
+[ "$code" = 200 ] || die "the APK does not download: https://$CAFE_HOST/app/$name answered $code"
+echo "The phones are offered version $version, build $build: they update by themselves."

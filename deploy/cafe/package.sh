@@ -18,12 +18,14 @@
 #   goomcafe           the program's own commands, on the cafe's server
 #   goomcafe-backup    the nightly backup, on the cafe's server, with its
 #   goomcafe-backup.service and .timer
+#   goomcafe-app       gives the waiters' phones a new waiter app, on the cafe's server
 #   README.md          how to install, update and look after it
 #
 # On the cafe's server:  tar xzf goomcafe-VERSION.tar.gz && cd goomcafe-VERSION
 #
-# Signing the package, and the pages and the waiter app in it, come with
-# the signed package (GOO-43). It needs Docker, GNU tar and gzip; it runs
+# The waiter app is built per cafe, so it is not in the package: goomcafe-app
+# puts it on the cafe's server. Signing the package, and the pages in it,
+# come with the signed package (GOO-43). It needs Docker, GNU tar and gzip; it runs
 # in Git Bash on Windows as on Linux.
 set -euo pipefail
 
@@ -76,7 +78,7 @@ docker save --platform "$platform" --output "$(winpath "$dir")/images.tar" \
   "goomcafe-server:$version" "goomcafe-db:$version" $others
 printf '%s\n' "$version" > "$dir/VERSION"
 data=(compose.yaml Caddyfile lib.sh README.md goomcafe-backup.service goomcafe-backup.timer)
-scripts=(goomcafe-install goomcafe-update goomcafe-compose goomcafe goomcafe-backup)
+scripts=(goomcafe-install goomcafe-update goomcafe-compose goomcafe goomcafe-backup goomcafe-app)
 for f in "${data[@]}" "${scripts[@]}"; do cp "$here/$f" "$dir/"; done
 
 # The modes are set here, not read from the disk: on Windows the disk
