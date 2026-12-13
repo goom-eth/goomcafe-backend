@@ -2484,8 +2484,10 @@ paths:
         One entry for each table that is switched on, by number: the address its sticker
         opens. The page draws each `url` as a QR and prints the sheet.
 
-        **Decided (point 10 of the backend plan):** where the sheet is made: on the page. If the server is to make a PDF instead, one
-        endpoint is added for it and this one stays.
+        **Decided (point 10 of the backend plan):** where the sheet is made: on the page. Until
+        the manager's page is built, the cafe's server writes the same sheet as a PDF with the
+        command `goomcafe stickers` (GOO-125, decided by Abreham on 2026-12-13). That is no
+        endpoint: nothing here changes.
       responses:
         "200":
           description: The stickers

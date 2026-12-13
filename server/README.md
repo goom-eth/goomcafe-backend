@@ -222,6 +222,7 @@ goomcafe migrate status   list the migrations and which are applied
 goomcafe migrate down     undo the newest migration; it deletes data (never in prod)
 goomcafe setup            create the cafe and its owner, once; "goomcafe setup -h" lists what it asks
 goomcafe keys             store the cafe's keys to Goom Verify and the buzz relay; "goomcafe keys -h"
+goomcafe stickers         write a branch's sticker sheet, a PDF: "goomcafe stickers BRANCH > stickers.pdf"
 goomcafe version          print the version
 goomcafe healthcheck      ask a running server whether it is alive (exit code 0 = alive)
 ```

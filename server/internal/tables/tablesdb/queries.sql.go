@@ -368,6 +368,54 @@ func (q *Queries) SetStickerCode(ctx context.Context, arg SetStickerCodeParams) 
 	return err
 }
 
+const sheetBranches = `-- name: SheetBranches :many
+SELECT id, name FROM branches WHERE active ORDER BY lower(name), id
+`
+
+type SheetBranchesRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// The branches that are switched on, by name, for the sticker sheet to
+// find one.
+func (q *Queries) SheetBranches(ctx context.Context) ([]SheetBranchesRow, error) {
+	rows, err := q.db.Query(ctx, sheetBranches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SheetBranchesRow{}
+	for rows.Next() {
+		var i SheetBranchesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sheetCafe = `-- name: SheetCafe :one
+SELECT name, languages FROM cafe LIMIT 1
+`
+
+type SheetCafeRow struct {
+	Name      string
+	Languages []string
+}
+
+// The cafe's name and languages, for the sticker sheet.
+func (q *Queries) SheetCafe(ctx context.Context) (SheetCafeRow, error) {
+	row := q.db.QueryRow(ctx, sheetCafe)
+	var i SheetCafeRow
+	err := row.Scan(&i.Name, &i.Languages)
+	return i, err
+}
+
 const updateArea = `-- name: UpdateArea :one
 UPDATE areas
 SET name       = $2,

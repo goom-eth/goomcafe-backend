@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"reflect"
@@ -461,4 +462,37 @@ func TestTheStickerSheet(t *testing.T) {
 	c.must(c.asDawit, "GET", path, nil, 403)
 	c.must(c.asMeron, "GET", path, nil, 404)
 	c.must(c.asOwner, "GET", path, nil, 200)
+
+	// The PDF of "goomcafe stickers" prints the same addresses, by the
+	// branch's name in any case; with two branches, it must be named.
+	ctx := context.Background()
+	printed, err := tables.StickerSheet(ctx, c.db, publicURL, " bole ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if printed.Cafe != "Entoto Cafe" || printed.Branch != "Bole" || !reflect.DeepEqual(printed.Languages, []string{"en", "am"}) ||
+		len(printed.Tables) != len(sheet.Stickers) {
+		t.Fatalf("the printed sheet: %+v", printed)
+	}
+	for i, s := range sheet.Stickers {
+		if p := printed.Tables[i]; p.Number != s.Number || p.URL != s.URL {
+			t.Errorf("sticker %d prints table %d, %s; the list says table %d, %s", i, p.Number, p.URL, s.Number, s.URL)
+		}
+	}
+	for _, name := range []string{"", "Kazanchis"} {
+		if _, err := tables.StickerSheet(ctx, c.db, publicURL, name); err == nil || !strings.Contains(err.Error(), "Bole, Piassa") {
+			t.Errorf("the branch %q: %v", name, err)
+		}
+	}
+	c.exec(`UPDATE branches SET active = false WHERE id = $1`, c.piassa)
+	if one, err := tables.StickerSheet(ctx, c.db, publicURL, ""); err != nil || one.Branch != "Bole" {
+		t.Errorf("the one branch switched on: %+v, %v", one, err)
+	}
+}
+
+// Before "goomcafe setup", there is no sheet to print.
+func TestNoStickerSheetBeforeSetup(t *testing.T) {
+	if _, err := tables.StickerSheet(context.Background(), dbtest.New(t), publicURL, ""); !errors.Is(err, tables.ErrNoCafe) {
+		t.Errorf("no cafe: %v", err)
+	}
 }

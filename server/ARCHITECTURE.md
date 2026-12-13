@@ -13,7 +13,7 @@ What is built, in which order, and what must be true before moving on is in
 
 ```
 server/
-├── cmd/goomcafe/          the program: serve, migrate, setup, version, healthcheck
+├── cmd/goomcafe/          the program: serve, migrate, setup, keys, stickers, version, healthcheck
 ├── internal/
 │   ├── app/               puts everything together; the only package that knows all the others
 │   │   ├── app.go         start, serve, stop gracefully; Deps: what main opens and passes in
@@ -45,6 +45,7 @@ server/
 │   ├── events/            the events of service, in order; the hub and the open lines (GET /api/v1/events)
 │   ├── staff/             the managers and waiters of each branch; who may manage whom
 │   ├── tables/            the areas and tables of each branch, and the codes on their stickers
+│   ├── stickers/          a branch's sticker sheet as a PDF: QR codes, the cafe's name, the tables in English and Amharic (fonts embedded)
 │   ├── menus/             shared menus, each branch's copy, categories, items, sizes, options, photos; giving a menu
 │   ├── shifts/            each branch's shifts, opened and closed by a manager; which waiter has which tables
 │   ├── guest/             what a guest's phone reads with no login: the table a sticker opens, and its menu

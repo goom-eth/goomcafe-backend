@@ -91,6 +91,15 @@ UPDATE tables
 SET sticker_code = $2
 WHERE id = $1;
 
+-- name: SheetCafe :one
+-- The cafe's name and languages, for the sticker sheet.
+SELECT name, languages FROM cafe LIMIT 1;
+
+-- name: SheetBranches :many
+-- The branches that are switched on, by name, for the sticker sheet to
+-- find one.
+SELECT id, name FROM branches WHERE active ORDER BY lower(name), id;
+
 -- name: ListStickers :many
 -- What to print: the tables of a branch that are switched on, by number,
 -- with their codes.

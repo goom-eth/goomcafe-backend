@@ -8,6 +8,7 @@
 //	goomcafe migrate down     undo the newest migration (never in prod)
 //	goomcafe setup            create the cafe and its owner, once
 //	goomcafe keys             store the cafe's keys to Goom Verify and the relay
+//	goomcafe stickers         write a branch's sticker sheet, a PDF
 //	goomcafe version          print the version
 //	goomcafe healthcheck      ask a running server whether it is alive
 //
@@ -55,6 +56,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return setupCmd(args[1:], stdout, stderr)
 	case "keys":
 		return keysCmd(args[1:], os.Stdin, stdout, stderr)
+	case "stickers":
+		return stickersCmd(args[1:], stdout, stderr)
 	case "version":
 		b := buildinfo.Get()
 		fmt.Fprintf(stdout, "%s %s (commit %s, built %s, %s)\n", b.Service, b.Version, b.Commit, b.Date, b.Go)
@@ -81,6 +84,7 @@ Commands:
   migrate down     undo the newest migration; it deletes data (never in prod)
   setup            create the cafe and its owner, once; "goomcafe setup -h" lists what it asks
   keys             store the cafe's keys to Goom Verify and the buzz relay; "goomcafe keys -h"
+  stickers         write a branch's sticker sheet, a PDF: "goomcafe stickers BRANCH > stickers.pdf"
   version          print the version
   healthcheck      ask a running server whether it is alive (exit code 0 = alive)
 

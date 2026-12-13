@@ -2,3 +2,6 @@
 # gofmt and the "generated code is current" check compare bytes, so a file
 # that arrives with Windows line endings would fail both.
 * text=auto eol=lf
+
+# Fonts are binary: never convert their bytes.
+*.ttf binary

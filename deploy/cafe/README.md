@@ -110,6 +110,7 @@ they are added to `cafe.env` (`CAFE_GOOMVERIFY_URL`, `CAFE_BUZZ_URL`) and the se
 | The server's log | `goomcafe-compose logs -f server` (each container keeps at most 5 files of 20 MB) |
 | The version | `goomcafe version` |
 | The keys | `goomcafe keys status` |
+| The sticker sheet of a branch, to print | `goomcafe stickers Bole > stickers.pdf`: six stickers to an A4 page; print at 100%. The branch's name may be left out when the cafe has one |
 | Restart the server | `goomcafe-compose restart server` |
 | Stop everything, and start it again | `goomcafe-compose stop`, then `goomcafe-compose up -d --wait` |
 | A backup now | `goomcafe-backup` |

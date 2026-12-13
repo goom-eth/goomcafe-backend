@@ -17,9 +17,10 @@
 // old one opens nothing from the moment it is replaced (package guest reads
 // the codes).
 //
-// The sticker sheet is drawn and printed by the manager's page, from the
-// list of stickers (point 10 of the backend plan, as the contract has it).
-// The server makes no PDF.
+// The sticker sheet is a PDF that "goomcafe stickers" writes on the cafe's
+// server (package stickers, from StickerSheet). The manager's page may
+// print its own later, from the list of stickers (point 10 of the backend
+// plan); both print StickerURL.
 //
 // What holds whatever the order of the requests:
 //
@@ -585,8 +586,12 @@ type StickerList struct {
 // the second.
 func newStickerCode() string { return rand.Text() }
 
+// StickerURL is the address a sticker opens: the cafe's own, "/t/" and the
+// table's code.
+func StickerURL(publicURL, code string) string { return publicURL + "/t/" + code }
+
 func (h *handlers) stickerOf(t tableRow, code string) Sticker {
-	return Sticker{TableID: t.ID, Number: t.Number, AreaID: t.AreaID, URL: h.publicURL + "/t/" + code}
+	return Sticker{TableID: t.ID, Number: t.Number, AreaID: t.AreaID, URL: StickerURL(h.publicURL, code)}
 }
 
 // listStickers answers with the sticker of each table that is switched on,

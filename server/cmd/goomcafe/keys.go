@@ -145,9 +145,9 @@ func readKey(r io.Reader) (string, error) {
 	return key, nil
 }
 
-// isTerminal says whether r is a person's terminal, not a pipe or a file.
-func isTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
+// isTerminal says whether v is a person's terminal, not a pipe or a file.
+func isTerminal(v any) bool {
+	f, ok := v.(*os.File)
 	if !ok {
 		return false
 	}
