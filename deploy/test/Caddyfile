@@ -8,7 +8,7 @@
 	admin off
 }
 
-{$GOOMCAFE_TEST_HOST} {
+(core) {
 	encode zstd gzip
 	reverse_proxy server:8080 {
 		# The open lines (/events, from B3) must reach the client at once.
@@ -18,4 +18,17 @@
 		# (GOOMCAFE_TRUSTED_PROXY).
 		header_up X-Real-IP {remote_host}
 	}
+}
+
+{$GOOMCAFE_TEST_HOST} {
+	import core
+}
+
+# The same server over plain HTTP, for the waiter app's dev build on a phone:
+# it trusts only the phone's own certificates, not this Caddy's root, and is
+# allowed plain HTTP for this (the app's network_security_config_cleartext).
+# Fake data only. Published on this machine only unless GOOMCAFE_TEST_HTTP_BIND
+# opens it (README.md, "From a phone"); never on a server with a real name.
+http://:8081 {
+	import core
 }

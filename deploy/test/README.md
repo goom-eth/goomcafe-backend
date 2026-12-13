@@ -90,11 +90,23 @@ The root stays the same until the `caddy-data` volume is deleted (`down -v`).
 
 ## From a phone on the same Wi-Fi
 
-In `.env`: `GOOMCAFE_TEST_BIND=0.0.0.0` and `GOOMCAFE_TEST_HOST=<this computer's address>`, for
-example `192.168.1.20`. Then `docker compose up -d --wait`. The waiter app's debug build takes
-`--dart-define=DEV_SERVER_URL=https://192.168.1.20:8443` (as the app's README says), and the phone must trust the root
-above (Android: Settings → Security → Encryption & credentials → Install a certificate → CA
-certificate; the app's debug build must accept user certificates).
+The waiter app's dev build trusts only the phone's own certificates, not this Caddy's root, but it
+may use plain HTTP (the app's `network_security_config_cleartext.xml`). So a phone takes the same
+server over HTTP, on port 8088. In `.env`: `GOOMCAFE_TEST_HTTP_BIND=0.0.0.0`; then `docker compose
+up -d --wait`. With this computer's address on the Wi-Fi, for example `192.168.1.20`:
+
+```
+flutter run --dart-define=DEV_SERVER_URL=http://192.168.1.20:8088
+```
+
+`curl http://192.168.1.20:8088/readyz` from another machine on the Wi-Fi says whether it is
+reachable; if not, the computer's firewall must let port 8088 in. Plain HTTP is for fake data on
+a Wi-Fi you trust: a waiter's sign-in crosses it unencrypted. Set `GOOMCAFE_TEST_HTTP_BIND` back
+to `127.0.0.1` afterwards.
+
+A browser on the phone can use HTTPS instead: `GOOMCAFE_TEST_BIND=0.0.0.0` and
+`GOOMCAFE_TEST_HOST=192.168.1.20`, and the phone trusts the root above (Android: Settings →
+Security → Encryption & credentials → Install a certificate → CA certificate).
 
 ## Every day
 
@@ -107,7 +119,8 @@ certificate; the app's debug build must accept user certificates).
 
 ## On a server later
 
-The same files, with four changes: a real name in `GOOMCAFE_TEST_HOST` (for example
+The same files, with five changes: a real name in `GOOMCAFE_TEST_HOST` (for example
 `test.goomcafe.et`); `GOOMCAFE_TEST_BIND=0.0.0.0` and `GOOMCAFE_TEST_HTTPS_PORT=443`; `local_certs`
 removed from the Caddyfile, so that Caddy gets a public certificate by itself; and port 80 added to
-`caddy`'s ports in `compose.yaml`, which the certificate needs.
+`caddy`'s ports in `compose.yaml`, which the certificate needs. The plain HTTP site and its port
+(8088) are taken out: with a public certificate the dev app uses HTTPS.
