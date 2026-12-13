@@ -16,6 +16,7 @@ import (
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/idem"
 	"goomcafe.et/server/internal/service/servicedb"
+	"goomcafe.et/server/internal/waiterapp"
 )
 
 // The waiter app's orders and menu, in its words (its contract draft;
@@ -45,8 +46,10 @@ const CodeVisitAlreadySettled apierr.Code = "visit_already_settled"
 // maxAppQuantity is the most of a line the waiter app takes.
 const maxAppQuantity = 99
 
-// notAvailable is why a confirmed line the waiter app took off is cancelled.
-const notAvailable = "Not available"
+// notAvailable is why a confirmed line the waiter app took off is cancelled:
+// the waiter app calls such a line sold out, and one a manager cancelled
+// cancelled (package waiterapp).
+const notAvailable = waiterapp.NotAvailable
 
 func noOrder() error {
 	return apierr.New(http.StatusNotFound, CodeNoOrder, "There is no such order at this table.")
@@ -175,7 +178,7 @@ type appLineBody struct {
 // at the table (decided by Bisrat Beriso, 10 Dec 2026).
 //
 //   - A line that waits takes any number from 1 to 99. 0 takes it off: it is
-//     refused, as "other", and the waiter app no longer shows it. An order
+//     refused, as "removed", and the waiter app no longer shows it. An order
 //     with no line left is refused, as when every line is refused.
 //   - A confirmed line only goes down, and the bill follows: more of it is
 //     already_confirmed, since that is a new order. 0 cancels it as "not

@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.19.0
+  version: 0.20.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -320,10 +320,16 @@ info:
       receipt.
     - **A line changes** while the waiter helps the guest (decided by Bisrat Beriso, 10
       Dec 2026). A line that waits takes any number from 1 to 99, and 0 takes it off: it
-      is refused as `other`, and the app's screens no longer show it. A confirmed line
-      only goes down and the bill follows; 0 cancels it as "Not available". A bill paid
+      is refused as `removed` (0.20.0; it was `other`), and the app's screens no longer
+      show it. A confirmed line only goes down and the bill follows; 0 cancels it as "Not
+      available". A bill paid
       in part that a smaller line brings to 0 is settled, as after a discount. A line
       holds up to 99 (it was 50); a guest's order still sends at most 50 of a line.
+    - **What the app calls a line** (0.20.0), its `state`: `waiting` and `confirmed` as
+      they are; `sold_out` for a line refused as sold out, or cancelled as "Not available"
+      from the app (the kitchen does not have it); `cancelled` for a line refused for
+      another reason, or cancelled by a manager. Both are off the bill. A line the app
+      took off (refused as `removed`) is not sent.
     - **Paying at a table** (0.12.0) pays its open visit, or its group's whole bill when
       it pays together, by the bill's rules below: the same as the visit and group
       paths. A money call's Idempotency-Key makes the payment's `client_id`, so the same
@@ -7688,14 +7694,20 @@ components:
           format: uuid
           description: An item of the order (`OrderItem.id`), not a menu item
         reason:
-          $ref: "#/components/schemas/RefusalReason"
+          type: string
+          enum: [sold_out, other]
+          description: |
+            `sold_out` also marks the menu item sold out in the branch (point 13 of the
+            backend plan). `removed` is the waiter app's alone (`RefusalReason`).
 
     RefusalReason:
       type: string
-      enum: [sold_out, other]
+      enum: [sold_out, other, removed]
       description: |
         `sold_out` also marks the menu item sold out in the branch (point 13 of the backend
-        plan).
+        plan). `removed` (0.20.0): the waiter app took the line off before it was
+        confirmed (its number set to 0), a correction rather than a refusal; a refusal
+        sends only `sold_out` or `other`.
 
     ItemCancel:
       type: object
@@ -8377,8 +8389,11 @@ components:
 
     WaiterLineState:
       type: string
-      enum: [waiting, confirmed, sold_out]
-      description: "`sold_out`: refused or cancelled, off the bill"
+      enum: [waiting, confirmed, sold_out, cancelled]
+      description: |
+        `sold_out`: refused as sold out, or cancelled as "Not available" from the app.
+        `cancelled` (0.20.0): refused for another reason, or cancelled by a manager. Both
+        are off the bill. See "What the app calls a line" at the top.
 
     WaiterOrderLine:
       type: object

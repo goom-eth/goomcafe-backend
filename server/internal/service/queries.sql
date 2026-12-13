@@ -224,8 +224,9 @@ SELECT * FROM order_items WHERE id = $1 FOR UPDATE;
 UPDATE order_items SET quantity = @quantity::integer WHERE id = @id;
 
 -- name: TakeLineOff :exec
--- A line not confirmed yet, taken off before it was: refused, as "other".
-UPDATE order_items SET state = 'refused', refused_reason = 'other'
+-- A line not confirmed yet, taken off before it was: refused, as "removed"
+-- (a correction, not a refusal; contract 0.20.0).
+UPDATE order_items SET state = 'refused', refused_reason = 'removed'
 WHERE id = $1 AND state = 'waiting';
 
 -- name: KeepHandledRequest :exec

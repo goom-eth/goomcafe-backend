@@ -642,7 +642,7 @@ func (c *confirming) confirm(ctx context.Context, order servicedb.Order, refused
 	if err != nil {
 		return err
 	}
-	// A line the waiter app took off before (refused, as "other") stays so.
+	// A line the waiter app took off before (refused, as "removed") stays so.
 	all := true
 	for _, it := range items {
 		if it.State != stateWaiting {
