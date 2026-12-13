@@ -147,7 +147,7 @@ func TestTheAppChangesALine(t *testing.T) {
 	c.app(c.dawit, "PUT", at(o.ID, tibs), "", qty(99), 204)
 	c.app(c.dawit, "PUT", at(o.ID, macchiato), "", qty(0), 204)
 	got := c.orderOf(1, o.ID)
-	if got.State != "waiting" || got.Items[0].Quantity != 99 || got.Items[1].State != "refused" || *got.Items[1].RefusedReason != "other" {
+	if got.State != "waiting" || got.Items[0].Quantity != 99 || got.Items[1].State != "refused" || *got.Items[1].RefusedReason != "removed" {
 		t.Errorf("the order: %+v", got)
 	}
 	if got := kinds(c.eventsAfter(before)); !reflect.DeepEqual(got, []string{"order.changed", "order.changed"}) {

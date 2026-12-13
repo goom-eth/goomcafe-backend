@@ -445,13 +445,13 @@ func TestTheMenu(t *testing.T) {
 	}
 }
 
-// A line the waiter took off before confirming is not on the table's
-// screen, and nor is an order with no line left.
+// A line the waiter took off before confirming (refused as "removed") is
+// not on the table's screen, and nor is an order with no line left.
 func TestALineTakenOff(t *testing.T) {
 	c := newCafe(t)
 	c.exec(`INSERT INTO order_items (order_id, position, item_id, name, quantity, unit_price_cents, state, refused_reason)
-		VALUES ($1, 1, $2, 'Water', 1, 2000, 'refused', 'other')`, c.o1, c.menuItem())
-	c.exec(`UPDATE order_items SET state = 'refused', refused_reason = 'other' WHERE order_id = $1`, c.o3)
+		VALUES ($1, 1, $2, 'Water', 1, 2000, 'refused', 'removed')`, c.o1, c.menuItem())
+	c.exec(`UPDATE order_items SET state = 'refused', refused_reason = 'removed' WHERE order_id = $1`, c.o3)
 	var d1, d2 waiterapp.TableDetail
 	c.get(c.dawit, "/tables/"+c.table[1].String()).decode(&d1)
 	c.get(c.dawit, "/tables/"+c.table[2].String()).decode(&d2)
@@ -460,6 +460,30 @@ func TestALineTakenOff(t *testing.T) {
 	}
 	if len(d2.Orders) != 1 || d2.Orders[0].ID != c.o2 {
 		t.Errorf("table 2: %+v", d2.Orders)
+	}
+}
+
+// What the app calls a line off the bill (contract 0.20.0): sold out when
+// the kitchen does not have it, refused as sold out or cancelled from the
+// app as "Not available"; cancelled when refused for another reason or
+// cancelled by a manager.
+func TestLinesOffTheBill(t *testing.T) {
+	c := newCafe(t)
+	c.exec(`INSERT INTO order_items (order_id, position, item_id, name, quantity, unit_price_cents, state, refused_reason,
+			cancelled_by, cancelled_at, cancel_reason) VALUES
+		($1, 2, $2, 'Beer', 1, 7000, 'refused', 'other', NULL, NULL, NULL),
+		($1, 3, $2, 'Shiro', 1, 30000, 'cancelled', NULL, $3, $4, 'Not available'),
+		($1, 4, $2, 'Kitfo', 1, 55000, 'cancelled', NULL, $3, $4, 'Sent to the wrong table')`,
+		c.o2, c.menuItem(), c.dawit.StaffID, now.Add(-time.Minute))
+	var d waiterapp.TableDetail
+	c.get(c.dawit, "/tables/"+c.table[2].String()).decode(&d)
+	got := map[string]string{}
+	for _, l := range d.Orders[0].Lines {
+		got[l.Name] = l.State
+	}
+	want := map[string]string{"Tibs": "confirmed", "Juice": "sold_out", "Beer": "cancelled", "Shiro": "sold_out", "Kitfo": "cancelled"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the lines' states: %v, want %v", got, want)
 	}
 }
 

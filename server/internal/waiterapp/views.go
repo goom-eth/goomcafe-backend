@@ -348,9 +348,32 @@ func (f *floor) orders(ctx context.Context, t waiterappdb.TablesRow) ([]TableOrd
 	return out, nil
 }
 
+// NotAvailable is the reason a confirmed line is cancelled with when the
+// waiter app sets it to 0: the kitchen does not have it (package service).
+const NotAvailable = "Not available"
+
+// lineState is what the app calls a line (contract 0.20.0). Refused as sold
+// out, or cancelled from the app as "Not available", is sold_out: the
+// kitchen does not have it. Refused for another reason, or cancelled by a
+// manager, is cancelled. Both are off the bill.
+func lineState(state string, refusedReason, cancelReason *string) string {
+	switch state {
+	case "refused":
+		if refusedReason != nil && *refusedReason == "sold_out" {
+			return "sold_out"
+		}
+		return "cancelled"
+	case "cancelled":
+		if cancelReason != nil && *cancelReason == NotAvailable {
+			return "sold_out"
+		}
+		return "cancelled"
+	}
+	return state
+}
+
 // line is an order's line. Its options follow its name: the app has no
-// place for them. A line refused or cancelled is off the bill: the app
-// calls it sold out.
+// place for them.
 func line(l waiterappdb.OrderLinesRow) OrderLine {
 	var options []struct {
 		Name   string  `json:"name"`
@@ -374,10 +397,7 @@ func line(l waiterappdb.OrderLinesRow) OrderLine {
 			nameAm += " (" + strings.Join(am, ", ") + ")"
 		}
 	}
-	state := l.State
-	if state == "refused" || state == "cancelled" {
-		state = "sold_out"
-	}
+	state := lineState(l.State, l.RefusedReason, l.CancelReason)
 	return OrderLine{
 		ID: l.ID, Name: name, NameAm: nameAm, Size: l.SizeName, Qty: l.Quantity, UnitPrice: l.UnitPriceCents,
 		State: state, Stock: stockOK,

@@ -192,10 +192,11 @@ func (q *Queries) OpenRequests(ctx context.Context, branchID uuid.UUID) ([]OpenR
 }
 
 const orderLines = `-- name: OrderLines :many
-SELECT id, order_id, item_id, size_id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, state
+SELECT id, order_id, item_id, size_id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, state,
+       refused_reason, cancel_reason
 FROM order_items
 WHERE order_id = ANY($1::uuid[])
-  AND (state <> 'refused' OR refused_reason = 'sold_out')
+  AND (state <> 'refused' OR refused_reason <> 'removed')
 ORDER BY order_id, position
 `
 
@@ -212,12 +213,14 @@ type OrderLinesRow struct {
 	Quantity       int32
 	UnitPriceCents int64
 	State          string
+	RefusedReason  *string
+	CancelReason   *string
 }
 
 // The lines of the orders, in their order. A line's name and price are as
-// they were when it was sent; its price includes its options. A line
-// refused for another reason than sold out is not on the order for the
-// app: the waiter took it off before confirming.
+// they were when it was sent; its price includes its options. A line the
+// waiter took off before confirming (refused as "removed") is not on the
+// order for the app.
 func (q *Queries) OrderLines(ctx context.Context, orderIds []uuid.UUID) ([]OrderLinesRow, error) {
 	rows, err := q.db.Query(ctx, orderLines, orderIds)
 	if err != nil {
@@ -240,6 +243,8 @@ func (q *Queries) OrderLines(ctx context.Context, orderIds []uuid.UUID) ([]Order
 			&i.Quantity,
 			&i.UnitPriceCents,
 			&i.State,
+			&i.RefusedReason,
+			&i.CancelReason,
 		); err != nil {
 			return nil, err
 		}

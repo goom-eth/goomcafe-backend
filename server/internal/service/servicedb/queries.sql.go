@@ -2197,11 +2197,12 @@ func (q *Queries) TableWaiter(ctx context.Context, tableID uuid.UUID) (TableWait
 }
 
 const takeLineOff = `-- name: TakeLineOff :exec
-UPDATE order_items SET state = 'refused', refused_reason = 'other'
+UPDATE order_items SET state = 'refused', refused_reason = 'removed'
 WHERE id = $1 AND state = 'waiting'
 `
 
-// A line not confirmed yet, taken off before it was: refused, as "other".
+// A line not confirmed yet, taken off before it was: refused, as "removed"
+// (a correction, not a refusal; contract 0.20.0).
 func (q *Queries) TakeLineOff(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, takeLineOff, id)
 	return err
