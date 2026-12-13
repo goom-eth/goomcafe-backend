@@ -73,6 +73,26 @@ default it runs 5 minutes at 10 times the speed: an order every 6 seconds per ta
 real hour is `RUSH_MINUTES=60 RUSH_SPEED=1 ./rushhour.sh …`. It
 is a Go test too, `server/internal/app/rushhour_test.go`, run in the Go image.
 
+**The whole visit, before every demo** (GOO-50): `./e2e.sh 0911234567 <password>` runs one visit
+end to end against this server, over HTTPS, in about 15 seconds (a minute on a server just set
+up, while Goom Verify's banks come). The owner makes a branch of its own, "E2E <time>", with a
+menu and a Telebirr account; its manager adds a waiter, two tables and an open shift; the waiter
+signs in, ready for the shift; a guest at table 1 orders 2 large macchiatos and a tibs from the
+sticker; the waiter's phone is buzzed, and the waiter confirms; the guest asks for the bill; a
+printed receipt of 370 birr; 200 birr by Telebirr, checked by the fake Goom Verify, then 200 birr
+cash, a 30 birr tip; the guest gives 5 stars and a thumb up for the tibs; the day's report shows
+2 payments, 400 birr taken, balanced, and the waiter's table and stars. The buzz is checked in
+the relay's log, "Table 1: new order" for that run's phone. It is a Go test,
+`server/internal/app/visit_test.go`, run in the Go image; each run leaves its branch to look at.
+
+`./e2e.sh 0911234567 <password> --app [DIR]` adds the waiter app's part: the app's own
+connection (`HttpWaiterApi` of goomcafe-app, at `DIR`, by default next to this repository) signs
+in as that waiter and serves table 2. The open line tells it of the guest's order and the bill;
+it confirms, a Telebirr receipt is verified and the same one again refused, cash 5 birr over is
+rounding, and the waiter's day counts both tables. It is a Flutter test,
+[`app-e2e/`](app-e2e/), run with this machine's Flutter, which uses the app by path and writes
+nothing in it.
+
 ## Trust its certificate
 
 Caddy is its own certificate authority here (`local_certs` in the [Caddyfile](Caddyfile)), so a

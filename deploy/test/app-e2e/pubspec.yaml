@@ -1,0 +1,21 @@
+# The waiter app's part of e2e.sh (GOO-50): goomcafe-app's own connection,
+# HttpWaiterApi, against the test server. e2e.sh writes the app's path into
+# pubspec_overrides.yaml; the one below is goomcafe-app next to this
+# repository.
+name: goomcafe_app_e2e
+description: The waiter app's part of the end-to-end visit (deploy/test/e2e.sh).
+publish_to: none
+
+environment:
+  sdk: ^3.11.5
+
+dependencies:
+  flutter:
+    sdk: flutter
+  goomcafe_app:
+    path: ../../../../goomcafe-app
+  http: ^1.6.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
