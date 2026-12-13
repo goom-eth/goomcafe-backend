@@ -2,7 +2,7 @@
 # deploy/cafe/test/run.sh: proves goomcafe-install, goomcafe-update, the
 # backups and the restore, on stand-ins for a cafe's new servers
 # (Dockerfile here: Ubuntu 24.04 with systemd, and no Docker) and for our
-# backup server (backup-server/). ci/check.sh runs it, as the part "install".
+# backup server (backup-server/).
 #
 #   1. Three packages are made with package.sh: "old", from the commit
 #      before migration 00033; "new", from this server/; and "bad", this

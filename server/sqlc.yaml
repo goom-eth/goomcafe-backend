@@ -8,7 +8,7 @@
 #
 #   go generate ./...
 #
-# ci/check.sh runs "sqlc diff" and fails when the generated code is out of date.
+# "sqlc diff" fails when the generated code is out of date.
 #
 # To give a feature its own queries, copy the entry under "sql" and change the
 # three paths and the package name. Keep the options the same in every entry,

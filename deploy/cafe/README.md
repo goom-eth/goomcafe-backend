@@ -14,7 +14,7 @@ is something else: fake data, on a developer's machine.
 | `db/` | The database's image: PostgreSQL 16.14 (Debian's) and pgBackRest |
 | `goomcafe-compose`, `goomcafe` | Two commands the install puts on the server |
 | `lib.sh` | What the scripts share; it also says where everything is on the server |
-| `test/` | The test of all of it on stand-in servers, run by `ci/check.sh install` |
+| `test/` | The test of all of it on stand-in servers: `test/run.sh` |
 
 **Nothing updates by itself.** A cafe's server changes version only when the cafe asks, and we
 run `goomcafe-update`. There is no remote switch: the cafe keeps running whatever happens to us.
@@ -181,7 +181,7 @@ payer names that the server has removed since (the 30-day rule).
 
 ## The test
 
-`ci/check.sh install` runs [`test/run.sh`](test/run.sh), on stand-ins for new servers (Ubuntu 24.04
+[`test/run.sh`](test/run.sh) runs on stand-ins for new servers (Ubuntu 24.04
 with systemd and no Docker, as containers that run their own Docker) and for our backup server.
 The first server is installed from an older version, with its backups; refuses a second install;
 is updated to a version whose last migration fails (and stays on the old one with its data); and is

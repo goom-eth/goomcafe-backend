@@ -6,9 +6,7 @@
 #
 # Usage: contract/tools/generate.sh [out]   (out defaults to contract/build/clients)
 #
-# It needs Docker and Node. ci/check.sh contract runs it, and checks that
-# both clients compile, before every push that changes the contract. The
-# versions are pinned, so the
+# It needs Docker and Node. The versions are pinned, so the
 # same contract always gives the same code. The Dart generator's version is
 # the one the waiter app uses (its openapitools.json).
 set -euo pipefail

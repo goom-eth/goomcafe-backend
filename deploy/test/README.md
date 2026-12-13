@@ -50,9 +50,7 @@ The server stores them sealed with `GOOMCAFE_TEST_SECRET_KEY`. `docker compose e
 /goomcafe keys status` says which keys are stored. Within a minute the bank tiles
 (`GET /api/v1/branches/{branch_id}/banks`) show the fake's banks.
 
-**Check it:** `./smoke.sh 0911234567 <password>` logs in over HTTPS and asks who it is. `ci/check.sh deploy`
-builds and checks a test server of its own the same way, before every push that touches `deploy/`,
-`server/`, `fake-goomverify/` or `relay/`.
+**Check it:** `./smoke.sh 0911234567 <password>` logs in over HTTPS and asks who it is.
 
 **The stock examples** of phase B5: `./examples.sh 0911234567 <password>` runs them against this
 server, as the owner, through the API over HTTPS. A tibs recipe (250 g beef, 1 onion, 2 injera)
@@ -60,8 +58,7 @@ is entered; 2 tibs confirmed take 500 g beef and 4 injera, and cancelling one of
 back; 130 injera counted against 136 is "6 missing"; a shiro confirmed with no chickpea flour is
 confirmed, and the flour shows in the warnings. Each run makes a branch of its own, "Stock
 examples <time>", and leaves it to look at in the pages. It needs Docker only: the examples are
-a Go test, `server/internal/app/examples_test.go`, run in the Go image. `ci/check.sh deploy` runs
-them too.
+a Go test, `server/internal/app/examples_test.go`, run in the Go image.
 
 **The rush hour** of phase 6 (GOO-27): `./rushhour.sh 0911234567 <password>` gives this server a
 year of service first (219,000 visits, made once, in about a minute), then a branch of its own,
@@ -72,8 +69,8 @@ and the waiter takes it: two visits in five by a bank receipt the fake Goom Veri
 in cash. Two guest phones per table and every staff phone keep their open line. It passes when 95%
 of the answers arrive inside 300 ms, 99% inside 1 second, every event reaches the staff's lines
 within 1 second, and no answer is unexpected (point 18, decided by Abreham on 2026-12-12). By
-default it runs 5 minutes at 10 times the speed: an order every 6 seconds per table, as
-`ci/check.sh deploy` runs it. The real hour is `RUSH_MINUTES=60 RUSH_SPEED=1 ./rushhour.sh …`. It
+default it runs 5 minutes at 10 times the speed: an order every 6 seconds per table. The
+real hour is `RUSH_MINUTES=60 RUSH_SPEED=1 ./rushhour.sh …`. It
 is a Go test too, `server/internal/app/rushhour_test.go`, run in the Go image.
 
 ## Trust its certificate

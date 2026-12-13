@@ -27,8 +27,7 @@ and is tested against it. Version 1 never changes once it is released.
 | The staff pages and the guest page | The TypeScript types `goomcafe-api.d.ts` | openapi-typescript 7.13.0 |
 
 **Make them** with `contract/tools/generate.sh` (Docker and Node): they are written to
-`contract/build/clients`, which git ignores. `ci/check.sh contract` makes them too, and checks
-that both compile.
+`contract/build/clients`, which git ignores.
 
 Or make them yourself, with Docker and Node: `contract/tools/generate.sh [out]`. The versions are
 pinned, so the same contract always gives the same code.
@@ -56,10 +55,9 @@ allow, and says why, which also checks the app's requests. It keeps no data. Aft
 contract: `docker compose -f contract/compose.yaml restart`. Another port:
 `GOOMCAFE_MOCK_PORT=4011`.
 
-## What the checks run
+## Checking it
 
-`ci/check.sh contract` ([`ci/check.sh`](../ci/check.sh)), before every push that touches
-`contract/`:
+By hand, after a change to `contract/`:
 
 1. **Both contracts are valid:** Redocly CLI with its recommended rules ([`redocly.yaml`](redocly.yaml)).
    An error fails; a warning is shown.

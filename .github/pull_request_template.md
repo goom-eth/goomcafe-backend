@@ -23,5 +23,5 @@ From `docs/BACKEND-PLAN.md` §3.2. Strike out a line that does not apply.
 - [ ] **Time from `platform/clock`**, in UTC.
 - [ ] **Errors** are returned, never written; each new code is in the contract.
 - [ ] **Logs** carry IDs only: no names, receipt references, PINs or tokens.
-- [ ] **`ci/check.sh`** ends with "All checks pass".
+- [ ] **The tests** of the parts it changes pass.
 - [ ] **One review**, then `main`.

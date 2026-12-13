@@ -2,7 +2,7 @@
 
 Every route of the server, checked against the rules of the backend plan (section 3.3) and its
 guarantees (section 3.1), on 2026-12-12. **The pass verifies; it does not hunt:** each check below
-is a test that runs with every change (`ci/check.sh`), so a route added with a mistake fails on the
+is a test of the server's (`go test ./...`), so a route added with a mistake fails on the
 day it is added. `TestTheSecurityChecklistNamesEveryRoute` fails until a new route has its row here.
 
 ## What is checked, and what proves it
@@ -17,7 +17,7 @@ day it is added. `TestTheSecurityChecklistNamesEveryRoute` fails until a new rou
 | **Payment checks** | 4 a minute per waiter, 6 at once. | `payments` tests |
 | **Logins** | Wrong logins wait after 5 per login or 20 per address, from 1 second doubling to 15 minutes. | `auth` tests |
 | **Size limits** | Every JSON body is read through `httpx`, at most 1 MiB, unknown fields refused; a photo at most `photos.MaxBytes`, only JPEG, PNG or WebP. No handler reads a body another way. | `httpx` and `menus` tests; a search of the code (no `r.Body` outside `httpx` and the photo reader) |
-| **Secrets** | The partner key and the buzz key are stored sealed and never leave the server (rule 8). No answer holds the partner key or a password's or PIN's bcrypt hash, whoever asks. | `TestSettingUpACafe` checks every answer of the scenario; `ci/check.sh deploy` checks the keys are not in the database in plain text; `logx` tests (guarantee 5) |
+| **Secrets** | The partner key and the buzz key are stored sealed and never leave the server (rule 8). No answer holds the partner key or a password's or PIN's bcrypt hash, whoever asks. | `TestSettingUpACafe` checks every answer of the scenario; `TestTheDatabaseHoldsNoKeyInPlainText` (package `keys`) checks the keys are not in the database in plain text; `logx` tests (guarantee 5) |
 | **A trace** | Every change at `manager` or `owner` leaves an audit entry by its caller (guarantee 4). | `everyChangeLeftATrace` in `TestSettingUpACafe` |
 
 ### The walk (guarantee 3)

@@ -120,7 +120,7 @@ services:
 
 # A fixed range, so that Caddy has a fixed address the server can trust.
 # GOOMCAFE_TEST_SUBNET and GOOMCAFE_TEST_CADDY_IP move both, together, when
-# the range is taken on this machine (ci/check.sh does).
+# the range is taken on this machine.
 networks:
   default:
     ipam:
