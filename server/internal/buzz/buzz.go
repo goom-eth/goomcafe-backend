@@ -56,7 +56,8 @@ const maxToken = 4096
 
 // Sender takes a buzz to one phone: the relay, or a stand-in in tests.
 type Sender interface {
-	Send(ctx context.Context, token, text string) error
+	// Send sends text, and data for the app to show it by: see [Data].
+	Send(ctx context.Context, token, text string, data map[string]string) error
 }
 
 // Buzzes serves the buzz routes, and makes and sends the buzzes.

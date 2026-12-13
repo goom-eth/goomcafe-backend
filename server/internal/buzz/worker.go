@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -192,6 +193,7 @@ func (b *Buzzes) sendTo(ctx context.Context, q *buzzdb.Queries, list []buzzdb.Wa
 	}
 	var late, due []int64
 	var texts []string
+	var last buzzdb.WaitingBuzzesRow
 	for _, w := range list {
 		if now.Sub(w.At) > tooOld {
 			late = append(late, w.ID)
@@ -199,6 +201,7 @@ func (b *Buzzes) sendTo(ctx context.Context, q *buzzdb.Queries, list []buzzdb.Wa
 		}
 		due = append(due, w.ID)
 		texts = append(texts, w.Text)
+		last = w
 	}
 	if len(late) > 0 {
 		b.log.LogAttrs(ctx, slog.LevelWarn, "buzzes too old to send",
@@ -210,17 +213,45 @@ func (b *Buzzes) sendTo(ctx context.Context, q *buzzdb.Queries, list []buzzdb.Wa
 	if len(due) == 0 {
 		return nil
 	}
-	outcome, err := b.deliver(ctx, q, staff, texts)
+	outcome, err := b.deliver(ctx, q, staff, texts, Data(last, len(texts)))
 	if err != nil {
 		return err
 	}
 	return q.Done(ctx, buzzdb.DoneParams{SentAt: now, Outcome: outcome, Ids: due})
 }
 
+// Data is what a buzz tells the app, besides its text, so that the app shows
+// it as it shows the same event from its open line (GOO-39, 13 Dec 2026):
+// in the waiter's language, under the app's own sound, and opening the table
+// when tapped. All of it is the event's that the open line sends too:
+//
+//	event_id    the event's number, as the open line's id: the app shows an
+//	            event once, whichever way it came first
+//	kind        new_order, extra_order, called, bill_please or all_waiters
+//	table_id    the table, and its name ("T7")
+//	table_name
+//	count       how many buzzes this one is, after a minute's wait ("3 new
+//	            things"); the rest are of the last one
+//
+// No names and no amounts. Nil when the event is no longer kept, or is one
+// the open line does not buzz for: the app shows the text.
+func Data(w buzzdb.WaitingBuzzesRow, count int) map[string]string {
+	if w.WaiterKind == nil || *w.WaiterKind == "changed" || w.TableID == nil || w.TableName == nil {
+		return nil
+	}
+	return map[string]string{
+		"event_id":   strconv.FormatInt(w.EventID, 10),
+		"kind":       *w.WaiterKind,
+		"table_id":   w.TableID.String(),
+		"table_name": *w.TableName,
+		"count":      strconv.Itoa(count),
+	}
+}
+
 // deliver sends one buzz for the texts to the person's phone, and returns
 // the outcome. Only a database error is an error: a relay that fails is an
 // outcome, logged.
-func (b *Buzzes) deliver(ctx context.Context, q *buzzdb.Queries, staff uuid.UUID, texts []string) (string, error) {
+func (b *Buzzes) deliver(ctx context.Context, q *buzzdb.Queries, staff uuid.UUID, texts []string, data map[string]string) (string, error) {
 	token, err := q.PushToken(ctx, staff)
 	if db.IsNoRows(err) {
 		return "no_phone", nil
@@ -234,7 +265,7 @@ func (b *Buzzes) deliver(ctx context.Context, q *buzzdb.Queries, staff uuid.UUID
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	if err := b.sender.Send(sendCtx, token, text); err != nil {
+	if err := b.sender.Send(sendCtx, token, text, data); err != nil {
 		if errors.Is(err, ErrTokenGone) {
 			// Not sent again to a token Google has dropped: the phone has
 			// none until the app gives a new one.

@@ -314,27 +314,35 @@ func (q *Queries) WaiterSetting(ctx context.Context, id uuid.UUID) (WaiterSettin
 
 const waitingBuzzes = `-- name: WaitingBuzzes :many
 
-SELECT b.id, b.staff_id, b.text, b.at,
+SELECT b.id, b.staff_id, b.text, b.at, b.event_id,
        coalesce((SELECT max(s.sent_at) FROM buzzes s WHERE s.staff_id = b.staff_id AND s.outcome IN ('sent', 'failed')),
-                'epoch')::timestamptz AS last_sent
+                'epoch')::timestamptz AS last_sent,
+       e.waiter_kind, e.table_id, t.name AS table_name
 FROM buzzes b
+LEFT JOIN events e ON e.id = b.event_id
+LEFT JOIN tables t ON t.id = e.table_id
 WHERE b.sent_at IS NULL
 ORDER BY b.staff_id, b.id
 FOR UPDATE OF b SKIP LOCKED
 `
 
 type WaitingBuzzesRow struct {
-	ID       int64
-	StaffID  uuid.UUID
-	Text     string
-	At       time.Time
-	LastSent time.Time
+	ID         int64
+	StaffID    uuid.UUID
+	Text       string
+	At         time.Time
+	EventID    int64
+	LastSent   time.Time
+	WaiterKind *string
+	TableID    *uuid.UUID
+	TableName  *string
 }
 
 // --- Sending ----------------------------------------------------------------------------------
 // The buzzes not sent yet, by person, with when the person's last one was
 // sent (the epoch, for never). A second server skips what the first is
-// sending.
+// sending. With each, what the app needs to show it as its open line would:
+// the event's number and the app's kind of it, and its table.
 func (q *Queries) WaitingBuzzes(ctx context.Context) ([]WaitingBuzzesRow, error) {
 	rows, err := q.db.Query(ctx, waitingBuzzes)
 	if err != nil {
@@ -349,7 +357,11 @@ func (q *Queries) WaitingBuzzes(ctx context.Context) ([]WaitingBuzzesRow, error)
 			&i.StaffID,
 			&i.Text,
 			&i.At,
+			&i.EventID,
 			&i.LastSent,
+			&i.WaiterKind,
+			&i.TableID,
+			&i.TableName,
 		); err != nil {
 			return nil, err
 		}

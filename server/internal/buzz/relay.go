@@ -33,18 +33,20 @@ func NewRelay(url string, key func(context.Context) (logx.Secret, error)) *Relay
 }
 
 type relayBuzz struct {
-	Token string `json:"token"`
-	Text  string `json:"text"`
+	Token string            `json:"token"`
+	Text  string            `json:"text"`
+	Data  map[string]string `json:"data,omitempty"`
 }
 
 // Send hands one buzz to the relay. The relay answers 202 once Google took
-// it.
-func (r *Relay) Send(ctx context.Context, token, text string) error {
+// it. With data, Google sends the app a data message, which the app shows
+// itself; without, a notification (relay/README.md).
+func (r *Relay) Send(ctx context.Context, token, text string, data map[string]string) error {
 	key, err := r.key(ctx)
 	if err != nil {
 		return fmt.Errorf(`the buzz key ("goomcafe keys set buzz"): %w`, err)
 	}
-	body, err := json.Marshal(relayBuzz{Token: token, Text: text})
+	body, err := json.Marshal(relayBuzz{Token: token, Text: text, Data: data})
 	if err != nil {
 		return err
 	}

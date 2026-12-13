@@ -35,6 +35,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strings"
 )
 
@@ -43,15 +44,39 @@ const (
 	maxToken = 4096
 	maxText  = 200
 	maxBody  = 8 << 10
+	// A buzz's data: a few short pairs (GOO-39).
+	maxData      = 8
+	maxDataValue = 200
 )
+
+// dataKey is a key a buzz's data may have: short and lower case. Not one
+// Google keeps for itself, nor "text", which the relay adds.
+var dataKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+var reservedKeys = map[string]bool{"from": true, "notification": true, "message_type": true, "collapse_key": true, "text": true}
+
+func validData(data map[string]string) bool {
+	if len(data) > maxData {
+		return false
+	}
+	for k, v := range data {
+		if !dataKey.MatchString(k) || reservedKeys[k] || strings.HasPrefix(k, "google") || strings.HasPrefix(k, "gcm") ||
+			v == "" || len(v) > maxDataValue {
+			return false
+		}
+	}
+	return true
+}
 
 // ErrUnregistered is a token Google no longer knows: the app was removed,
 // or gave a new token.
 var ErrUnregistered = errors.New("the token is no longer a phone's")
 
-// Sender hands a buzz to Google, or stands in for it.
+// Sender hands a buzz to Google, or stands in for it. With data, the phone
+// gets a data message, which the app shows itself; without, a notification
+// with the text.
 type Sender interface {
-	Send(ctx context.Context, token, text string) error
+	Send(ctx context.Context, token, text string, data map[string]string) error
 }
 
 // Cafe is one cafe the relay serves.
@@ -120,8 +145,9 @@ func KeySHA256(key string) string {
 }
 
 type buzz struct {
-	Token string `json:"token"`
-	Text  string `json:"text"`
+	Token string            `json:"token"`
+	Text  string            `json:"text"`
+	Data  map[string]string `json:"data"`
 }
 
 func (r *Relay) buzz(w http.ResponseWriter, req *http.Request) {
@@ -133,11 +159,12 @@ func (r *Relay) buzz(w http.ResponseWriter, req *http.Request) {
 	var b buzz
 	dec := json.NewDecoder(io.LimitReader(req.Body, maxBody))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&b); err != nil || b.Token == "" || len(b.Token) > maxToken || b.Text == "" || len(b.Text) > maxText {
-		r.answer(w, req, c.name, http.StatusBadRequest, "A buzz is {\"token\", \"text\"}.")
+	if err := dec.Decode(&b); err != nil || b.Token == "" || len(b.Token) > maxToken || b.Text == "" || len(b.Text) > maxText ||
+		!validData(b.Data) {
+		r.answer(w, req, c.name, http.StatusBadRequest, "A buzz is {\"token\", \"text\"}, and may have \"data\": a few short pairs.")
 		return
 	}
-	switch err := r.sender.Send(req.Context(), b.Token, b.Text); {
+	switch err := r.sender.Send(req.Context(), b.Token, b.Text, b.Data); {
 	case err == nil:
 		r.answer(w, req, c.name, http.StatusAccepted, "")
 	case errors.Is(err, ErrUnregistered):
@@ -216,9 +243,9 @@ type LogSender struct {
 	Log *slog.Logger
 }
 
-func (s LogSender) Send(ctx context.Context, token, text string) error {
+func (s LogSender) Send(ctx context.Context, token, text string, data map[string]string) error {
 	sum := sha256.Sum256([]byte(token))
 	s.Log.LogAttrs(ctx, slog.LevelInfo, "a buzz, not sent: the stand-in sender",
-		slog.String("phone", hex.EncodeToString(sum[:4])), slog.String("text", text))
+		slog.String("phone", hex.EncodeToString(sum[:4])), slog.String("text", text), slog.Any("data", data))
 	return nil
 }

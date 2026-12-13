@@ -81,11 +81,15 @@ INSERT INTO buzzes (staff_id, event_id, text, at) VALUES (@staff_id, @event_id, 
 -- name: WaitingBuzzes :many
 -- The buzzes not sent yet, by person, with when the person's last one was
 -- sent (the epoch, for never). A second server skips what the first is
--- sending.
-SELECT b.id, b.staff_id, b.text, b.at,
+-- sending. With each, what the app needs to show it as its open line would:
+-- the event's number and the app's kind of it, and its table.
+SELECT b.id, b.staff_id, b.text, b.at, b.event_id,
        coalesce((SELECT max(s.sent_at) FROM buzzes s WHERE s.staff_id = b.staff_id AND s.outcome IN ('sent', 'failed')),
-                'epoch')::timestamptz AS last_sent
+                'epoch')::timestamptz AS last_sent,
+       e.waiter_kind, e.table_id, t.name AS table_name
 FROM buzzes b
+LEFT JOIN events e ON e.id = b.event_id
+LEFT JOIN tables t ON t.id = e.table_id
 WHERE b.sent_at IS NULL
 ORDER BY b.staff_id, b.id
 FOR UPDATE OF b SKIP LOCKED;

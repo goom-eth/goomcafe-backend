@@ -86,28 +86,41 @@ func NewFCM(keyFile []byte) (*FCM, error) {
 
 type fcmMessage struct {
 	Message struct {
-		Token        string `json:"token"`
-		Notification struct {
-			Title string `json:"title"`
-			Body  string `json:"body"`
-		} `json:"notification"`
-		Android struct {
+		Token        string            `json:"token"`
+		Notification *fcmNotification  `json:"notification,omitempty"`
+		Data         map[string]string `json:"data,omitempty"`
+		Android      struct {
 			Priority string `json:"priority"`
 		} `json:"android"`
 	} `json:"message"`
 }
 
-// Send hands one buzz to FCM: a notification titled "Goom Cafe", sent at
-// high priority so that it wakes a locked phone.
-func (f *FCM) Send(ctx context.Context, token, text string) error {
+type fcmNotification struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+// Send hands one buzz to FCM, at high priority so that it wakes a locked
+// phone. With data, a data message: the app shows the buzz itself, in the
+// waiter's language and with its own sound, once even when its open line
+// brought the same event (GOO-39); the text goes with it as "text". Without,
+// a notification titled "Goom Cafe", as before data.
+func (f *FCM) Send(ctx context.Context, token, text string, data map[string]string) error {
 	access, err := f.accessToken(ctx)
 	if err != nil {
 		return err
 	}
 	var m fcmMessage
 	m.Message.Token = token
-	m.Message.Notification.Title = "Goom Cafe"
-	m.Message.Notification.Body = text
+	if len(data) > 0 {
+		m.Message.Data = make(map[string]string, len(data)+1)
+		for k, v := range data {
+			m.Message.Data[k] = v
+		}
+		m.Message.Data["text"] = text
+	} else {
+		m.Message.Notification = &fcmNotification{Title: "Goom Cafe", Body: text}
+	}
 	m.Message.Android.Priority = "HIGH"
 	body, err := json.Marshal(m)
 	if err != nil {

@@ -38,13 +38,13 @@ func TestGoogleForReal(t *testing.T) {
 	}
 	t.Logf("Google gave project %s's service account an access token", f.project)
 
-	if err := f.Send(ctx, "a-made-up-token-of-no-phone", "Goom Cafe test"); !errors.Is(err, ErrUnregistered) {
+	if err := f.Send(ctx, "a-made-up-token-of-no-phone", "Goom Cafe test", nil); !errors.Is(err, ErrUnregistered) {
 		t.Fatalf("a made-up token: %v, not ErrUnregistered", err)
 	}
 	t.Log("Google took the message, and refused the made-up token as no phone's")
 
 	if phone := os.Getenv("RELAY_TEST_PHONE_TOKEN"); phone != "" {
-		if err := f.Send(ctx, phone, "Goom Cafe test: a buzz from the relay"); err != nil {
+		if err := f.Send(ctx, phone, "Goom Cafe test: a buzz from the relay", nil); err != nil {
 			t.Fatalf("to the phone: %v", err)
 		}
 		t.Log("Google took a buzz for the phone: it should show now")
