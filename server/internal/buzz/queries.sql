@@ -22,6 +22,10 @@ WHERE id = @device_id AND staff_id = @staff_id AND removed_at IS NULL;
 UPDATE staff_devices SET push_token = NULL
 WHERE push_token = @token::text AND id <> @device_id;
 
+-- name: DropPushToken :exec
+-- Google no longer knows the token (the relay's 410): no phone keeps it.
+UPDATE staff_devices SET push_token = NULL WHERE push_token = @token::text;
+
 -- --- Reading the events ------------------------------------------------------------------
 
 -- name: LockCursor :one

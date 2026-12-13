@@ -60,12 +60,40 @@ token.
 
 ## Sending to a real phone (GOO-39)
 
-1. In our Google project, enable the Firebase Cloud Messaging API, and make a service
-   account key with the role "Firebase Cloud Messaging API Admin".
-2. Start the relay with `RELAY_SENDER=fcm`, `RELAY_GOOGLE_KEY_FILE`, and `RELAY_CAFES`
-   naming the test server's key and address.
-3. On the waiter app, log in, give the token (`PUT /api/v1/me/push-token`), lock the
-   phone, and have a guest order at one of the waiter's tables.
+**Google's side is set up.** The Firebase project is `goom-cafe` (on the company's Google
+account), with the Firebase Cloud Messaging API (V1) enabled and both Android apps registered:
+`et.goomcafe.app` and `et.goomcafe.app.dev`. The relay's key belongs to the service account
+`goom-cafe-relay@goom-cafe.iam.gserviceaccount.com`, whose only role is "Firebase Cloud
+Messaging API Admin". The key file is kept off git and out of chat; whoever runs the relay gets
+it from Abreham. If it leaks, delete that key in Google Cloud (IAM → Service accounts →
+goom-cafe-relay → Keys) and make a new one.
 
-FCM sends a notification titled "Goom Cafe" at high priority, which wakes a locked
-Android phone. The app chooses how it sounds.
+**Check the key against Google**, with no phone:
+
+```
+cd relay
+RELAY_TEST_GOOGLE_KEY_FILE=/path/to/key.json go test -run TestGoogleForReal -v ./buzzrelay
+```
+
+It gets an access token and sends to a made-up token, which Google must refuse as no phone's.
+With `RELAY_TEST_PHONE_TOKEN` set to a real phone's token it also buzzes that phone. Without
+the key file the test is skipped.
+
+**On the test server**, the relay sends through Google with `compose.google.yaml`
+([deploy/test](../deploy/test/README.md#buzzes-to-a-locked-phone)). Then, on the waiter app: log
+in, so that the app gives its token (`PUT /api/v1/me/push-token`); lock the phone; have a guest
+order at one of the waiter's tables.
+
+FCM sends a notification titled "Goom Cafe" at high priority, which wakes a locked Android phone.
+The app chooses how it sounds. Phones without Google Play services (Huawei) get no push: they
+see buzzes only while the app is open.
+
+**A dead token.** Google answers 404 or `UNREGISTERED` for a token no phone has any more (the
+app was removed, or its data cleared), and 400 naming the registration token for one that was
+never a phone's. The relay answers 410 to all three. The server then drops that token from the
+waiter's phone, logs it, and sends that waiter nothing more until the app gives a new token, which
+it does at its next sign-in. Any other 400 is the relay's own mistake: it answers 502, and the
+token is kept.
+
+**On Linux**, the key file must be readable by the relay's user (the image runs as nonroot,
+65532): `chmod 0444` on a file only root can reach, or a Docker secret.

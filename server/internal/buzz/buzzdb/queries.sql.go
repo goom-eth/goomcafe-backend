@@ -102,6 +102,16 @@ func (q *Queries) Done(ctx context.Context, arg DoneParams) error {
 	return err
 }
 
+const dropPushToken = `-- name: DropPushToken :exec
+UPDATE staff_devices SET push_token = NULL WHERE push_token = $1::text
+`
+
+// Google no longer knows the token (the relay's 410): no phone keeps it.
+func (q *Queries) DropPushToken(ctx context.Context, token string) error {
+	_, err := q.db.Exec(ctx, dropPushToken, token)
+	return err
+}
+
 const eventsAfter = `-- name: EventsAfter :many
 SELECT e.id, e.kind, e.at, e.branch_id, e.visit_id,
        t.number    AS table_number,

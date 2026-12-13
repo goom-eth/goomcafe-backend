@@ -2,6 +2,7 @@ package buzz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -234,6 +235,16 @@ func (b *Buzzes) deliver(ctx context.Context, q *buzzdb.Queries, staff uuid.UUID
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
 	if err := b.sender.Send(sendCtx, token, text); err != nil {
+		if errors.Is(err, ErrTokenGone) {
+			// Not sent again to a token Google has dropped: the phone has
+			// none until the app gives a new one.
+			if err := q.DropPushToken(ctx, token); err != nil {
+				return "", err
+			}
+			b.log.LogAttrs(ctx, slog.LevelWarn, "a phone's token is no longer valid: dropped until the app gives a new one",
+				slog.String("staff_id", staff.String()))
+			return "failed", nil
+		}
 		b.log.LogAttrs(ctx, slog.LevelError, "a buzz failed",
 			slog.String("staff_id", staff.String()), slog.Int("buzzes", len(texts)), slog.String("error", err.Error()))
 		return "failed", nil

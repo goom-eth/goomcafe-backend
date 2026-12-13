@@ -38,6 +38,7 @@ type phones struct {
 	mu   sync.Mutex
 	got  []string // "token: text"
 	down bool
+	gone map[string]bool // tokens Google no longer knows
 }
 
 func (p *phones) Send(_ context.Context, token, text string) error {
@@ -45,6 +46,9 @@ func (p *phones) Send(_ context.Context, token, text string) error {
 	defer p.mu.Unlock()
 	if p.down {
 		return errors.New("the relay answered 503")
+	}
+	if p.gone[token] {
+		return buzz.ErrTokenGone
 	}
 	p.got = append(p.got, token+": "+text)
 	return nil
@@ -431,6 +435,43 @@ func TestWhenABuzzCannotGo(t *testing.T) {
 	}
 }
 
+// A token Google no longer knows (the relay's 410) is dropped: the next
+// buzzes find no phone, until the app gives its token again.
+func TestATokenGoogleDropped(t *testing.T) {
+	c := newCafe(t)
+	c.phones.gone = map[string]bool{"tok-abel": true}
+	c.happen("request.opened", 2, c.request("bill", 2))
+	c.run()
+	if got := c.outcomes(); !reflect.DeepEqual(got, []string{"failed"}) {
+		t.Errorf("to a dropped token: %v", got)
+	}
+	var tok *string
+	if err := c.db.QueryRow(context.Background(), `SELECT push_token FROM staff_devices WHERE id = $1`, c.abelPhone).Scan(&tok); err != nil {
+		t.Fatal(err)
+	}
+	if tok != nil {
+		t.Errorf("Abel's phone keeps the dropped token %q", *tok)
+	}
+
+	c.clock.Advance(61 * time.Second)
+	c.happen("request.opened", 2, c.request("call", 2))
+	c.run()
+	if got := c.outcomes(); !reflect.DeepEqual(got, []string{"failed", "no_phone"}) {
+		t.Errorf("after the token was dropped: %v", got)
+	}
+
+	// The app signs in again and gives its new token.
+	if a := c.do(c.abel, "PUT", "/me/push-token", map[string]string{"token": "tok-abel-2"}); a.status != 204 {
+		t.Fatalf("PUT: %d %s", a.status, a.body)
+	}
+	c.clock.Advance(61 * time.Second)
+	c.happen("request.opened", 2, c.request("call", 2))
+	c.run()
+	if got := c.phones.take(); len(got) != 1 || !strings.HasPrefix(got[0], "tok-abel-2: ") {
+		t.Errorf("to the new token: %q", got)
+	}
+}
+
 // --- The routes ---------------------------------------------------------------------------------
 
 type answer struct {
@@ -591,6 +632,11 @@ func TestTheRelay(t *testing.T) {
 	stored = key + "-new"
 	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling"); err != nil || got.auth != "Bearer "+key+"-new" {
 		t.Errorf("after a new key: err %v, sent with another key", err)
+	}
+
+	status = http.StatusGone
+	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling"); !errors.Is(err, buzz.ErrTokenGone) {
+		t.Errorf("410: %v, not ErrTokenGone", err)
 	}
 
 	status = http.StatusUnauthorized

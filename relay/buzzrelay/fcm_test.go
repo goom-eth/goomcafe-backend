@@ -148,6 +148,14 @@ func TestFCM(t *testing.T) {
 	if err := f.Send(ctx, "tok-old", "Table 7: new order"); !errors.Is(err, ErrUnregistered) {
 		t.Errorf("an unknown token: %v", err)
 	}
+	g.answer, g.reply = 400, `{"error":{"code":400,"message":"The registration token is not a valid FCM registration token","status":"INVALID_ARGUMENT"}}`
+	if err := f.Send(ctx, "not-a-token", "Table 7: new order"); !errors.Is(err, ErrUnregistered) {
+		t.Errorf("not a token at all: %v", err)
+	}
+	g.answer, g.reply = 400, `{"error":{"code":400,"message":"Invalid JSON payload received.","status":"INVALID_ARGUMENT"}}`
+	if err := f.Send(ctx, "tok-dawit", "Table 7: new order"); err == nil || errors.Is(err, ErrUnregistered) {
+		t.Errorf("a message of ours Google refuses: %v", err)
+	}
 	g.answer, g.reply = 503, ""
 	if err := f.Send(ctx, "tok-dawit", "Table 7: new order"); err == nil || errors.Is(err, ErrUnregistered) {
 		t.Errorf("Google down: %v", err)

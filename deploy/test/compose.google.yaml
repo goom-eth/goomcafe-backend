@@ -1,0 +1,23 @@
+# The buzz relay sending through Google (Firebase Cloud Messaging), so that a
+# waiter's locked phone buzzes. Only with our Google project's service account
+# key (relay/README.md), which is never in git:
+#
+#   GOOMCAFE_TEST_GOOGLE_KEY_FILE=C:/keys/goom-cafe-relay.json \
+#     docker compose -f compose.yaml -f compose.google.yaml up -d --wait
+#
+# The relay knows one cafe: this test server, with the development buzz key
+# (README.md, "The two keys"), from this project's own network only. The
+# relay has no port outside it.
+services:
+  relay:
+    environment:
+      RELAY_SENDER: fcm
+      RELAY_GOOGLE_KEY_FILE: /run/secrets/google-key
+      RELAY_CAFES: >-
+        [{"name": "test", "key_sha256": "0ea28c26d8526405379e1241d1fae89fe1f5e1d97937aae3ccb8f81881c77cff",
+        "from": ["${GOOMCAFE_TEST_SUBNET:-172.29.68.0/24}"]}]
+    secrets: [google-key]
+
+secrets:
+  google-key:
+    file: ${GOOMCAFE_TEST_GOOGLE_KEY_FILE:?the service account key file of our Google project (relay/README.md)}

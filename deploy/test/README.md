@@ -8,7 +8,7 @@ later (below).
 |---|---|
 | The Go core, behind Caddy | `https://localhost:8443` (the API at `/api/v1`, and `/healthz`, `/readyz`) |
 | The fake Goom Verify's switches | `http://127.0.0.1:8090/_fake/…` ([its README](../../fake-goomverify/README.md)) |
-| The buzz relay | Inside the project only. It logs each buzz and sends nothing (`docker compose logs relay`); [its README](../../relay/README.md) says how to send to a real phone |
+| The buzz relay | Inside the project only. It logs each buzz and sends nothing (`docker compose logs relay`), unless it is [started with Google](#buzzes-to-a-locked-phone) |
 | PostgreSQL 16 | Inside the project only |
 
 The staff pages and the guest page are not built yet. When they are, the core serves them (B2's
@@ -107,6 +107,27 @@ to `127.0.0.1` afterwards.
 A browser on the phone can use HTTPS instead: `GOOMCAFE_TEST_BIND=0.0.0.0` and
 `GOOMCAFE_TEST_HOST=192.168.1.20`, and the phone trusts the root above (Android: Settings →
 Security → Encryption & credentials → Install a certificate → CA certificate).
+
+## Buzzes to a locked phone
+
+By default the relay logs each buzz and sends nothing. To have it send through Google (Firebase),
+put the relay's Google key file somewhere outside the repository (Abreham has it), and in `.env`:
+
+```
+GOOMCAFE_TEST_GOOGLE_KEY_FILE=C:/keys/goom-cafe-relay.json
+```
+
+Then start with both files:
+
+```
+docker compose -f compose.yaml -f compose.google.yaml up -d --wait
+```
+
+The relay then knows only the test server's key, from this project's network. The phone must run
+an app build with Firebase, and give its token after sign-in. `docker compose logs relay` shows
+each buzz's status (202 sent, 410 a token Google does not know). The [relay's
+README](../../relay/README.md#sending-to-a-real-phone-goo-39) says more. Without
+`compose.google.yaml`, the next `up` goes back to logging.
 
 ## Every day
 

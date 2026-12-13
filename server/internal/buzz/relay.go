@@ -4,12 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 
 	"goomcafe.et/server/internal/platform/logx"
 )
+
+// ErrTokenGone is the relay's 410: Google says the token is no longer a
+// phone's (the app was removed, or gave a new one). The app gives its token
+// again when it signs in.
+var ErrTokenGone = errors.New("the relay answered 410: the phone's token is no longer valid")
 
 // Relay sends buzzes through the buzz relay (relay/README.md): POST
 // /v1/buzzes, with the cafe's buzz key. It never puts the token or the key
@@ -54,6 +60,9 @@ func (r *Relay) Send(ctx context.Context, token, text string) error {
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode == http.StatusGone {
+		return ErrTokenGone
+	}
 	if resp.StatusCode != http.StatusAccepted {
 		return fmt.Errorf("the relay answered %d", resp.StatusCode)
 	}

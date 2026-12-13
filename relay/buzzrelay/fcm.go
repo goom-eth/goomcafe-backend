@@ -129,8 +129,10 @@ func (f *FCM) Send(ctx context.Context, token, text string) error {
 		return nil
 	}
 	// A token Google no longer knows: 404 UNREGISTERED, or a token that is
-	// not one at all.
-	if resp.StatusCode == http.StatusNotFound || strings.Contains(string(raw), "UNREGISTERED") {
+	// not one at all: 400 INVALID_ARGUMENT, "The registration token is not a
+	// valid FCM registration token". Another 400 is a fault of ours.
+	if resp.StatusCode == http.StatusNotFound || strings.Contains(string(raw), "UNREGISTERED") ||
+		(resp.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(string(raw)), "registration token")) {
 		return ErrUnregistered
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
