@@ -712,6 +712,8 @@ func TestAnOrderMustBeOnTheMenu(t *testing.T) {
 
 func TestAManagerCancelsAConfirmedItem(t *testing.T) {
 	c := newCafe(t)
+	b := bills{}
+	c.svc.UseBills(b)
 	var o service.Order
 	c.as(c.dawit, "POST", "/tables/"+c.table[1].String()+"/orders", order(line(c.tibs, 1, nil), line(c.macchiato, 2, &c.small)), 201).decode(&o)
 	path := "/order-items/" + o.Items[0].ID.String() + "/cancel"
@@ -721,6 +723,14 @@ func TestAManagerCancelsAConfirmedItem(t *testing.T) {
 	if a := c.send(c.sara, nil, "POST", path, map[string]any{"reason": "  "}); a.status != 422 || a.fields()["reason"] != "required" {
 		t.Errorf("no reason: %d %s", a.status, a.body)
 	}
+
+	// What is paid stays paid (GOO-172): with less than the tibs left to
+	// pay, it is not cancelled.
+	b[*o.VisitID] = 48000 - 1
+	if a := c.send(c.sara, nil, "POST", path, map[string]any{"reason": "Wrong table"}); a.status != 409 || a.code() != "already_paid" {
+		t.Errorf("cancelling what is paid: %d %s", a.status, a.body)
+	}
+	b[*o.VisitID] = 48000
 
 	c.clock.Advance(10 * time.Minute)
 	mark := c.lastEvent()
@@ -771,6 +781,19 @@ func TestAManagerCancelsAConfirmedItem(t *testing.T) {
 	c.as(c.sara, "POST", part, map[string]any{"reason": "Both spilt", "quantity": 1}, 200).decode(&after)
 	if it := after.Items[1]; it.State != "cancelled" || it.Quantity != 1 || *it.CancelReason != "Both spilt" || after.TotalCents != 0 {
 		t.Errorf("the last one cancelled: %+v", after)
+	}
+
+	// A visit paid, or closed unpaid, keeps its bill.
+	var o2 service.Order
+	c.as(c.dawit, "POST", "/tables/"+c.table[3].String()+"/orders", order(line(c.tibs, 1, nil)), 201).decode(&o2)
+	if _, err := c.db.Exec(context.Background(),
+		`UPDATE table_visits SET state = 'closed_unpaid', closed_at = now(), closed_by = $2 WHERE id = $1`,
+		*o2.VisitID, c.sara.StaffID); err != nil {
+		t.Fatal(err)
+	}
+	closed := "/order-items/" + o2.Items[0].ID.String() + "/cancel"
+	if a := c.send(c.sara, nil, "POST", closed, map[string]any{"reason": "Late"}); a.status != 409 || a.code() != "visit_already_settled" {
+		t.Errorf("cancelling on a closed visit: %d %s", a.status, a.body)
 	}
 }
 

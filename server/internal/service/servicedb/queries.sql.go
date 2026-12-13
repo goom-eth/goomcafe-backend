@@ -1009,6 +1009,27 @@ func (q *Queries) HandleOrder(ctx context.Context, arg HandleOrderParams) (Order
 	return i, err
 }
 
+const itemTable = `-- name: ItemTable :one
+SELECT o.table_id, o.branch_id
+FROM order_items i
+JOIN orders o ON o.id = i.order_id
+WHERE i.id = $1
+`
+
+type ItemTableRow struct {
+	TableID  uuid.UUID
+	BranchID uuid.UUID
+}
+
+// The table and branch of an item's order, read before the table is
+// locked: a manager's cancel locks the table, then the item.
+func (q *Queries) ItemTable(ctx context.Context, id uuid.UUID) (ItemTableRow, error) {
+	row := q.db.QueryRow(ctx, itemTable, id)
+	var i ItemTableRow
+	err := row.Scan(&i.TableID, &i.BranchID)
+	return i, err
+}
+
 const keepHandledRequest = `-- name: KeepHandledRequest :exec
 UPDATE orders SET handled_request = $1::uuid WHERE id = $2
 `
@@ -1022,35 +1043,6 @@ type KeepHandledRequestParams struct {
 func (q *Queries) KeepHandledRequest(ctx context.Context, arg KeepHandledRequestParams) error {
 	_, err := q.db.Exec(ctx, keepHandledRequest, arg.Request, arg.ID)
 	return err
-}
-
-const lockItem = `-- name: LockItem :one
-SELECT i.id, i.order_id, i.state, i.quantity, o.branch_id
-FROM order_items i
-JOIN orders o ON o.id = i.order_id
-WHERE i.id = $1
-FOR UPDATE OF i
-`
-
-type LockItemRow struct {
-	ID       uuid.UUID
-	OrderID  uuid.UUID
-	State    string
-	Quantity int32
-	BranchID uuid.UUID
-}
-
-func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (LockItemRow, error) {
-	row := q.db.QueryRow(ctx, lockItem, id)
-	var i LockItemRow
-	err := row.Scan(
-		&i.ID,
-		&i.OrderID,
-		&i.State,
-		&i.Quantity,
-		&i.BranchID,
-	)
-	return i, err
 }
 
 const lockLine = `-- name: LockLine :one

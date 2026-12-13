@@ -37,17 +37,18 @@ walk at once: it was tried.
 
 ## Findings
 
-Filed in Linear, for GOO-41 to fix. None of them lets one branch reach another.
+Filed in Linear, and fixed under GOO-41 on 2026-12-13 (contract 0.19.0). None of them let one branch
+reach another.
 
 | # | Finding | Issue |
 |---|---|---|
-| 1 | **Stars from a photographed sticker.** Stars are one per phone (point 21), and opening a sticker is public. Someone with a photo of a sticker can open it with many phones while a visit is open, and give its waiter many stars, or many single stars, once it is paid. The limit of 120 a minute per address slows it, but does not stop it. | GOO-171 |
-| 2 | **A manager's cancel does not ask paying.** The waiter app's change of a line refuses one that would leave less owed than was paid, and settles a bill paid in part that comes to 0; a manager's cancel (`POST /order-items/{order_item_id}/cancel`) does neither, and sends no `bill.changed`. A visit can be left owing less than it paid, or owing 0 and still open. Not a leak: a money rule. | GOO-172 |
+| 1 | **Stars from a photographed sticker.** Stars are one per phone (point 21), and opening a sticker is public. Someone with a photo of a sticker can open it with many phones while a visit is open, and give its waiter many stars, or many single stars, once it is paid. The limit of 120 a minute per address slows it, but does not stop it. **Fixed:** only a phone that sent an order the waiter confirmed gives stars (`did_not_order`), decided by Abreham. | GOO-171 |
+| 2 | **A manager's cancel does not ask paying.** The waiter app's change of a line refuses one that would leave less owed than was paid, and settles a bill paid in part that comes to 0; a manager's cancel (`POST /order-items/{order_item_id}/cancel`) does neither, and sends no `bill.changed`. A visit can be left owing less than it paid, or owing 0 and still open. Not a leak: a money rule. **Fixed:** the cancel takes the table's lock and asks paying as the app's change does: `visit_already_settled`, `already_paid`, `bill.changed`, and a bill paid in part settled at 0. | GOO-172 |
 
 **Accepted, by design.** What a photographed sticker lets someone do from outside the cafe, while
 the table's visit is open: see that visit's orders and bill; send an order, which a waiter must
-confirm; call the waiter, up to the alert to every waiter; and, once it is paid, rate it (finding
-1). Each is limited as above, and a manager replaces an abused sticker
+confirm; and call the waiter, up to the alert to every waiter. Rating it is no longer among them
+(finding 1). Each is limited as above, and a manager replaces an abused sticker
 (`POST /tables/{table_id}/sticker`), after which the old photo opens nothing new.
 
 ## Every route

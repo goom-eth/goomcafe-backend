@@ -193,6 +193,27 @@ func (q *Queries) OwnConfirmedItem(ctx context.Context, arg OwnConfirmedItemPara
 	return column_1, err
 }
 
+const phoneOrdered = `-- name: PhoneOrdered :one
+SELECT EXISTS (
+    SELECT 1 FROM orders
+    WHERE visit_id = $1::uuid AND guest_device_id = $2::uuid AND state = 'confirmed'
+)::bool
+`
+
+type PhoneOrderedParams struct {
+	VisitID uuid.UUID
+	PhoneID uuid.UUID
+}
+
+// Whether the phone sent an order at the visit that the waiter confirmed:
+// only such a phone gives the visit stars (GOO-171).
+func (q *Queries) PhoneOrdered(ctx context.Context, arg PhoneOrderedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, phoneOrdered, arg.VisitID, arg.PhoneID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const phoneStars = `-- name: PhoneStars :one
 SELECT stars FROM ratings WHERE visit_id = $1::uuid AND guest_device_id = $2::uuid
 `

@@ -722,6 +722,45 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Error("table 8 is not settled at 0")
 	}
 
+	// --- A manager's cancel asks paying, as the app's change does (GOO-172) --
+	// Two large drinks by mouth at table 3, and 32 ETB paid in cash. Sara
+	// cancelling both would leave less than was paid; cancelling one leaves
+	// the bill paid: the payee is told, and the table is settled. Its bill
+	// then changes no more.
+	api.ok(dawitIn, "POST", "/tables/"+table[3]+"/by-mouth", map[string]any{"lines": []map[string]any{
+		{"item_id": drink.ID, "size_id": drink.Sizes[1].ID, "qty": 2},
+	}}, 204)
+	var three struct {
+		Visit struct {
+			ID string `json:"id"`
+		} `json:"visit"`
+		Orders []struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+		} `json:"orders"`
+	}
+	api.ok(dawitIn, "GET", "/tables/"+table[3]+"/service", nil, 200).decode(&three)
+	api.ok(dawitIn, "POST", "/visits/"+three.Visit.ID+"/payments", map[string]any{"client_id": uuid.NewString(), "kind": "cash", "amount_cents": 3200}, 201)
+	drinksItem := "/order-items/" + three.Orders[0].Items[0].ID + "/cancel"
+	if a := api.ok(sara, "POST", drinksItem, map[string]any{"reason": "Spilt"}, 409); a.field("code") != "already_paid" {
+		t.Errorf("both paid drinks, cancelled: %s", a.body)
+	}
+	api.ok(sara, "POST", drinksItem, map[string]any{"reason": "One was spilt", "quantity": 1}, 200)
+	var threeNow struct {
+		Visit *struct{} `json:"visit"`
+	}
+	if api.ok(dawitIn, "GET", "/tables/"+table[3]+"/service", nil, 200).decode(&threeNow); threeNow.Visit != nil {
+		t.Error("table 3 is not settled at 0 after the cancel")
+	}
+	var told int
+	if err := api.db.QueryRow(context.Background(), `SELECT count(*) FROM events WHERE kind = 'bill.changed' AND visit_id = $1`, three.Visit.ID).Scan(&told); err != nil || told == 0 {
+		t.Errorf("%d bill.changed after the cancel (%v)", told, err)
+	}
+	if a := api.ok(sara, "POST", drinksItem, map[string]any{"reason": "The other one"}, 409); a.field("code") != "visit_already_settled" {
+		t.Errorf("a cancel on a settled visit: %s", a.body)
+	}
+
 	// --- The waiter app pays tables 1 and 2 together (GOO-167) --------------
 	// Two large drinks at table 1 and one at table 2, from the app. Table 2
 	// is on table 1's list to pay with; they pay together. The till's bill
@@ -784,9 +823,9 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 
 	// --- The stock followed the orders (GOO-48) --------------------------------
-	// A large drink uses 18 g of coffee. Of the 16 confirmed, in 10 lines,
-	// Sara cancelled 2 and the app took 2 off at table 8, one at a time: 11
-	// are sold, 198 g. Nothing else sold has a recipe, and stock never
+	// A large drink uses 18 g of coffee. Of the 18 confirmed, in 11 lines,
+	// Sara cancelled 2, and 1 at table 3, and the app took 2 off at table 8,
+	// one at a time: 12 are sold, 216 g. Nothing else sold has a recipe, and stock never
 	// refused a sale.
 	var stockList struct {
 		Ingredients []struct {
@@ -800,7 +839,7 @@ func TestSettingUpACafe(t *testing.T) {
 	for _, g := range stockList.Ingredients {
 		stocks[g.Name] = g.Stock
 	}
-	if want := map[string]int{"Beef": 0, "Coffee": -198, "Injera": 0, "Onion": 0}; !reflect.DeepEqual(stocks, want) {
+	if want := map[string]int{"Beef": 0, "Coffee": -216, "Injera": 0, "Onion": 0}; !reflect.DeepEqual(stocks, want) {
 		t.Errorf("Bole's stock is %v, want %v", stocks, want)
 	}
 	var coffeeMoves struct {
@@ -815,11 +854,11 @@ func TestSettingUpACafe(t *testing.T) {
 		sum += m.Amount
 		kinds[m.Kind]++
 	}
-	if sum != -198 || kinds["sold"] != 10 || kinds["cancelled"] != 3 {
+	if sum != -216 || kinds["sold"] != 11 || kinds["cancelled"] != 4 {
 		t.Errorf("coffee's movements: %+v", coffeeMoves.Movements)
 	}
-	// A kilo of coffee arrives; the evening count finds 790 g, against the
-	// 802 g expected: "12 missing" (GOO-53). Beef, injera and onion, never
+	// A kilo of coffee arrives; the evening count finds 772 g, against the
+	// 784 g expected: "12 missing" (GOO-53). Beef, injera and onion, never
 	// delivered, are low, and Dawit reads the dish they are in.
 	entries := "/branches/" + bole + "/stock-entries"
 	api.ok(sara, "POST", entries, map[string]any{"kind": "delivered", "lines": []map[string]any{{"ingredient_id": coffee, "amount": 1000}}}, 201)
@@ -828,7 +867,7 @@ func TestSettingUpACafe(t *testing.T) {
 			Amount int `json:"amount"`
 		} `json:"movements"`
 	}
-	api.ok(sara, "POST", entries, map[string]any{"kind": "counted", "lines": []map[string]any{{"ingredient_id": coffee, "amount": 790}}}, 201).decode(&count)
+	api.ok(sara, "POST", entries, map[string]any{"kind": "counted", "lines": []map[string]any{{"ingredient_id": coffee, "amount": 772}}}, 201).decode(&count)
 	if len(count.Movements) != 1 || count.Movements[0].Amount != -12 {
 		t.Errorf("the count of coffee: %+v", count)
 	}
@@ -918,9 +957,9 @@ func TestSettingUpACafe(t *testing.T) {
 	api.ok(sara, "GET", "/branches/"+bole+"/today", nil, 200).decode(&today)
 	// The day's money, by way: the checks at tables 3 (100, a tip of 40)
 	// and 2 (46); cash at tables 5 for 6 (32), 9 and 10 together (64), 8
-	// (32), 1 (50) and 7 (10.50); 20 not checked at table 7.
-	if want := (money{Payments: 8, TakenCents: 35450, BankCents: 14600, CashCents: 18850, NotCheckedCents: 2000,
-		TipCents: 4000, SalesCents: 31450, RoundingCents: 50, Balanced: true}); today.Final || today.Totals != want {
+	// (32), 3 (32), 1 (50) and 7 (10.50); 20 not checked at table 7.
+	if want := (money{Payments: 9, TakenCents: 38650, BankCents: 14600, CashCents: 22050, NotCheckedCents: 2000,
+		TipCents: 4000, SalesCents: 34650, RoundingCents: 50, Balanced: true}); today.Final || today.Totals != want {
 		t.Errorf("Bole's day so far: %+v\nwant %+v", today.Totals, want)
 	}
 	var byWay int64
@@ -1028,7 +1067,7 @@ func TestSettingUpACafe(t *testing.T) {
 			dawitsCash = p.ExpectedCents
 		}
 	}
-	if saturdaysCash.State != "open" || cashPayments != 5 || cashTaken != today.Totals.CashCents || dawitsCash == 0 {
+	if saturdaysCash.State != "open" || cashPayments != 6 || cashTaken != today.Totals.CashCents || dawitsCash == 0 {
 		t.Errorf("Saturday's cash: %d payments, %d, Dawit %d; the day's cash is %d: %+v",
 			cashPayments, cashTaken, dawitsCash, today.Totals.CashCents, saturdaysCash)
 	}
@@ -1167,6 +1206,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"bank_accounts.replaced",
 		"discount.given", "payment.moved", "visit.closed_unpaid", "pay_group.made",
 		"order_item.changed", "order_item.changed",
+		"order_item.cancelled",
 		"pay_group.made", "printed_receipt.saved", "printed_receipt.cleared",
 		"table.guests_moved",
 		"stock.entered", "stock.entered",
@@ -1198,14 +1238,14 @@ func TestSettingUpACafe(t *testing.T) {
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (5), its areas and tables (19), its menu (5), its
 	// ingredients, recipes and stock entries (10), its shifts (9), its
-	// service (3), its payments (5), its closing time (1) and the cash handed
+	// service (4), its payments (5), its closing time (1) and the cash handed
 	// in (1). The shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 73 {
-		t.Errorf("Bole's log has %d entries, want 73: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 74 {
+		t.Errorf("Bole's log has %d entries, want 74: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 

@@ -38,6 +38,10 @@ const (
 	CodeSoldOut          apierr.Code = "sold_out"
 )
 
+// CodeVisitAlreadySettled is paying's code, for a manager's cancel of an
+// item of a visit that is paid or closed unpaid: its bill no longer changes.
+const CodeVisitAlreadySettled apierr.Code = "visit_already_settled"
+
 // maxAppQuantity is the most of a line the waiter app takes.
 const maxAppQuantity = 99
 

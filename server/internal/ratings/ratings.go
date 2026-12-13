@@ -4,9 +4,15 @@
 // thumbs.
 //
 //	GET  /api/v1/guest/rating                 guest    what the phone gave, and whether it may rate
-//	POST /api/v1/guest/rating/stars           guest    1 to 5 stars, once per phone (point 21)
+//	POST /api/v1/guest/rating/stars           guest    1 to 5 stars, once per phone that ordered (point 21)
 //	POST /api/v1/guest/rating/dishes          guest    a thumb for a dish of its own order, once
 //	GET  /api/v1/branches/{branch_id}/ratings manager  the stars of each waiter, the thumbs of each dish
+//
+// Only a phone that sent an order the waiter confirmed at the visit gives
+// it stars (GOO-171): a photo of the table's sticker lets anyone open it,
+// but not order without the waiter, so one person with many phones cannot
+// give a waiter many stars. A guest who ordered through a friend's phone,
+// or by telling the waiter, gives none.
 //
 // The stars go to the person who settled the visit, as live service
 // recorded it (table_visits.closed_by): for tables that paid together, the
@@ -37,6 +43,7 @@ const (
 	CodeVisitNotOpen    apierr.Code = "visit_not_open"
 	CodeVisitNotSettled apierr.Code = "visit_not_settled"
 	CodeAlreadyRated    apierr.Code = "already_rated"
+	CodeDidNotOrder     apierr.Code = "did_not_order"
 )
 
 // The thumbs.
@@ -110,6 +117,9 @@ type phoneVisit struct {
 	settled bool
 	// settledBy is who settled it, when that is known.
 	settledBy *uuid.UUID
+	// ordered: the phone sent an order at it that the waiter confirmed, so
+	// it may give stars.
+	ordered bool
 }
 
 // visitOf is the visit the phone sees, or visit_not_open when it sees none.
@@ -121,7 +131,11 @@ func visitOf(ctx context.Context, q *ratingsdb.Queries, phone uuid.UUID) (phoneV
 	if row.VisitID == nil {
 		return phoneVisit{}, apierr.Conflict(CodeVisitNotOpen, "The table has no visit yet: there is nothing to rate.")
 	}
-	return phoneVisit{id: *row.VisitID, branch: *row.BranchID, settled: *row.State == "settled", settledBy: row.ClosedBy}, nil
+	ordered, err := q.PhoneOrdered(ctx, ratingsdb.PhoneOrderedParams{VisitID: *row.VisitID, PhoneID: phone})
+	if err != nil {
+		return phoneVisit{}, err
+	}
+	return phoneVisit{id: *row.VisitID, branch: *row.BranchID, settled: *row.State == "settled", settledBy: row.ClosedBy, ordered: ordered}, nil
 }
 
 // mayRate refuses a visit that is not settled.
@@ -134,7 +148,7 @@ func (v phoneVisit) mayRate() error {
 
 // ratingOf is what the phone gave for its visit.
 func ratingOf(ctx context.Context, q *ratingsdb.Queries, v phoneVisit, phone uuid.UUID) (GuestRating, error) {
-	out := GuestRating{CanRate: v.settled, Dishes: []DishThumb{}}
+	out := GuestRating{CanRate: v.settled && v.ordered, Dishes: []DishThumb{}}
 	stars, err := q.PhoneStars(ctx, ratingsdb.PhoneStarsParams{VisitID: v.id, PhoneID: phone})
 	switch {
 	case err == nil:
@@ -202,6 +216,9 @@ func (rt *Ratings) giveStars(w http.ResponseWriter, r *http.Request) error {
 		}
 		if err := v.mayRate(); err != nil {
 			return err
+		}
+		if !v.ordered {
+			return apierr.Conflict(CodeDidNotOrder, "Only a phone that sent an order at this visit gives it stars.")
 		}
 		err = q.AddStars(ctx, ratingsdb.AddStarsParams{
 			BranchID: v.branch, VisitID: v.id, PhoneID: phone, WaiterID: v.settledBy,

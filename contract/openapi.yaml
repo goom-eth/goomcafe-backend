@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.18.0
+  version: 0.19.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -146,6 +146,7 @@ info:
     | 409 | `ingredient_in_use` | A recipe still uses the ingredient, so it stays switched on |
     | 409 | `visit_not_settled` | The visit is not paid yet, or was closed unpaid: it is not rated |
     | 409 | `already_rated` | This phone already gave its stars, or its thumb for this dish |
+    | 409 | `did_not_order` | The phone sent no order at the visit that the waiter confirmed, so it gives no stars (0.19.0, GOO-171) |
 
     The own codes of phase 5, reports:
 
@@ -532,6 +533,11 @@ info:
       closed unpaid is not rated: 409 `visit_not_settled`.
     - **Decided (point 21):** one rating per visit, or one per guest phone: one per phone, so that every guest at the table can rate. The
       waiter's average counts each one.
+    - **Only a phone that ordered gives stars** (0.19.0, GOO-171): one that sent an order at
+      the visit that the waiter confirmed. Anyone with a photo of the sticker can open it,
+      but not order without the waiter, so one person with many phones cannot give a waiter
+      many stars. Any other phone gets 409 `did_not_order`, and `can_rate` is `false` for it.
+      A guest who ordered through a friend's phone, or by telling the waiter, gives none.
     - **The stars go to the waiter who settled the visit**; for tables that paid together,
       to the waiter who settled the group.
     - **A thumb, up or down, is for a dish of the phone's own order.**
@@ -4320,6 +4326,20 @@ paths:
         `out_of_range`.
 
         Only a confirmed item is cancelled: any other gets 409 `conflict`.
+
+        **It asks paying first** (0.19.0, GOO-172), as the waiter app's change of a line does.
+        An item of a visit already paid, or closed unpaid, is not cancelled. Nor is one whose
+        cancel would leave the bill below what is paid already. Once it is cancelled, the
+        table is told its bill changed (`bill.changed`). A bill paid in part that now owes
+        nothing is settled, by the manager.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `conflict` | The item is not confirmed; or the guests moved to another table as it was cancelled: try again |
+        | 409 | `visit_already_settled` | The visit is already paid, or closed unpaid |
+        | 409 | `already_paid` | The cancel would take the bill below what is paid already |
       requestBody:
         required: true
         content:
@@ -5777,7 +5797,8 @@ paths:
       summary: What the phone gave, and whether it may rate
       x-access-level: guest
       description: |
-        `can_rate` is `true` once the phone's visit is settled. `stars` and `dishes` are what
+        `can_rate` is `true` once the phone's visit is settled, if the phone sent an order at
+        it that the waiter confirmed (0.19.0). `stars` and `dishes` are what
         this phone gave, for the page to thank the guest.
 
         Own error codes:
@@ -5810,7 +5831,9 @@ paths:
       summary: Rate the visit, 1 to 5 stars
       x-access-level: guest
       description: |
-        Once per phone (point 21). The stars go to the waiter who settled the visit.
+        Once per phone (point 21), and only from a phone that sent an order at the visit that
+        the waiter confirmed (0.19.0, GOO-171). The stars go to the waiter who settled the
+        visit.
 
         Own error codes:
 
@@ -5818,6 +5841,7 @@ paths:
         |---|---|---|
         | 409 | `visit_not_open` | The phone has no visit |
         | 409 | `visit_not_settled` | The visit is not paid yet, or was closed unpaid |
+        | 409 | `did_not_order` | The phone sent no order at the visit that the waiter confirmed |
         | 409 | `already_rated` | This phone already gave its stars |
       security:
         - guestCookie: []
@@ -10415,7 +10439,7 @@ components:
       properties:
         can_rate:
           type: boolean
-          description: The visit is settled, so the phone may rate
+          description: The visit is settled, and the phone sent an order at it that the waiter confirmed, so it may rate
         stars:
           type: integer
           nullable: true

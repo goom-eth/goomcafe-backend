@@ -10,6 +10,14 @@ FROM guest_devices d
 LEFT JOIN table_visits v ON v.id = d.visit_id
 WHERE d.id = @phone_id::uuid;
 
+-- name: PhoneOrdered :one
+-- Whether the phone sent an order at the visit that the waiter confirmed:
+-- only such a phone gives the visit stars (GOO-171).
+SELECT EXISTS (
+    SELECT 1 FROM orders
+    WHERE visit_id = @visit_id::uuid AND guest_device_id = @phone_id::uuid AND state = 'confirmed'
+)::bool;
+
 -- name: PhoneStars :one
 -- The stars a phone gave a visit.
 SELECT stars FROM ratings WHERE visit_id = @visit_id::uuid AND guest_device_id = @phone_id::uuid;

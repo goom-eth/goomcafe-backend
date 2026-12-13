@@ -49,7 +49,8 @@ type cafe struct {
 	elsewhere *actor.Actor // Piassa's manager
 
 	paid, group, open, unpaid uuid.UUID
-	almaz, biruk, saba        uuid.UUID // phones that see a visit
+	almaz, biruk, saba        uuid.UUID // phones that see a visit, and ordered at it
+	looker                    uuid.UUID // a phone at Almaz's table whose only order was refused
 	atOpen, atUnpaid, nowhere uuid.UUID // phones at the open and unpaid visits, and one with no visit
 
 	tibs, coffee, beer, kitfo uuid.UUID // order lines
@@ -61,7 +62,7 @@ func newCafe(t *testing.T) *cafe {
 	c := &cafe{
 		t: t, db: dbtest.New(t), bole: uuid.New(), piassa: uuid.New(), dawit: uuid.New(), hana: uuid.New(),
 		paid: uuid.New(), group: uuid.New(), open: uuid.New(), unpaid: uuid.New(),
-		almaz: uuid.New(), biruk: uuid.New(), saba: uuid.New(), atOpen: uuid.New(), atUnpaid: uuid.New(), nowhere: uuid.New(),
+		almaz: uuid.New(), biruk: uuid.New(), saba: uuid.New(), looker: uuid.New(), atOpen: uuid.New(), atUnpaid: uuid.New(), nowhere: uuid.New(),
 		tibs: uuid.New(), coffee: uuid.New(), beer: uuid.New(), kitfo: uuid.New(),
 		tibsItem: uuid.New(), kitfoItem: uuid.New(),
 	}
@@ -107,7 +108,7 @@ func newCafe(t *testing.T) *cafe {
 		table uuid.UUID
 		visit *uuid.UUID
 	}{
-		{c.almaz, tables[1], &c.paid}, {c.biruk, tables[1], &c.paid}, {c.saba, tables[2], &c.group},
+		{c.almaz, tables[1], &c.paid}, {c.biruk, tables[1], &c.paid}, {c.looker, tables[1], &c.paid}, {c.saba, tables[2], &c.group},
 		{c.atOpen, tables[4], &c.open}, {c.atUnpaid, tables[5], &c.unpaid}, {c.nowhere, tables[4], nil},
 	} {
 		c.exec(`INSERT INTO guest_devices (id, code_hash, branch_id, table_id, sticker_code, visit_id, seen_at)
@@ -128,6 +129,11 @@ func newCafe(t *testing.T) *cafe {
 	          ($3, $6, 0, $8, 'Beer', 1, 6000, 'confirmed', NULL, NULL, NULL),
 	          ($4, $7, 0, $9, 'Kitfo', 1, 54000, 'confirmed', NULL, NULL, NULL)`,
 		c.tibs, c.coffee, c.beer, c.kitfo, byPhone, byMouth, sabas, c.tibsItem, c.kitfoItem, manager, now)
+	// Biruk's order, confirmed; the looker's, refused.
+	c.exec(`INSERT INTO orders (id, branch_id, table_id, visit_id, source, client_id, guest_device_id, state, sent_at, handled_by, handled_at) VALUES
+	          (gen_random_uuid(), $1, $2, $3, 'guest', gen_random_uuid(), $4, 'confirmed', $6, $7, $6),
+	          (gen_random_uuid(), $1, $2, $3, 'guest', gen_random_uuid(), $5, 'refused', $6, $7, $6)`,
+		c.bole, tables[1], c.paid, c.biruk, c.looker, now.Add(-time.Hour), c.dawit)
 	return c
 }
 
@@ -249,6 +255,31 @@ func TestWhatAPhoneMayRate(t *testing.T) {
 	}
 	if got := c.rating(c.almaz); !got.CanRate || got.Stars != nil || len(got.Dishes) != 0 {
 		t.Errorf("settled: %+v", got)
+	}
+	if got := c.rating(c.looker); got.CanRate {
+		t.Errorf("settled, with no order confirmed: %+v", got)
+	}
+}
+
+// Only a phone that sent an order the waiter confirmed gives stars
+// (GOO-171): one whose only order was refused, or that sent none, opened
+// the sticker and no more.
+func TestOnlyAPhoneThatOrderedGivesStars(t *testing.T) {
+	t.Parallel()
+	c := newCafe(t)
+	if a := c.asPhone(c.looker, "POST", "/guest/rating/stars", stars(1)); a.status != 409 || a.code() != ratings.CodeDidNotOrder {
+		t.Errorf("a refused order's phone: %d %s", a.status, a.body)
+	}
+	// A phone at Almaz's table that sent nothing.
+	bystander := uuid.New()
+	c.exec(`INSERT INTO guest_devices (id, code_hash, branch_id, table_id, sticker_code, visit_id, seen_at)
+	        SELECT $1, $2, branch_id, table_id, sticker_code, visit_id, seen_at FROM guest_devices WHERE id = $3`,
+		bystander, bystander.String(), c.almaz)
+	if a := c.asPhone(bystander, "POST", "/guest/rating/stars", stars(1)); a.status != 409 || a.code() != ratings.CodeDidNotOrder {
+		t.Errorf("a phone with no order: %d %s", a.status, a.body)
+	}
+	if got := c.branch(c.manager, c.bole); len(got.Waiters) != 0 {
+		t.Errorf("the looker's stars counted: %+v", got.Waiters)
 	}
 }
 

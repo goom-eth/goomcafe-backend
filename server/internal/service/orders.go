@@ -778,6 +778,12 @@ type cancelBody struct {
 // quantity less than the item's, only that many come off: the item stays
 // confirmed with the rest, as when the waiter app takes some of a line off,
 // and the log says how many it went from and to, and why.
+//
+// It asks paying first, as the waiter app's change of a line does
+// (GOO-172): an item of a visit already paid or closed unpaid is
+// visit_already_settled; a cancel that would leave less owed than was paid
+// is already_paid; and once it is cancelled, paying tells the bill's payee
+// (bill.changed) and settles a bill paid in part that now owes nothing.
 func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	a := actor.Must(ctx)
@@ -804,15 +810,32 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 	var out Order
 	err = s.db.InTx(ctx, func(tx db.Tx) error {
 		q := servicedb.New(tx)
-		item, err := q.LockItem(ctx, id)
+		// The table first, as every change of a table's bill takes it, and
+		// then the item.
+		place, err := q.ItemTable(ctx, id)
 		if db.IsNoRows(err) {
 			return noSuchItem()
 		}
 		if err != nil {
 			return err
 		}
-		if err := access.RequireBranch(ctx, item.BranchID); err != nil {
+		if err := access.RequireBranch(ctx, place.BranchID); err != nil {
 			return noSuchItem()
+		}
+		table, err := lockTable(ctx, q, place.TableID)
+		if err != nil {
+			return err
+		}
+		item, err := q.LockLine(ctx, id)
+		if err != nil {
+			return err
+		}
+		order, err := q.GetOrder(ctx, item.OrderID)
+		if err != nil {
+			return err
+		}
+		if order.TableID != table.ID {
+			return apierr.Conflict(apierr.CodeConflict, "The guests moved to another table as this was cancelled: try again.")
 		}
 		if item.State != stateConfirmed {
 			return apierr.Conflict(apierr.CodeConflict, "Only a confirmed item is cancelled; this one is "+item.State+".")
@@ -828,6 +851,21 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 			}
 			left = item.Quantity - int32(*body.Quantity)
 		}
+		visit, err := q.GetVisit(ctx, deref(order.VisitID))
+		if err != nil {
+			return err
+		}
+		if visit.State != visitOpen && visit.State != visitBill {
+			return apierr.Conflict(CodeVisitAlreadySettled, "The visit is already paid, or closed unpaid: its bill no longer changes.")
+		}
+		owed, err := s.bills.Left(ctx, tx, visit.ID)
+		if err != nil {
+			return err
+		}
+		if int64(item.Quantity-left)*item.UnitPriceCents > owed {
+			return apierr.Conflict(CodeAlreadyPaid, "The bill would be less than what is paid already.")
+		}
+
 		now := s.now()
 		details := audit.Details{}.Change("state", stateConfirmed, stateCancelled).Change("reason", nil, reason)
 		if left > 0 {
@@ -836,10 +874,6 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 		} else {
 			err = q.CancelItem(ctx, servicedb.CancelItemParams{CancelledBy: a.StaffID, Now: now, Reason: reason, ID: id})
 		}
-		if err != nil {
-			return err
-		}
-		order, err := q.GetOrder(ctx, item.OrderID)
 		if err != nil {
 			return err
 		}
@@ -852,18 +886,24 @@ func (s *Service) cancelItem(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		// What it took comes back.
+		if err := s.stock.PutBack(ctx, tx, id, item.Quantity, left, a.StaffID, now); err != nil {
+			return err
+		}
+		billed, err := s.bills.Changed(ctx, tx, visit.ID, a.StaffID)
+		if err != nil {
+			return err
+		}
 		_, to, err := s.audience(ctx, q, order.TableID, order.VisitID, uuid.Nil)
 		if err != nil {
 			return err
 		}
-		// What it took comes back, before the event, the last step.
-		if err := s.stock.PutBack(ctx, tx, id, item.Quantity, left, a.StaffID, now); err != nil {
-			return err
-		}
-		return s.record(ctx, tx, events.Event{
+		// The events, the last step.
+		cancelled := events.Event{
 			Kind: eventItemCancelled, BranchID: order.BranchID, TableID: order.TableID,
 			VisitID: deref(order.VisitID), OrderID: order.ID, To: to,
-		})
+		}
+		return s.record(ctx, tx, append([]events.Event{cancelled}, billed...)...)
 	})
 	if err != nil {
 		return err

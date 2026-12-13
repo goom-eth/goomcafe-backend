@@ -186,12 +186,13 @@ SET state = @state, visit_id = sqlc.narg(visit_id), handled_by = @handled_by::uu
 WHERE id = @id AND state = 'waiting'
 RETURNING *;
 
--- name: LockItem :one
-SELECT i.id, i.order_id, i.state, i.quantity, o.branch_id
+-- name: ItemTable :one
+-- The table and branch of an item's order, read before the table is
+-- locked: a manager's cancel locks the table, then the item.
+SELECT o.table_id, o.branch_id
 FROM order_items i
 JOIN orders o ON o.id = i.order_id
-WHERE i.id = $1
-FOR UPDATE OF i;
+WHERE i.id = $1;
 
 -- name: CancelItem :exec
 UPDATE order_items
