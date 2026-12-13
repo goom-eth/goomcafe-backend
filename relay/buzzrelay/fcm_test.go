@@ -13,6 +13,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -122,7 +123,7 @@ func TestFCM(t *testing.T) {
 	f, g, now := newFCM(t)
 	ctx := context.Background()
 	for range 2 {
-		if err := f.Send(ctx, "tok-dawit", "Table 7: new order"); err != nil {
+		if err := f.Send(ctx, "tok-dawit", "Table 7: new order", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,13 +131,29 @@ func TestFCM(t *testing.T) {
 		t.Fatalf("%d logins, %d messages", g.logins, len(g.messages))
 	}
 	m := g.messages[0].Message
-	if m.Token != "tok-dawit" || m.Notification.Title != "Goom Cafe" || m.Notification.Body != "Table 7: new order" || m.Android.Priority != "HIGH" {
+	if m.Token != "tok-dawit" || m.Notification == nil || m.Notification.Title != "Goom Cafe" || m.Notification.Body != "Table 7: new order" ||
+		m.Data != nil || m.Android.Priority != "HIGH" {
 		t.Errorf("the message: %+v", m)
+	}
+
+	// With data: a data message the app shows itself, with the text in it,
+	// and no notification for Android to show as well.
+	data := map[string]string{"event_id": "1042", "kind": "new_order", "table_id": "t-7", "table_name": "T7", "count": "1"}
+	if err := f.Send(ctx, "tok-dawit", "Table 7: new order", data); err != nil {
+		t.Fatal(err)
+	}
+	m = g.messages[2].Message
+	want := map[string]string{"event_id": "1042", "kind": "new_order", "table_id": "t-7", "table_name": "T7", "count": "1", "text": "Table 7: new order"}
+	if m.Notification != nil || !reflect.DeepEqual(m.Data, want) || m.Android.Priority != "HIGH" {
+		t.Errorf("a data message: %+v", m)
+	}
+	if len(data) != 5 {
+		t.Errorf("the caller's data was changed: %v", data)
 	}
 
 	// Near the end of the hour, it signs in again.
 	*now = now.Add(59*time.Minute + time.Second)
-	if err := f.Send(ctx, "tok-dawit", "Table 7: bill please"); err != nil {
+	if err := f.Send(ctx, "tok-dawit", "Table 7: bill please", nil); err != nil {
 		t.Fatal(err)
 	}
 	if g.logins != 2 {
@@ -145,19 +162,19 @@ func TestFCM(t *testing.T) {
 
 	// A token Google no longer knows; Google down.
 	g.answer, g.reply = 404, `{"error":{"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}`
-	if err := f.Send(ctx, "tok-old", "Table 7: new order"); !errors.Is(err, ErrUnregistered) {
+	if err := f.Send(ctx, "tok-old", "Table 7: new order", nil); !errors.Is(err, ErrUnregistered) {
 		t.Errorf("an unknown token: %v", err)
 	}
 	g.answer, g.reply = 400, `{"error":{"code":400,"message":"The registration token is not a valid FCM registration token","status":"INVALID_ARGUMENT"}}`
-	if err := f.Send(ctx, "not-a-token", "Table 7: new order"); !errors.Is(err, ErrUnregistered) {
+	if err := f.Send(ctx, "not-a-token", "Table 7: new order", nil); !errors.Is(err, ErrUnregistered) {
 		t.Errorf("not a token at all: %v", err)
 	}
 	g.answer, g.reply = 400, `{"error":{"code":400,"message":"Invalid JSON payload received.","status":"INVALID_ARGUMENT"}}`
-	if err := f.Send(ctx, "tok-dawit", "Table 7: new order"); err == nil || errors.Is(err, ErrUnregistered) {
+	if err := f.Send(ctx, "tok-dawit", "Table 7: new order", nil); err == nil || errors.Is(err, ErrUnregistered) {
 		t.Errorf("a message of ours Google refuses: %v", err)
 	}
 	g.answer, g.reply = 503, ""
-	if err := f.Send(ctx, "tok-dawit", "Table 7: new order"); err == nil || errors.Is(err, ErrUnregistered) {
+	if err := f.Send(ctx, "tok-dawit", "Table 7: new order", nil); err == nil || errors.Is(err, ErrUnregistered) {
 		t.Errorf("Google down: %v", err)
 	}
 }

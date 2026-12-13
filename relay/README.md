@@ -21,13 +21,25 @@ each buzz and sends nothing.
 `POST /v1/buzzes`, with the cafe's key as `Authorization: Bearer <key>`:
 
 ```json
-{"token": "<the phone's FCM token, 1 to 4096 characters>", "text": "Table 7: new order"}
+{"token": "<the phone's FCM token, 1 to 4096 characters>", "text": "Table 7: new order",
+ "data": {"event_id": "1042", "kind": "new_order", "table_id": "<uuid>", "table_name": "T7", "count": "1"}}
 ```
+
+`data` is optional (GOO-39, 13 Dec 2026). With it, Google sends a **data message**: no
+notification, the pairs as they are plus `"text"`, at high priority. The waiter app shows the buzz
+itself, in the waiter's language and with its own sound, once even when its open line brought the
+same event, and a tap opens the table. Without it, Google sends a **notification** titled "Goom
+Cafe" with the text, as cafe servers did before data. The pairs: at most 8, keys of lower-case
+letters, digits and `_` (not `from`, `notification`, `message_type`, `collapse_key`, `text`, or
+starting with `google` or `gcm`), values of 1 to 200 characters, strings only. The cafe's server
+sends what [its worker](../server/internal/buzz/worker.go) (`Data`) describes.
+
+**Deploy the relay first.** An older relay refuses a buzz with `data` (400: unknown field).
 
 | Status | Meaning |
 |---|---|
 | 202 | Google took it |
-| 400 | The body is not a buzz: unknown fields, or a token or text that is missing or too long (text: 200 characters) |
+| 400 | The body is not a buzz: unknown fields, a token or text that is missing or too long (text: 200 characters), or data that breaks the rules above |
 | 401 | No key, or a key the relay does not know |
 | 403 | A known key, from an address that is not its cafe's server's |
 | 410 | Google says the token is no longer a phone's: the app must give a new one |
@@ -36,8 +48,8 @@ each buzz and sends nothing.
 `GET /healthz` answers `ok`. `relay healthcheck` asks it, for Docker.
 
 The relay keeps nothing of a buzz. Its log names the cafe and the status, never a
-token or a key. The stand-in sender logs the text and a short fingerprint of the
-token.
+token or a key. The stand-in sender logs the text, the data and a short fingerprint of
+the token.
 
 ## Settings
 
@@ -84,8 +96,9 @@ the key file the test is skipped.
 in, so that the app gives its token (`PUT /api/v1/me/push-token`); lock the phone; have a guest
 order at one of the waiter's tables.
 
-FCM sends a notification titled "Goom Cafe" at high priority, which wakes a locked Android phone.
-The app chooses how it sounds. Phones without Google Play services (Huawei) get no push: they
+FCM sends a data message at high priority, which wakes a locked Android phone, and the app shows
+the buzz (see the API above); a buzz without data is a notification titled "Goom Cafe". The app
+chooses how it sounds. Phones without Google Play services (Huawei) get no push: they
 see buzzes only while the app is open.
 
 **A dead token.** Google answers 404 or `UNREGISTERED` for a token no phone has any more (the

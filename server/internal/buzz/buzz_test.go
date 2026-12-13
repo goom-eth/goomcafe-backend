@@ -37,11 +37,12 @@ import (
 type phones struct {
 	mu   sync.Mutex
 	got  []string // "token: text"
+	data []map[string]string
 	down bool
 	gone map[string]bool // tokens Google no longer knows
 }
 
-func (p *phones) Send(_ context.Context, token, text string) error {
+func (p *phones) Send(_ context.Context, token, text string, data map[string]string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.down {
@@ -51,7 +52,17 @@ func (p *phones) Send(_ context.Context, token, text string) error {
 		return buzz.ErrTokenGone
 	}
 	p.got = append(p.got, token+": "+text)
+	p.data = append(p.data, data)
 	return nil
+}
+
+// takeData returns the data of what reached the phones since the last call.
+func (p *phones) takeData() []map[string]string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := p.data
+	p.data = nil
+	return out
 }
 
 // take returns what reached the phones since the last call.
@@ -176,10 +187,17 @@ func (c *cafe) visitOf(n int) *uuid.UUID {
 // It returns the request.
 func (c *cafe) happen(kind string, n int, request uuid.UUID) uuid.UUID {
 	c.t.Helper()
+	return c.happenAs(kind, n, request, "")
+}
+
+// happenAs is happen, with what the waiter app is told of it (empty:
+// changed).
+func (c *cafe) happenAs(kind string, n int, request uuid.UUID, told events.WaiterKind) uuid.UUID {
+	c.t.Helper()
 	ctx := context.Background()
 	err := c.db.InTx(ctx, func(tx db.Tx) error {
 		visit := c.visitOf(n)
-		e := events.Event{Kind: kind, BranchID: c.bole, TableID: c.table[n], RequestID: request}
+		e := events.Event{Kind: kind, BranchID: c.bole, TableID: c.table[n], RequestID: request, WaiterKind: told}
 		if visit != nil {
 			e.VisitID = *visit
 		}
@@ -396,6 +414,47 @@ func TestOneBuzzAMinute(t *testing.T) {
 	}
 }
 
+// What a buzz tells the app besides its text (GOO-39): the event's number
+// and the app's kind of it, as the open line sends them, its table, and how
+// many buzzes it stands for. An event the open line does not buzz for sends
+// the text alone.
+func TestWhatTheAppIsTold(t *testing.T) {
+	c := newCafe(t)
+	bill := c.request("bill", 2)
+	c.happenAs("request.opened", 2, bill, events.BillPlease)
+	c.run()
+	c.phones.take()
+	got := c.phones.takeData()
+	if len(got) != 1 || got[0]["kind"] != "bill_please" || got[0]["table_id"] != c.table[2].String() ||
+		got[0]["table_name"] != "T2" || got[0]["count"] != "1" || got[0]["event_id"] == "" || len(got[0]) != 5 {
+		t.Fatalf("the first buzz's data: %v", got)
+	}
+	first := got[0]["event_id"]
+
+	// A minute's buzzes, as one: how many, and the last one's event.
+	c.clock.Advance(10 * time.Second)
+	c.happenAs("request.tapped", 2, bill, events.Called)
+	c.happenAs("request.opened", 2, c.request("call", 2), events.Called)
+	c.run()
+	c.clock.Advance(50 * time.Second)
+	c.run()
+	if text := c.phones.take(); !reflect.DeepEqual(text, []string{"tok-abel: 2 new things"}) {
+		t.Fatalf("the minute's buzz: %q", text)
+	}
+	got = c.phones.takeData()
+	if len(got) != 1 || got[0]["kind"] != "called" || got[0]["count"] != "2" || got[0]["event_id"] == first {
+		t.Errorf("the minute's data: %v (the first was event %s)", got, first)
+	}
+
+	// Recorded as "changed" on the open line: the text alone.
+	c.clock.Advance(time.Minute)
+	c.happen("request.tapped", 2, bill)
+	c.run()
+	if text, data := c.phones.take(), c.phones.takeData(); len(text) != 1 || len(data) != 1 || data[0] != nil {
+		t.Errorf("an event the open line calls changed: %q %v", text, data)
+	}
+}
+
 // What cannot go: a phone with no token; a relay that is down; a buzz
 // whose moment has passed.
 func TestWhenABuzzCannotGo(t *testing.T) {
@@ -606,12 +665,13 @@ func TestTheRelay(t *testing.T) {
 	const key = "a-buzz-key-of-thirty-two-letters"
 	var got struct {
 		path, auth string
-		body       map[string]string
+		body       map[string]any
 	}
 	status := http.StatusAccepted
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.path, got.auth = r.Method+" "+r.URL.Path, r.Header.Get("Authorization")
 		raw, _ := io.ReadAll(r.Body)
+		got.body = nil
 		_ = json.Unmarshal(raw, &got.body)
 		w.WriteHeader(status)
 	}))
@@ -620,34 +680,43 @@ func TestTheRelay(t *testing.T) {
 	stored := logx.Secret(key)
 	var storeErr error
 	relay := buzz.NewRelay(srv.URL, func(context.Context) (logx.Secret, error) { return stored, storeErr })
-	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling"); err != nil {
+	data := map[string]string{"event_id": "42", "kind": "called", "table_id": "t-2", "table_name": "T2", "count": "1"}
+	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling", data); err != nil {
 		t.Fatal(err)
 	}
-	if got.path != "POST /v1/buzzes" || got.auth != "Bearer "+key ||
-		!reflect.DeepEqual(got.body, map[string]string{"token": "tok-abel", "text": "Table 2: calling"}) {
+	want := map[string]any{"token": "tok-abel", "text": "Table 2: calling",
+		"data": map[string]any{"event_id": "42", "kind": "called", "table_id": "t-2", "table_name": "T2", "count": "1"}}
+	if got.path != "POST /v1/buzzes" || got.auth != "Bearer "+key || !reflect.DeepEqual(got.body, want) {
 		t.Errorf("the relay got %+v", got)
+	}
+	// With no data, none is sent: an older relay takes the buzz as before.
+	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.body["data"]; ok {
+		t.Errorf("no data, but the relay got %+v", got.body)
 	}
 
 	// A key stored again is used from the next buzz.
 	stored = key + "-new"
-	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling"); err != nil || got.auth != "Bearer "+key+"-new" {
+	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling", nil); err != nil || got.auth != "Bearer "+key+"-new" {
 		t.Errorf("after a new key: err %v, sent with another key", err)
 	}
 
 	status = http.StatusGone
-	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling"); !errors.Is(err, buzz.ErrTokenGone) {
+	if err := relay.Send(context.Background(), "tok-abel", "Table 2: calling", nil); !errors.Is(err, buzz.ErrTokenGone) {
 		t.Errorf("410: %v, not ErrTokenGone", err)
 	}
 
 	status = http.StatusUnauthorized
-	err := relay.Send(context.Background(), "tok-abel", "Table 2: calling")
+	err := relay.Send(context.Background(), "tok-abel", "Table 2: calling", nil)
 	if err == nil || strings.Contains(err.Error(), "tok-abel") || strings.Contains(err.Error(), key) {
 		t.Errorf("a refusal: %v", err)
 	}
 
 	// No key stored: nothing is sent, and the error says how to store one.
 	got.path, storeErr = "", errors.New("the key is not stored")
-	err = relay.Send(context.Background(), "tok-abel", "Table 2: calling")
+	err = relay.Send(context.Background(), "tok-abel", "Table 2: calling", nil)
 	if err == nil || !strings.Contains(err.Error(), "goomcafe keys set buzz") || got.path != "" {
 		t.Errorf("no key: err %v, the relay got %q", err, got.path)
 	}

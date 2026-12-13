@@ -287,6 +287,13 @@ info:
     - **Off shift, nothing buzzes.** A waiter who is not ready for their shift
       (`PUT /me/shift`) gets no buzz, not even for a third tap. Their screens still change.
     - The app gives its phone's notification token with `PUT /me/push-token`.
+    - **What reaches the phone** (GOO-39): a data message from Firebase at high priority,
+      which the app shows itself, with no notification for Android to show as well. Its
+      data, all strings: `event_id` (the event's number, as the open line's `id`, so the
+      app shows an event once whichever way it came first), `kind` (a `WaiterEventKind`
+      other than `changed`), `table_id`, `table_name` ("T7"), `count` (how many buzzes
+      the minute's one stands for; the rest are of the last), and `text` (the English
+      text above). An event no longer kept sends a notification with the text alone.
     - **Decided (point 16):** whether a waiter with the app open is buzzed: the buzz is always sent, and the app hides it when it is on
       screen.
 
@@ -1889,9 +1896,8 @@ paths:
         after each login, and again whenever Firebase gives it a new one. Buzzes go to the
         last token given. The server passes it to the buzz relay only, and never shows it.
 
-        Reserved: the waiter app's first version does not send it; its buzzes come over the
-        open line. Only a waiter signed in on their phone has a phone: a manager or the
-        owner gets 403 `forbidden`.
+        Until the app has Firebase, its buzzes come over the open line alone. Only a waiter
+        signed in on their phone has a phone: a manager or the owner gets 403 `forbidden`.
       requestBody:
         required: true
         content:

@@ -23,16 +23,18 @@ const entotoKey = "entoto-buzz-key-of-thirty-two-ch"
 type google struct {
 	mu   sync.Mutex
 	got  []string
+	data []map[string]string
 	fail error
 }
 
-func (g *google) Send(_ context.Context, token, text string) error {
+func (g *google) Send(_ context.Context, token, text string, data map[string]string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.fail != nil {
 		return g.fail
 	}
 	g.got = append(g.got, token+": "+text)
+	g.data = append(g.data, data)
 	return nil
 }
 
@@ -118,6 +120,13 @@ func TestWhatGoogleSays(t *testing.T) {
 		{"no text", `{"token":"tok-dawit"}`, nil, 400},
 		{"a text too long", `{"token":"tok-dawit","text":"` + strings.Repeat("x", 201) + `"}`, nil, 400},
 		{"something else", `{"token":"tok-dawit","text":"x","title":"y"}`, nil, 400},
+		{"data", `{"token":"tok-dawit","text":"x","data":{"kind":"new_order","table_name":"T7"}}`, nil, 202},
+		{"data Google keeps for itself", `{"token":"tok-dawit","text":"x","data":{"google_x":"y"}}`, nil, 400},
+		{"data naming the text", `{"token":"tok-dawit","text":"x","data":{"text":"y"}}`, nil, 400},
+		{"data with a capital", `{"token":"tok-dawit","text":"x","data":{"Kind":"y"}}`, nil, 400},
+		{"data too long", `{"token":"tok-dawit","text":"x","data":{"kind":"` + strings.Repeat("x", 201) + `"}}`, nil, 400},
+		{"too much data", `{"token":"tok-dawit","text":"x","data":{"a":"1","b":"1","c":"1","d":"1","e":"1","f":"1","g":"1","h":"1","i":"1"}}`, nil, 400},
+		{"data not text", `{"token":"tok-dawit","text":"x","data":{"count":2}}`, nil, 400},
 		{"a phone Google no longer knows", aBuzz, buzzrelay.ErrUnregistered, 410},
 		{"Google down", aBuzz, errors.New("fcm: answered 503"), 502},
 	} {
@@ -144,10 +153,10 @@ func TestACafeNeedsItsParts(t *testing.T) {
 func TestTheStandIn(t *testing.T) {
 	var logs bytes.Buffer
 	s := buzzrelay.LogSender{Log: slog.New(slog.NewJSONHandler(&logs, nil))}
-	if err := s.Send(context.Background(), "tok-dawit", "Table 7: new order"); err != nil {
+	if err := s.Send(context.Background(), "tok-dawit", "Table 7: new order", map[string]string{"kind": "new_order"}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(logs.String(), "tok-dawit") || !strings.Contains(logs.String(), "Table 7: new order") {
+	if strings.Contains(logs.String(), "tok-dawit") || !strings.Contains(logs.String(), "Table 7: new order") || !strings.Contains(logs.String(), "new_order\"") {
 		t.Errorf("the log:\n%s", logs.String())
 	}
 }
