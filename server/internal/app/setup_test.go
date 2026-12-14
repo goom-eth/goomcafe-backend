@@ -1249,6 +1249,65 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 
+	// --- The staff pages' menu (/manage/, docs/WEB-MENU-STOCK.md) ------------
+	// After the log is checked, so that the counts above stay as they were.
+	// Bole and Piassa keep the menu they were given. Summit, opened now, has
+	// none: the cafe menu's first change gives it a copy, which follows the
+	// cafe menu except where Summit changes it.
+	type manageMenu struct {
+		Categories []struct {
+			ID string `json:"id"`
+		} `json:"categories"`
+		Items []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"items"`
+		AddedID string `json:"added_id"`
+	}
+	manageDish := func(category, name string, cents int) map[string]any {
+		return map[string]any{
+			"category_id": category, "name": name, "price_cents": cents, "fasting": false, "tags": []string{},
+			"popular": false, "sizes": []any{}, "options": []any{}, "option_choice": "many",
+		}
+	}
+	summit := api.ok(owner, "POST", "/branches", map[string]any{"name": "Summit"}, 201).id()
+	var cafeMenu manageMenu
+	api.ok(owner, "POST", "/manage/menu/categories", map[string]any{"name": "Breakfast", "name_am": "ቁርስ"}, 201)
+	api.ok(owner, "POST", "/manage/menu/categories", map[string]any{"name": "Drinks"}, 201).decode(&cafeMenu)
+	breakfast, cafeDrinks := cafeMenu.Categories[0].ID, cafeMenu.Categories[1].ID
+	api.ok(owner, "PATCH", "/manage/menu/categories/"+cafeDrinks, map[string]any{"name": "Hot drinks"}, 200)
+	api.ok(owner, "PUT", "/manage/menu/category-order", map[string]any{"ids": []string{cafeDrinks, breakfast}}, 200)
+	api.ok(owner, "POST", "/manage/menu/items", manageDish(breakfast, "Firfir", 9000), 201).decode(&cafeMenu)
+	firfir := cafeMenu.AddedID
+	api.ok(owner, "POST", "/manage/menu/items", manageDish(cafeDrinks, "Macchiato", 2500), 201).decode(&cafeMenu)
+	macchiato := cafeMenu.AddedID
+	api.ok(owner, "PUT", "/manage/menu/items/"+firfir, manageDish(breakfast, "Firfir", 9500), 200)
+	api.ok(owner, "PUT", "/manage/menu/items/"+firfir+"/photo", pngPhoto(t), 200)
+	api.ok(owner, "DELETE", "/manage/menu/items/"+firfir+"/photo", nil, 200)
+	api.ok(owner, "DELETE", "/manage/menu/categories/"+breakfast+"?move_to="+cafeDrinks, nil, 200)
+
+	var summitMenu manageMenu
+	api.ok(owner, "GET", "/manage/branches/"+summit+"/menu", nil, 200).decode(&summitMenu)
+	var summitFirfir string
+	for _, i := range summitMenu.Items {
+		if i.Name == "Firfir" {
+			summitFirfir = i.ID
+		}
+	}
+	if summitFirfir == "" || summitFirfir == firfir {
+		t.Fatalf("Summit's copy of Firfir: %+v", summitMenu.Items)
+	}
+	summitItem := "/manage/branches/" + summit + "/menu/items/" + summitFirfir
+	api.ok(owner, "PUT", summitItem, manageDish(cafeDrinks, "Firfir", 9000), 200)
+	api.ok(owner, "PUT", summitItem+"/photo", pngPhoto(t), 200)
+	api.ok(owner, "DELETE", summitItem+"/photo", nil, 200)
+	api.ok(owner, "POST", summitItem+"/restore", map[string]any{"what": "shared"}, 200)
+	api.ok(owner, "PUT", summitItem+"/sold-out", map[string]any{"sold_out": true}, 200)
+	api.ok(owner, "DELETE", summitItem, nil, 200)
+	api.ok(owner, "POST", "/manage/branches/"+summit+"/menu/items", manageDish(cafeDrinks, "Summit tea", 1500), 201)
+	api.ok(owner, "DELETE", "/manage/menu/items/"+macchiato, nil, 200)
+	api.ok(sara, "GET", "/manage/branches/"+bole+"/menu", nil, 200)
+
 	// --- Nobody reaches another branch (guarantee 3, GOO-9) -----------------
 	// Every route, with Bole's things in its path, called by Piassa's
 	// manager, by Tigist, a waiter of Piassa on her phone, and by a guest's

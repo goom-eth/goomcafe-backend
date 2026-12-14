@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"goomcafe.et/server/internal/audit"
+	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/menus"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/access/accesstest"
@@ -40,6 +41,9 @@ type cafe struct {
 	db       *db.DB
 	photos   *photos.Store
 	photoDir string
+	// stock answers the staff pages' menu what the stock says; nil for
+	// nothing.
+	stock menus.Stock
 
 	bole, piassa, kazanchis           uuid.UUID
 	owner, sara, dawit, meron         *actor.Actor
@@ -116,7 +120,10 @@ func (a answer) decode(v any) {
 func (c *cafe) do(who *actor.Actor, method, path string, body any) answer {
 	c.t.Helper()
 	root := httpx.NewRouter()
-	menus.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), c.db, audit.New(clock.NewFake(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))), c.photos)
+	clk := clock.NewFake(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))
+	api := access.NewRouter(root.Group("/api/v1"), accesstest.As(who))
+	menus.Register(api, c.db, audit.New(clk), c.photos)
+	menus.RegisterManage(api, c.db, audit.New(clk), events.New(clk), c.photos, c.stock)
 	var buf bytes.Buffer
 	contentType := "application/json"
 	switch b := body.(type) {

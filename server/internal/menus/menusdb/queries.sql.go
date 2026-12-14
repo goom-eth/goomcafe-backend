@@ -11,6 +11,21 @@ import (
 	"github.com/google/uuid"
 )
 
+const activeItemsIn = `-- name: ActiveItemsIn :one
+SELECT count(*)
+FROM menu_items i
+JOIN menu_categories c ON c.id = i.category_id
+WHERE i.active AND (c.id = $1::uuid OR c.source_id = $1::uuid)
+`
+
+// The dishes switched on in a cafe category and in every copy of it.
+func (q *Queries) ActiveItemsIn(ctx context.Context, categoryID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, activeItemsIn, categoryID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const branchExists = `-- name: BranchExists :one
 SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1)
 `
@@ -20,6 +35,68 @@ func (q *Queries) BranchExists(ctx context.Context, id uuid.UUID) (bool, error) 
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const branchesWithNoMenu = `-- name: BranchesWithNoMenu :many
+SELECT b.id
+FROM branches b
+WHERE b.active
+  AND NOT EXISTS (SELECT 1 FROM menus m WHERE m.branch_id = b.id AND m.active)
+ORDER BY b.id
+`
+
+// The branches switched on that have no menu switched on.
+func (q *Queries) BranchesWithNoMenu(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, branchesWithNoMenu)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const cafeCopies = `-- name: CafeCopies :many
+SELECT id, branch_id
+FROM menus
+WHERE source_menu_id = $1::uuid AND active AND branch_id IS NOT NULL
+ORDER BY id
+`
+
+type CafeCopiesRow struct {
+	ID       uuid.UUID
+	BranchID *uuid.UUID
+}
+
+// The branches' menus switched on that follow the cafe menu.
+func (q *Queries) CafeCopies(ctx context.Context, cafeID uuid.UUID) ([]CafeCopiesRow, error) {
+	rows, err := q.db.Query(ctx, cafeCopies, cafeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CafeCopiesRow{}
+	for rows.Next() {
+		var i CafeCopiesRow
+		if err := rows.Scan(&i.ID, &i.BranchID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const categoryIsOnMenu = `-- name: CategoryIsOnMenu :one
@@ -36,6 +113,144 @@ func (q *Queries) CategoryIsOnMenu(ctx context.Context, arg CategoryIsOnMenuPara
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const copiesOfItem = `-- name: CopiesOfItem :many
+SELECT i.id, i.menu_id, i.category_id, COALESCE(c.source_id, c.id)::uuid AS shown_category_id,
+       i.source_id, i.name, i.name_am, i.description, i.description_am, i.price_cents, i.photo,
+       i.fasting, i.tags, i.popular, i.option_choice, i.changed, i.sold_out, i.sort_order, i.active,
+       m.branch_id
+FROM menu_items i
+JOIN menu_categories c ON c.id = i.category_id
+JOIN menus m ON m.id = i.menu_id
+WHERE i.source_id = $1
+ORDER BY i.id
+FOR UPDATE OF i
+`
+
+type CopiesOfItemRow struct {
+	ID              uuid.UUID
+	MenuID          uuid.UUID
+	CategoryID      uuid.UUID
+	ShownCategoryID uuid.UUID
+	SourceID        *uuid.UUID
+	Name            string
+	NameAm          *string
+	Description     *string
+	DescriptionAm   *string
+	PriceCents      int64
+	Photo           *string
+	Fasting         bool
+	Tags            []string
+	Popular         bool
+	OptionChoice    string
+	Changed         []string
+	SoldOut         bool
+	SortOrder       int32
+	Active          bool
+	BranchID        *uuid.UUID
+}
+
+// The copies of a cafe dish on the branches' menus, locked.
+func (q *Queries) CopiesOfItem(ctx context.Context, sourceID *uuid.UUID) ([]CopiesOfItemRow, error) {
+	rows, err := q.db.Query(ctx, copiesOfItem, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CopiesOfItemRow{}
+	for rows.Next() {
+		var i CopiesOfItemRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MenuID,
+			&i.CategoryID,
+			&i.ShownCategoryID,
+			&i.SourceID,
+			&i.Name,
+			&i.NameAm,
+			&i.Description,
+			&i.DescriptionAm,
+			&i.PriceCents,
+			&i.Photo,
+			&i.Fasting,
+			&i.Tags,
+			&i.Popular,
+			&i.OptionChoice,
+			&i.Changed,
+			&i.SoldOut,
+			&i.SortOrder,
+			&i.Active,
+			&i.BranchID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const copyCategoryOf = `-- name: CopyCategoryOf :one
+SELECT id
+FROM menu_categories
+WHERE menu_id = $1 AND source_id = $2
+`
+
+type CopyCategoryOfParams struct {
+	MenuID   uuid.UUID
+	SourceID *uuid.UUID
+}
+
+// A menu's copy of a cafe category.
+func (q *Queries) CopyCategoryOf(ctx context.Context, arg CopyCategoryOfParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, copyCategoryOf, arg.MenuID, arg.SourceID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const copyNewCafeItems = `-- name: CopyNewCafeItems :many
+INSERT INTO menu_items (menu_id, category_id, source_id, name, name_am, description, description_am,
+                        price_cents, photo, fasting, tags, popular, option_choice, sort_order)
+SELECT $1::uuid, k.id, i.id, i.name, i.name_am, i.description, i.description_am,
+       i.price_cents, i.photo, i.fasting, i.tags, i.popular, i.option_choice, i.sort_order
+FROM menu_items i
+JOIN menu_categories c ON c.id = i.category_id AND c.active
+JOIN menu_categories k ON k.menu_id = $1::uuid AND k.source_id = c.id
+WHERE i.menu_id = $2::uuid
+  AND i.active
+  AND NOT EXISTS (SELECT 1 FROM menu_items x WHERE x.menu_id = $1::uuid AND x.source_id = i.id)
+RETURNING id
+`
+
+type CopyNewCafeItemsParams struct {
+	CopyID   uuid.UUID
+	SharedID uuid.UUID
+}
+
+// As CopyNewItems, with what the staff pages add to a dish. Answers the new
+// copies, so that their sizes and options follow.
+func (q *Queries) CopyNewCafeItems(ctx context.Context, arg CopyNewCafeItemsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, copyNewCafeItems, arg.CopyID, arg.SharedID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const copyNewCategories = `-- name: CopyNewCategories :exec
@@ -416,6 +631,45 @@ func (q *Queries) GetBranchMenuForUpdate(ctx context.Context, branchID *uuid.UUI
 	row := q.db.QueryRow(ctx, getBranchMenuForUpdate, branchID)
 	var i GetBranchMenuForUpdateRow
 	err := row.Scan(&i.ID, &i.SourceMenuID)
+	return i, err
+}
+
+const getCafeMenu = `-- name: GetCafeMenu :one
+SELECT id, name
+FROM menus
+WHERE cafe_menu
+`
+
+type GetCafeMenuRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+func (q *Queries) GetCafeMenu(ctx context.Context) (GetCafeMenuRow, error) {
+	row := q.db.QueryRow(ctx, getCafeMenu)
+	var i GetCafeMenuRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
+}
+
+const getCafeMenuForUpdate = `-- name: GetCafeMenuForUpdate :one
+SELECT id, name
+FROM menus
+WHERE cafe_menu
+FOR UPDATE
+`
+
+type GetCafeMenuForUpdateRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// Locked, so that the cafe menu's changes and the copies they reach wait
+// for each other.
+func (q *Queries) GetCafeMenuForUpdate(ctx context.Context) (GetCafeMenuForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getCafeMenuForUpdate)
+	var i GetCafeMenuForUpdateRow
+	err := row.Scan(&i.ID, &i.Name)
 	return i, err
 }
 
@@ -984,6 +1238,607 @@ func (q *Queries) ListSizes(ctx context.Context, menuID uuid.UUID) ([]ListSizesR
 	return items, nil
 }
 
+const makeCafeMenu = `-- name: MakeCafeMenu :execrows
+
+INSERT INTO menus (name, cafe_menu)
+VALUES ($1, true)
+ON CONFLICT (cafe_menu) WHERE cafe_menu DO NOTHING
+`
+
+// --- The staff pages' menu (/manage/, docs/WEB-MENU-STOCK.md) ----------------------
+// The cafe menu, made once: two first calls at once make one, and only
+// that one counts a row.
+func (q *Queries) MakeCafeMenu(ctx context.Context, name string) (int64, error) {
+	result, err := q.db.Exec(ctx, makeCafeMenu, name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const manageCategories = `-- name: ManageCategories :many
+SELECT id, source_id, name, name_am, sort_order, active
+FROM menu_categories
+WHERE menu_id = $1
+ORDER BY sort_order, name, id
+`
+
+type ManageCategoriesRow struct {
+	ID        uuid.UUID
+	SourceID  *uuid.UUID
+	Name      string
+	NameAm    *string
+	SortOrder int32
+	Active    bool
+}
+
+func (q *Queries) ManageCategories(ctx context.Context, menuID uuid.UUID) ([]ManageCategoriesRow, error) {
+	rows, err := q.db.Query(ctx, manageCategories, menuID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ManageCategoriesRow{}
+	for rows.Next() {
+		var i ManageCategoriesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceID,
+			&i.Name,
+			&i.NameAm,
+			&i.SortOrder,
+			&i.Active,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manageCreateItem = `-- name: ManageCreateItem :one
+INSERT INTO menu_items (menu_id, category_id, source_id, name, name_am, description, description_am,
+                        price_cents, photo, fasting, tags, popular, option_choice, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+RETURNING id
+`
+
+type ManageCreateItemParams struct {
+	MenuID        uuid.UUID
+	CategoryID    uuid.UUID
+	SourceID      *uuid.UUID
+	Name          string
+	NameAm        *string
+	Description   *string
+	DescriptionAm *string
+	PriceCents    int64
+	Photo         *string
+	Fasting       bool
+	Tags          []string
+	Popular       bool
+	OptionChoice  string
+	SortOrder     int32
+}
+
+func (q *Queries) ManageCreateItem(ctx context.Context, arg ManageCreateItemParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, manageCreateItem,
+		arg.MenuID,
+		arg.CategoryID,
+		arg.SourceID,
+		arg.Name,
+		arg.NameAm,
+		arg.Description,
+		arg.DescriptionAm,
+		arg.PriceCents,
+		arg.Photo,
+		arg.Fasting,
+		arg.Tags,
+		arg.Popular,
+		arg.OptionChoice,
+		arg.SortOrder,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const manageCreateOption = `-- name: ManageCreateOption :exec
+INSERT INTO item_options (menu_id, item_id, source_id, name, name_am, extra_price_cents, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+`
+
+type ManageCreateOptionParams struct {
+	MenuID          uuid.UUID
+	ItemID          uuid.UUID
+	SourceID        *uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+	SortOrder       int32
+}
+
+func (q *Queries) ManageCreateOption(ctx context.Context, arg ManageCreateOptionParams) error {
+	_, err := q.db.Exec(ctx, manageCreateOption,
+		arg.MenuID,
+		arg.ItemID,
+		arg.SourceID,
+		arg.Name,
+		arg.NameAm,
+		arg.ExtraPriceCents,
+		arg.SortOrder,
+	)
+	return err
+}
+
+const manageCreateSize = `-- name: ManageCreateSize :exec
+INSERT INTO item_sizes (menu_id, item_id, source_id, name, name_am, price_cents, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+`
+
+type ManageCreateSizeParams struct {
+	MenuID     uuid.UUID
+	ItemID     uuid.UUID
+	SourceID   *uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	SortOrder  int32
+}
+
+func (q *Queries) ManageCreateSize(ctx context.Context, arg ManageCreateSizeParams) error {
+	_, err := q.db.Exec(ctx, manageCreateSize,
+		arg.MenuID,
+		arg.ItemID,
+		arg.SourceID,
+		arg.Name,
+		arg.NameAm,
+		arg.PriceCents,
+		arg.SortOrder,
+	)
+	return err
+}
+
+const manageItemForUpdate = `-- name: ManageItemForUpdate :one
+SELECT i.id, i.menu_id, i.category_id, COALESCE(c.source_id, c.id)::uuid AS shown_category_id,
+       i.source_id, i.name, i.name_am, i.description, i.description_am, i.price_cents, i.photo,
+       i.fasting, i.tags, i.popular, i.option_choice, i.changed, i.sold_out, i.sort_order, i.active,
+       m.branch_id
+FROM menu_items i
+JOIN menu_categories c ON c.id = i.category_id
+JOIN menus m ON m.id = i.menu_id
+WHERE i.id = $1
+FOR UPDATE OF i
+`
+
+type ManageItemForUpdateRow struct {
+	ID              uuid.UUID
+	MenuID          uuid.UUID
+	CategoryID      uuid.UUID
+	ShownCategoryID uuid.UUID
+	SourceID        *uuid.UUID
+	Name            string
+	NameAm          *string
+	Description     *string
+	DescriptionAm   *string
+	PriceCents      int64
+	Photo           *string
+	Fasting         bool
+	Tags            []string
+	Popular         bool
+	OptionChoice    string
+	Changed         []string
+	SoldOut         bool
+	SortOrder       int32
+	Active          bool
+	BranchID        *uuid.UUID
+}
+
+// A dish, locked, with its menu's branch (none for a shared menu).
+func (q *Queries) ManageItemForUpdate(ctx context.Context, id uuid.UUID) (ManageItemForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, manageItemForUpdate, id)
+	var i ManageItemForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.MenuID,
+		&i.CategoryID,
+		&i.ShownCategoryID,
+		&i.SourceID,
+		&i.Name,
+		&i.NameAm,
+		&i.Description,
+		&i.DescriptionAm,
+		&i.PriceCents,
+		&i.Photo,
+		&i.Fasting,
+		&i.Tags,
+		&i.Popular,
+		&i.OptionChoice,
+		&i.Changed,
+		&i.SoldOut,
+		&i.SortOrder,
+		&i.Active,
+		&i.BranchID,
+	)
+	return i, err
+}
+
+const manageItems = `-- name: ManageItems :many
+SELECT i.id, i.menu_id, i.category_id, COALESCE(c.source_id, c.id)::uuid AS shown_category_id,
+       i.source_id, i.name, i.name_am, i.description, i.description_am, i.price_cents, i.photo,
+       i.fasting, i.tags, i.popular, i.option_choice, i.changed, i.sold_out, i.sort_order, i.active
+FROM menu_items i
+JOIN menu_categories c ON c.id = i.category_id
+WHERE i.menu_id = $1
+ORDER BY c.sort_order, c.name, c.id, i.sort_order, i.name, i.id
+`
+
+type ManageItemsRow struct {
+	ID              uuid.UUID
+	MenuID          uuid.UUID
+	CategoryID      uuid.UUID
+	ShownCategoryID uuid.UUID
+	SourceID        *uuid.UUID
+	Name            string
+	NameAm          *string
+	Description     *string
+	DescriptionAm   *string
+	PriceCents      int64
+	Photo           *string
+	Fasting         bool
+	Tags            []string
+	Popular         bool
+	OptionChoice    string
+	Changed         []string
+	SoldOut         bool
+	SortOrder       int32
+	Active          bool
+}
+
+// In the order the menu shows them, with the cafe category each is in.
+func (q *Queries) ManageItems(ctx context.Context, menuID uuid.UUID) ([]ManageItemsRow, error) {
+	rows, err := q.db.Query(ctx, manageItems, menuID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ManageItemsRow{}
+	for rows.Next() {
+		var i ManageItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MenuID,
+			&i.CategoryID,
+			&i.ShownCategoryID,
+			&i.SourceID,
+			&i.Name,
+			&i.NameAm,
+			&i.Description,
+			&i.DescriptionAm,
+			&i.PriceCents,
+			&i.Photo,
+			&i.Fasting,
+			&i.Tags,
+			&i.Popular,
+			&i.OptionChoice,
+			&i.Changed,
+			&i.SoldOut,
+			&i.SortOrder,
+			&i.Active,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manageOptions = `-- name: ManageOptions :many
+SELECT id, source_id, name, name_am, extra_price_cents, sort_order, active
+FROM item_options
+WHERE item_id = $1
+ORDER BY sort_order, name, id
+`
+
+type ManageOptionsRow struct {
+	ID              uuid.UUID
+	SourceID        *uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+	SortOrder       int32
+	Active          bool
+}
+
+func (q *Queries) ManageOptions(ctx context.Context, itemID uuid.UUID) ([]ManageOptionsRow, error) {
+	rows, err := q.db.Query(ctx, manageOptions, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ManageOptionsRow{}
+	for rows.Next() {
+		var i ManageOptionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceID,
+			&i.Name,
+			&i.NameAm,
+			&i.ExtraPriceCents,
+			&i.SortOrder,
+			&i.Active,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manageOptionsOfMenu = `-- name: ManageOptionsOfMenu :many
+SELECT id, item_id, name, name_am, extra_price_cents, sort_order, active
+FROM item_options
+WHERE menu_id = $1 AND active
+ORDER BY sort_order, name, id
+`
+
+type ManageOptionsOfMenuRow struct {
+	ID              uuid.UUID
+	ItemID          uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+	SortOrder       int32
+	Active          bool
+}
+
+func (q *Queries) ManageOptionsOfMenu(ctx context.Context, menuID uuid.UUID) ([]ManageOptionsOfMenuRow, error) {
+	rows, err := q.db.Query(ctx, manageOptionsOfMenu, menuID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ManageOptionsOfMenuRow{}
+	for rows.Next() {
+		var i ManageOptionsOfMenuRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.Name,
+			&i.NameAm,
+			&i.ExtraPriceCents,
+			&i.SortOrder,
+			&i.Active,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manageSizes = `-- name: ManageSizes :many
+SELECT id, source_id, name, name_am, price_cents, sort_order, active
+FROM item_sizes
+WHERE item_id = $1
+ORDER BY sort_order, name, id
+`
+
+type ManageSizesRow struct {
+	ID         uuid.UUID
+	SourceID   *uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	SortOrder  int32
+	Active     bool
+}
+
+// An item's sizes, switched off too, with the cafe size each copies.
+func (q *Queries) ManageSizes(ctx context.Context, itemID uuid.UUID) ([]ManageSizesRow, error) {
+	rows, err := q.db.Query(ctx, manageSizes, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ManageSizesRow{}
+	for rows.Next() {
+		var i ManageSizesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceID,
+			&i.Name,
+			&i.NameAm,
+			&i.PriceCents,
+			&i.SortOrder,
+			&i.Active,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manageSizesOfMenu = `-- name: ManageSizesOfMenu :many
+SELECT id, item_id, name, name_am, price_cents, sort_order, active
+FROM item_sizes
+WHERE menu_id = $1 AND active
+ORDER BY sort_order, name, id
+`
+
+type ManageSizesOfMenuRow struct {
+	ID         uuid.UUID
+	ItemID     uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	SortOrder  int32
+	Active     bool
+}
+
+func (q *Queries) ManageSizesOfMenu(ctx context.Context, menuID uuid.UUID) ([]ManageSizesOfMenuRow, error) {
+	rows, err := q.db.Query(ctx, manageSizesOfMenu, menuID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ManageSizesOfMenuRow{}
+	for rows.Next() {
+		var i ManageSizesOfMenuRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.Name,
+			&i.NameAm,
+			&i.PriceCents,
+			&i.SortOrder,
+			&i.Active,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manageUpdateItem = `-- name: ManageUpdateItem :exec
+UPDATE menu_items
+SET category_id = $2, name = $3, name_am = $4, description = $5, description_am = $6,
+    price_cents = $7, photo = $8, fasting = $9, tags = $10, popular = $11, option_choice = $12,
+    changed = $13, active = $14
+WHERE id = $1
+`
+
+type ManageUpdateItemParams struct {
+	ID            uuid.UUID
+	CategoryID    uuid.UUID
+	Name          string
+	NameAm        *string
+	Description   *string
+	DescriptionAm *string
+	PriceCents    int64
+	Photo         *string
+	Fasting       bool
+	Tags          []string
+	Popular       bool
+	OptionChoice  string
+	Changed       []string
+	Active        bool
+}
+
+func (q *Queries) ManageUpdateItem(ctx context.Context, arg ManageUpdateItemParams) error {
+	_, err := q.db.Exec(ctx, manageUpdateItem,
+		arg.ID,
+		arg.CategoryID,
+		arg.Name,
+		arg.NameAm,
+		arg.Description,
+		arg.DescriptionAm,
+		arg.PriceCents,
+		arg.Photo,
+		arg.Fasting,
+		arg.Tags,
+		arg.Popular,
+		arg.OptionChoice,
+		arg.Changed,
+		arg.Active,
+	)
+	return err
+}
+
+const manageUpdateOption = `-- name: ManageUpdateOption :exec
+UPDATE item_options
+SET source_id = $2, name = $3, name_am = $4, extra_price_cents = $5, sort_order = $6, active = $7
+WHERE id = $1
+`
+
+type ManageUpdateOptionParams struct {
+	ID              uuid.UUID
+	SourceID        *uuid.UUID
+	Name            string
+	NameAm          *string
+	ExtraPriceCents int64
+	SortOrder       int32
+	Active          bool
+}
+
+func (q *Queries) ManageUpdateOption(ctx context.Context, arg ManageUpdateOptionParams) error {
+	_, err := q.db.Exec(ctx, manageUpdateOption,
+		arg.ID,
+		arg.SourceID,
+		arg.Name,
+		arg.NameAm,
+		arg.ExtraPriceCents,
+		arg.SortOrder,
+		arg.Active,
+	)
+	return err
+}
+
+const manageUpdateSize = `-- name: ManageUpdateSize :exec
+UPDATE item_sizes
+SET source_id = $2, name = $3, name_am = $4, price_cents = $5, sort_order = $6, active = $7
+WHERE id = $1
+`
+
+type ManageUpdateSizeParams struct {
+	ID         uuid.UUID
+	SourceID   *uuid.UUID
+	Name       string
+	NameAm     *string
+	PriceCents int64
+	SortOrder  int32
+	Active     bool
+}
+
+func (q *Queries) ManageUpdateSize(ctx context.Context, arg ManageUpdateSizeParams) error {
+	_, err := q.db.Exec(ctx, manageUpdateSize,
+		arg.ID,
+		arg.SourceID,
+		arg.Name,
+		arg.NameAm,
+		arg.PriceCents,
+		arg.SortOrder,
+		arg.Active,
+	)
+	return err
+}
+
+const moveItemsTo = `-- name: MoveItemsTo :exec
+UPDATE menu_items
+SET category_id = $1::uuid
+WHERE category_id = $2::uuid
+`
+
+type MoveItemsToParams struct {
+	ToID   uuid.UUID
+	FromID uuid.UUID
+}
+
+// Every dish of a category moves to another of the same menu.
+func (q *Queries) MoveItemsTo(ctx context.Context, arg MoveItemsToParams) error {
+	_, err := q.db.Exec(ctx, moveItemsTo, arg.ToID, arg.FromID)
+	return err
+}
+
 const nextCategorySortOrder = `-- name: NextCategorySortOrder :one
 
 SELECT COALESCE(MAX(sort_order) + 1, 0)::integer
@@ -1083,6 +1938,48 @@ func (q *Queries) SetItemPhoto(ctx context.Context, arg SetItemPhotoParams) (Set
 		&i.Active,
 	)
 	return i, err
+}
+
+const setSoldOut = `-- name: SetSoldOut :exec
+UPDATE menu_items
+SET sold_out = $2
+WHERE id = $1
+`
+
+type SetSoldOutParams struct {
+	ID      uuid.UUID
+	SoldOut bool
+}
+
+func (q *Queries) SetSoldOut(ctx context.Context, arg SetSoldOutParams) error {
+	_, err := q.db.Exec(ctx, setSoldOut, arg.ID, arg.SoldOut)
+	return err
+}
+
+const syncCopyCategories = `-- name: SyncCopyCategories :exec
+UPDATE menu_categories
+SET name = $2, name_am = $3, sort_order = $4, active = $5
+WHERE source_id = $1
+`
+
+type SyncCopyCategoriesParams struct {
+	SourceID  *uuid.UUID
+	Name      string
+	NameAm    *string
+	SortOrder int32
+	Active    bool
+}
+
+// Every copy of a cafe category takes its names, order and switch.
+func (q *Queries) SyncCopyCategories(ctx context.Context, arg SyncCopyCategoriesParams) error {
+	_, err := q.db.Exec(ctx, syncCopyCategories,
+		arg.SourceID,
+		arg.Name,
+		arg.NameAm,
+		arg.SortOrder,
+		arg.Active,
+	)
+	return err
 }
 
 const updateCategory = `-- name: UpdateCategory :one

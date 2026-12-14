@@ -122,6 +122,24 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | GET | `/api/v1/me` | staff | From the login (rule 2) | reads | ✓ |
 | GET | `/api/v1/me/buzz` | staff | From the login (rule 2) | reads | ✓ |
 | PUT | `/api/v1/me/buzz` | staff | The caller's own (from the login) | level | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/menu` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/menu/items` | manager | Refused: 403 or 404 | walk | ✓ |
+| PUT | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}` | manager | Refused: 403 or 404 | walk | ✓ |
+| DELETE | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}` | manager | Refused: 403 or 404 | walk | ✓ |
+| PUT | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/photo` | manager | Refused: 403 or 404 | walk | ✓ |
+| DELETE | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/photo` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/restore` | manager | Refused: 403 or 404 | walk | ✓ |
+| PUT | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/sold-out` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/menu` | manager | The cafe menu, which every branch shares; no branch's own dishes | reads | ✓ |
+| POST | `/api/v1/manage/menu/categories` | owner | The owner only | level | ✓ |
+| PATCH | `/api/v1/manage/menu/categories/{category_id}` | owner | The owner only | level | ✓ |
+| DELETE | `/api/v1/manage/menu/categories/{category_id}` | owner | The owner only | level | ✓ |
+| PUT | `/api/v1/manage/menu/category-order` | owner | The owner only | level | ✓ |
+| POST | `/api/v1/manage/menu/items` | owner | The owner only | level | ✓ |
+| PUT | `/api/v1/manage/menu/items/{item_id}` | owner | The owner only | level | ✓ |
+| DELETE | `/api/v1/manage/menu/items/{item_id}` | owner | The owner only | level | ✓ |
+| PUT | `/api/v1/manage/menu/items/{item_id}/photo` | owner | The owner only | level | ✓ |
+| DELETE | `/api/v1/manage/menu/items/{item_id}/photo` | owner | The owner only | level | ✓ |
 | GET | `/api/v1/me/day` | staff | From the login (rule 2) | reads | ✓ |
 | PUT | `/api/v1/me/password` | owner | The owner only | level | ✓ |
 | GET | `/api/v1/me/payments` | staff | From the login (rule 2) | reads | ✓ |

@@ -82,6 +82,7 @@ func (a *App) routes() http.Handler {
 	a.hub.Register(stream, a.auth.Recheck)
 	guest.Register(api, a.db)
 	menus.Register(api, a.db, a.audit, a.photos)
+	menus.RegisterManage(api, a.db, a.audit, a.events, a.photos, menuStock{a.stock})
 	a.payments.Register(api)
 	ratings.New(a.db, a.clock).Register(api)
 	releases.New(a.cfg.DataDir, a.cfg.PublicURL, a.log).Register(api, root)

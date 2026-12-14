@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.20.0
+  version: 0.21.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -676,6 +676,8 @@ tags:
     description: The record of who changed what, and when
   - name: guest
     description: A guest's phone, with no login
+  - name: manage
+    description: "The staff pages' menu and stock, for the owner and the managers (`docs/WEB-MENU-STOCK.md`). New beside the others: no endpoint the waiter app uses changes"
 
 paths:
   /meta:
@@ -6084,6 +6086,479 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /manage/menu:
+    get:
+      tags: [manage]
+      operationId: getCafeMenu
+      summary: The cafe menu, as the staff pages edit it
+      x-access-level: manager
+      description: |
+        The one menu of the cafe, which every branch follows (`docs/WEB-MENU-STOCK.md`):
+        its categories in order, and its dishes switched on. A read makes nothing: until the
+        owner's first change makes the cafe menu, it has no categories and no dishes.
+
+        A dish here has no `sold_out`, `stock`, `short` or branch fields: those are a
+        branch's (`source` is `shared`, `changed` empty, `hidden` false, `shared` null).
+      responses:
+        "200":
+          description: The cafe menu
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/menu/categories:
+    post:
+      tags: [manage]
+      operationId: createCafeCategory
+      summary: Add a category to the cafe menu, and so to every branch
+      x-access-level: owner
+      description: It goes last. Every branch's menu gets it at once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageCategoryNames"
+            example:
+              name: Juices
+              name_am: ጭማቂዎች
+      responses:
+        "201":
+          description: The cafe menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/menu/categories/{category_id}:
+    parameters:
+      - $ref: "#/components/parameters/CategoryID"
+    patch:
+      tags: [manage]
+      operationId: renameCafeCategory
+      summary: Rename a category of the cafe menu, in every branch
+      x-access-level: owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageCategoryNames"
+      responses:
+        "200":
+          description: The cafe menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [manage]
+      operationId: removeCafeCategory
+      summary: Take a category off the cafe menu, and off every branch
+      x-access-level: owner
+      description: |
+        The category is switched off, never deleted. Its dishes, the branches' own ones
+        included, first move to `move_to`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `category_not_empty` | It has dishes switched on, in the cafe menu or a branch's, and `move_to` is not given |
+        | 422 | `validation_failed` | `move_to` is not another category of the cafe menu, switched on |
+      parameters:
+        - name: move_to
+          in: query
+          required: false
+          description: The category its dishes move to
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The cafe menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/menu/category-order:
+    put:
+      tags: [manage]
+      operationId: orderCafeCategories
+      summary: Put the cafe menu's categories in a new order, in every branch
+      x-access-level: owner
+      description: |
+        `ids` names every category of the cafe menu that is switched on, once, in the new
+        order. Anything else is `validation_failed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageCategoryOrder"
+      responses:
+        "200":
+          description: The cafe menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/menu/items:
+    post:
+      tags: [manage]
+      operationId: createCafeItem
+      summary: Add a dish to the cafe menu, and so to every branch
+      x-access-level: owner
+      description: |
+        Every branch that follows the cafe menu gets it at once, with the same sizes and
+        options.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageItemFields"
+      responses:
+        "201":
+          description: The cafe menu, as it is now, and the new dish's ID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenuAdded"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/menu/items/{item_id}:
+    parameters:
+      - $ref: "#/components/parameters/ItemID"
+    put:
+      tags: [manage]
+      operationId: saveCafeItem
+      summary: Save a dish of the cafe menu, and what branches have not changed of it
+      x-access-level: owner
+      description: |
+        The whole dish, as the pages' dish window holds it. Each branch's copy takes the
+        fields that branch has not changed. Sizes and options are matched by `id`: one
+        without an ID is new, one left out is switched off.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageItemFields"
+      responses:
+        "200":
+          description: The cafe menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [manage]
+      operationId: removeCafeItem
+      summary: Take a dish off the cafe menu and off every branch
+      x-access-level: owner
+      description: Switched off, never deleted. Past orders keep it.
+      responses:
+        "200":
+          description: The cafe menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/menu/items/{item_id}/photo:
+    parameters:
+      - $ref: "#/components/parameters/ItemID"
+    put:
+      tags: [manage]
+      operationId: setCafeItemPhoto
+      summary: Set the photo of a dish of the cafe menu
+      x-access-level: owner
+      description: |
+        As `PUT /menu-items/{item_id}/photo`: the body is the picture (JPEG, PNG or WebP, at
+        most 5 MB). Each branch that has not set its own photo shows it.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 413 | `body_too_large` | The picture is over the size limit |
+        | 422 | `photo_not_allowed` | The body is not a JPEG, PNG or WebP picture, or it is damaged |
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/png:
+            schema:
+              type: string
+              format: binary
+          image/webp:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The cafe menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [manage]
+      operationId: removeCafeItemPhoto
+      summary: Remove the photo of a dish of the cafe menu
+      x-access-level: owner
+      responses:
+        "200":
+          description: The cafe menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/branches/{branch_id}/menu:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: getManagedBranchMenu
+      summary: A branch's menu, as the staff pages edit it
+      x-access-level: manager
+      description: |
+        The branch's menu switched on: the cafe menu's dishes as this branch has them, with
+        what it changed and the cafe's version beside it, its own dishes, and the cafe
+        dishes it does not offer (`hidden`). A read makes nothing: a branch with no menu
+        switched on is shown the cafe menu's dishes as its copy would have them, under the
+        cafe dishes' ids, and its first change makes the copy. The calls on a dish take
+        such an id for the copy's; their answer has the copy's ids.
+
+        A manager reads their own branch; another branch answers `not_found`.
+      responses:
+        "200":
+          description: The branch's menu
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/branches/{branch_id}/menu/items:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    post:
+      tags: [manage]
+      operationId: createBranchOwnItem
+      summary: Add a dish that only this branch serves
+      x-access-level: manager
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageItemFields"
+      responses:
+        "201":
+          description: The branch's menu, as it is now, and the new dish's ID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenuAdded"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/branches/{branch_id}/menu/items/{item_id}:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/ItemID"
+    put:
+      tags: [manage]
+      operationId: saveBranchItem
+      summary: Save a dish of a branch's menu
+      x-access-level: manager
+      description: |
+        The whole dish. On a cafe dish, every field that now differs from the cafe's is
+        the branch's change, kept when the cafe menu changes; a field set back to the
+        cafe's follows it again. Sizes and options are matched by `id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageItemFields"
+      responses:
+        "200":
+          description: The branch's menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [manage]
+      operationId: removeBranchItem
+      summary: Stop offering a dish in this branch
+      x-access-level: manager
+      description: |
+        A cafe dish is only not offered here (`hidden`); the cafe menu and the other branches
+        keep it. A branch's own dish is switched off. Nothing is deleted.
+      responses:
+        "200":
+          description: The branch's menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/branches/{branch_id}/menu/items/{item_id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/ItemID"
+    post:
+      tags: [manage]
+      operationId: restoreBranchItem
+      summary: Offer a cafe dish again, or follow the cafe menu again
+      x-access-level: manager
+      description: |
+        `offer`: a dish this branch does not offer is offered again, with its changes.
+        `shared`: the branch's changes are dropped, and the dish follows the cafe menu
+        again in every field.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `conflict` | The dish is not a cafe dish, or the cafe menu took it off |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageRestore"
+      responses:
+        "200":
+          description: The branch's menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/branches/{branch_id}/menu/items/{item_id}/sold-out:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/ItemID"
+    put:
+      tags: [manage]
+      operationId: setBranchItemSoldOut
+      summary: Mark a dish sold out in this branch, or back
+      x-access-level: manager
+      description: |
+        The same mark the waiter app sets: guests cannot order it while it is sold out, and
+        every screen reads the menu again (`menu.changed`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageSoldOut"
+      responses:
+        "200":
+          description: The branch's menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/branches/{branch_id}/menu/items/{item_id}/photo:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/ItemID"
+    put:
+      tags: [manage]
+      operationId: setBranchItemPhoto
+      summary: Set this branch's photo of a dish
+      x-access-level: manager
+      description: |
+        On a cafe dish, the photo becomes this branch's change. The body is the picture
+        (JPEG, PNG or WebP, at most 5 MB).
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 413 | `body_too_large` | The picture is over the size limit |
+        | 422 | `photo_not_allowed` | The body is not a JPEG, PNG or WebP picture, or it is damaged |
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/png:
+            schema:
+              type: string
+              format: binary
+          image/webp:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The branch's menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [manage]
+      operationId: removeBranchItemPhoto
+      summary: Show no photo of this dish in this branch
+      x-access-level: manager
+      responses:
+        "200":
+          description: The branch's menu, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageMenu"
+        default:
+          $ref: "#/components/responses/Error"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -11182,3 +11657,394 @@ components:
         message:
           type: string
           description: Plain English for developers
+    ManageMenu:
+      type: object
+      additionalProperties: false
+      description: |
+        A menu as the staff pages edit it: the cafe menu, or one branch's
+        (`docs/WEB-MENU-STOCK.md`).
+      required: [categories, items]
+      properties:
+        categories:
+          type: array
+          description: The cafe menu's categories switched on, in order. The same in every branch
+          items:
+            $ref: "#/components/schemas/ManageCategory"
+        items:
+          type: array
+          description: |
+            The dishes switched on, by category and order. In a branch, also the cafe dishes
+            it does not offer (`hidden`).
+          items:
+            $ref: "#/components/schemas/ManageItem"
+    ManageMenuAdded:
+      allOf:
+        - $ref: "#/components/schemas/ManageMenu"
+        - type: object
+          required: [added_id]
+          properties:
+            added_id:
+              type: string
+              format: uuid
+              description: The new dish
+    ManageCategory:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The cafe menu's category. A branch's menu answers the same ID
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+    ManageCategoryNames:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+    ManageCategoryOrder:
+      type: object
+      additionalProperties: false
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+    DietTag:
+      type: string
+      enum:
+        - vegetarian
+        - vegan
+        - gluten_free
+        - dairy_free
+        - nut_free
+        - spicy
+        - halal
+        - kosher
+    ManageSize:
+      type: object
+      additionalProperties: false
+      required: [name, price_cents]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Left out for a new size
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+    ManageOption:
+      type: object
+      additionalProperties: false
+      required: [name, extra_price_cents]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Left out for a new option
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+        extra_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+    ManageItemFields:
+      type: object
+      additionalProperties: false
+      description: What the dish window holds. Saved whole
+      required:
+        - category_id
+        - name
+        - price_cents
+        - fasting
+        - sizes
+        - options
+        - option_choice
+      properties:
+        category_id:
+          type: string
+          format: uuid
+          description: A category of the cafe menu, switched on
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+        description:
+          type: string
+          nullable: true
+          maxLength: 500
+        description_am:
+          type: string
+          nullable: true
+          maxLength: 500
+        price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+          description: VAT included. With sizes, the smallest size's price is used
+        fasting:
+          type: boolean
+          description: Fasting food (ጾም), or not (ፍስክ)
+        tags:
+          type: array
+          maxItems: 8
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/DietTag"
+        popular:
+          type: boolean
+          description: Shown in the guests' Popular row
+        sizes:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/ManageSize"
+        options:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/ManageOption"
+        option_choice:
+          type: string
+          enum: [one, many]
+          description: "`one`: a guest picks one option at most"
+    ManageItemContent:
+      type: object
+      additionalProperties: false
+      description: A dish as the cafe menu has it
+      required:
+        - category_id
+        - name
+        - name_am
+        - description
+        - description_am
+        - price_cents
+        - fasting
+        - tags
+        - popular
+        - sizes
+        - options
+        - option_choice
+        - photo_url
+      properties:
+        category_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        description_am:
+          type: string
+          nullable: true
+        price_cents:
+          type: integer
+          format: int64
+        fasting:
+          type: boolean
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/DietTag"
+        popular:
+          type: boolean
+        sizes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageSizeShown"
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageOptionShown"
+        option_choice:
+          type: string
+          enum: [one, many]
+        photo_url:
+          type: string
+          nullable: true
+    ManageSizeShown:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am, price_cents]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        price_cents:
+          type: integer
+          format: int64
+    ManageOptionShown:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am, extra_price_cents]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        extra_price_cents:
+          type: integer
+          format: int64
+    ManageItem:
+      allOf:
+        - $ref: "#/components/schemas/ManageItemContent"
+        - type: object
+          required: [id, sold_out, stock, has_recipe, short, source, changed, hidden, shared]
+          properties:
+            id:
+              type: string
+              format: uuid
+              description: |
+                The dish on this menu: on a branch's menu, the branch's row, which the waiter
+                app and the orders use
+            sold_out:
+              type: boolean
+              description: Marked by a person, in this branch. Always false on the cafe menu
+            stock:
+              type: object
+              nullable: true
+              allOf:
+                - $ref: "#/components/schemas/ManageItemStock"
+              description: How many the branch's stock still makes. Null on the cafe menu, or with no recipe
+            has_recipe:
+              type: boolean
+              description: The dish, or one of its sizes, has a recipe on this menu
+            short:
+              type: array
+              description: Ingredients of its recipe that are low or out in this branch. A warning only
+              items:
+                $ref: "#/components/schemas/ManageShortIngredient"
+            source:
+              type: string
+              enum: [shared, branch]
+              description: "`shared`: a dish of the cafe menu. `branch`: only this branch serves it"
+            changed:
+              type: array
+              description: The fields this branch changed on a cafe dish; they no longer follow the cafe menu
+              items:
+                type: string
+                enum:
+                  - category_id
+                  - name
+                  - name_am
+                  - description
+                  - description_am
+                  - price_cents
+                  - fasting
+                  - tags
+                  - popular
+                  - sizes
+                  - options
+                  - option_choice
+                  - photo_url
+            hidden:
+              type: boolean
+              description: A cafe dish this branch does not offer
+            shared:
+              type: object
+              nullable: true
+              allOf:
+                - $ref: "#/components/schemas/ManageItemContent"
+              description: On a branch's menu, the cafe menu's version of a cafe dish. Null otherwise
+    ManageItemStock:
+      type: object
+      additionalProperties: false
+      required: [level, left, sizes]
+      properties:
+        level:
+          type: string
+          enum: [ok, low, out]
+        left:
+          type: integer
+          nullable: true
+          description: Portions the stock still makes. Null when it is not known
+        sizes:
+          type: array
+          description: For a dish with sizes, what the stock makes of each
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, left]
+            properties:
+              id:
+                type: string
+                format: uuid
+              left:
+                type: integer
+    ManageShortIngredient:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, name, name_am, level]
+      properties:
+        ingredient_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        level:
+          type: string
+          enum: [low, out]
+    ManageRestore:
+      type: object
+      additionalProperties: false
+      required: [what]
+      properties:
+        what:
+          type: string
+          enum: [offer, shared]
+    ManageSoldOut:
+      type: object
+      additionalProperties: false
+      required: [sold_out]
+      properties:
+        sold_out:
+          type: boolean
