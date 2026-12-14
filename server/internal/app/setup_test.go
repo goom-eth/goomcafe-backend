@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1317,6 +1318,195 @@ func TestSettingUpACafe(t *testing.T) {
 		"start": "06:30", "end": "14:30", "assignments": map[string]any{}, "all_day": []any{}, "only_day": false,
 	}, 200)
 	api.ok(owner, "GET", summitMorning, nil, 200)
+
+	// --- The staff pages' Live board (/manage/, WEB-LIVE-REPORTS.md, stage A)
+	// Sara works Bole's floor from the board: three free tables, A, B and C.
+	live := "/manage/branches/" + bole + "/live"
+	type liveTable struct {
+		ID       string  `json:"id"`
+		Name     string  `json:"name"`
+		Open     bool    `json:"open"`
+		Total    int     `json:"total"`
+		Calls    int     `json:"calls"`
+		WaiterID *string `json:"waiter_id"`
+		Group    *string `json:"group"`
+	}
+	var board []liveTable
+	api.ok(sara, "GET", live, nil, 200).decode(&board)
+	var freeTables []liveTable
+	for _, x := range board {
+		if !x.Open {
+			freeTables = append(freeTables, x)
+		}
+	}
+	if len(freeTables) < 3 {
+		t.Fatalf("Bole's board has %d free tables: %+v", len(freeTables), board)
+	}
+	ta, tb, tc := freeTables[0].ID, freeTables[1].ID, freeTables[2].ID
+	find := func(list []liveTable, id string) liveTable {
+		for _, x := range list {
+			if x.ID == id {
+				return x
+			}
+		}
+		t.Fatalf("table %s is not on the board", id)
+		return liveTable{}
+	}
+	// Table A goes to Yared for this shift.
+	api.ok(sara, "PUT", live+"/"+ta+"/waiter", map[string]any{"staff_id": yared}, 200).decode(&board)
+	if w := find(board, ta).WaiterID; w == nil || *w != yared {
+		t.Errorf("table A's waiter: %v", w)
+	}
+	api.ok(sara, "PUT", live+"/"+ta+"/waiter", map[string]any{"staff_id": uuid.NewString()}, 422)
+	// Two large drinks at A and one at B, put in from the board.
+	addLive := func(table string, qty int) {
+		api.ok(sara, "POST", live+"/"+table+"/orders", map[string]any{"lines": []map[string]any{
+			{"item_id": drink.ID, "size_id": drink.Sizes[1].ID, "option_ids": []string{}, "qty": qty},
+		}}, 200).decode(&board)
+	}
+	addLive(ta, 2)
+	addLive(tb, 1)
+	if a, b := find(board, ta), find(board, tb); !a.Open || a.Total != 6400 || b.Total != 3200 {
+		t.Errorf("after the orders, A %+v and B %+v", a, b)
+	}
+	type liveOrder struct {
+		ID      string `json:"id"`
+		Code    string `json:"code"`
+		TableID string `json:"table_id"`
+		Payment string `json:"payment"`
+		Paid    int    `json:"paid"`
+		Total   int    `json:"total"`
+		AddedBy string `json:"added_by"`
+		Lines   []struct {
+			Qty int `json:"qty"`
+		} `json:"lines"`
+	}
+	var orders []liveOrder
+	api.ok(sara, "GET", live+"/orders", nil, 200).decode(&orders)
+	var fromA liveOrder
+	for _, o := range orders {
+		if o.TableID == ta {
+			fromA = o
+		}
+	}
+	if len(fromA.Code) != 4 || fromA.Total != 6400 || fromA.AddedBy != "Sara Haile" || fromA.Payment != "unpaid" {
+		t.Errorf("table A's order: %+v", fromA)
+	}
+	// One of A's drinks goes to B, with the same code.
+	api.ok(sara, "POST", live+"/"+ta+"/move-items", map[string]any{"to": tb, "lines": []map[string]any{
+		{"order_id": fromA.ID, "line": 0, "qty": 1},
+	}}, 200).decode(&board)
+	if a, b := find(board, ta), find(board, tb); a.Total != 3200 || b.Total != 6400 {
+		t.Errorf("after moving a drink, A %+v and B %+v", a, b)
+	}
+	api.ok(sara, "GET", live+"/orders", nil, 200).decode(&orders)
+	codes := 0
+	for _, o := range orders {
+		if o.Code == fromA.Code {
+			codes++
+		}
+	}
+	if codes != 2 {
+		t.Errorf("%d orders have A's code %s, want 2", codes, fromA.Code)
+	}
+	// A and B pay together, then separately again.
+	api.ok(sara, "POST", live+"/"+ta+"/join", map[string]any{"table_id": tb}, 200).decode(&board)
+	if a, b := find(board, ta), find(board, tb); a.Group == nil || b.Group == nil || *a.Group != *b.Group {
+		t.Errorf("paying together, A %+v and B %+v", a, b)
+	}
+	api.ok(sara, "DELETE", live+"/"+ta+"/join", nil, 200).decode(&board)
+	if find(board, ta).Group != nil {
+		t.Error("A still pays with B")
+	}
+	// Dawit takes A's 32 ETB in cash at B; Sara moves it to A from the
+	// board, then B's guests leave without paying the rest.
+	api.okKey(dawitIn, "POST", "/tables/"+tb+"/payments/cash", "live-cash-b", map[string]any{"amount": 3200}, 200)
+	var boardMoney struct {
+		Payments []struct {
+			ID      string `json:"id"`
+			TableID string `json:"table_id"`
+			Method  string `json:"method"`
+		} `json:"payments"`
+		Tries []struct {
+			Result string `json:"result"`
+		} `json:"tries"`
+	}
+	api.ok(sara, "GET", live+"/money", nil, 200).decode(&boardMoney)
+	if len(boardMoney.Payments) == 0 || boardMoney.Payments[0].TableID != tb || boardMoney.Payments[0].Method != "cash" || len(boardMoney.Tries) == 0 {
+		t.Fatalf("today's money: %+v", boardMoney)
+	}
+	var record struct {
+		Kind      string `json:"kind"`
+		Amount    int    `json:"amount"`
+		Reason    string `json:"reason"`
+		By        string `json:"by"`
+		FromTable struct {
+			ID string `json:"id"`
+		} `json:"from_table"`
+	}
+	api.ok(sara, "POST", live+"/payments/"+boardMoney.Payments[0].ID+"/move", map[string]any{"to": ta, "reason": "Taken at B for A"}, 200).
+		decode(&record)
+	if record.Kind != "payment_moved" || record.Amount != 3200 || record.FromTable.ID != tb || record.By != "Sara Haile" {
+		t.Errorf("the move's record: %+v", record)
+	}
+	api.ok(sara, "POST", live+"/"+tb+"/close-unpaid", map[string]any{"reason": "The guests left"}, 200).decode(&record)
+	if record.Kind != "closed_unpaid" || record.Amount != 6400 {
+		t.Errorf("closing B unpaid: %+v", record)
+	}
+	api.ok(sara, "POST", live+"/"+tb+"/close-unpaid", map[string]any{"reason": "Again"}, 409)
+	api.ok(sara, "GET", live+"/orders", nil, 200).decode(&orders)
+	for _, o := range orders {
+		if o.AddedBy != "Sara Haile" {
+			continue // an order of earlier today
+		}
+		if o.TableID == ta && o.Payment != "cash" || o.TableID == tb && o.Payment != "left_unpaid" {
+			t.Errorf("after the money actions, an order: %+v", o)
+		}
+	}
+	// C's guest calls a third time; Sara clears it from the board.
+	var codeC string
+	for n, id := range table {
+		for _, s := range sheet.Stickers {
+			if id == tc && s.Number == n {
+				_, codeC, _ = strings.Cut(s.URL, "/t/")
+			}
+		}
+	}
+	guestC := api.guestJoin(codeC)
+	api.ok(guestC, "POST", "/guest/calls", map[string]any{"kind": "call"}, 200)
+	if _, err := database.Pool().Exec(context.Background(),
+		`UPDATE requests SET state = 'alert', taps = 3, alert_at = now() WHERE table_id = $1 AND state <> 'ended'`, tc); err != nil {
+		t.Fatal(err)
+	}
+	api.ok(sara, "POST", live+"/"+tc+"/clear", nil, 200).decode(&board)
+	if c := find(board, tc); c.Calls != 0 {
+		t.Errorf("after clearing, C: %+v", c)
+	}
+	api.ok(sara, "POST", live+"/"+tc+"/clear", nil, 409)
+	var waiters []struct {
+		ID     string `json:"id"`
+		Online bool   `json:"online"`
+	}
+	api.ok(sara, "GET", live+"/waiters", nil, 200).decode(&waiters)
+	if len(waiters) < 2 {
+		t.Errorf("Bole's waiters: %+v", waiters)
+	}
+	var last struct {
+		ID int64 `json:"id"`
+	}
+	api.ok(sara, "GET", live+"/events/last", nil, 200).decode(&last)
+	if last.ID%1000 != 999 {
+		t.Errorf("the line's last number: %d", last.ID)
+	}
+	var missed struct {
+		Events []struct {
+			Kind string `json:"kind"`
+		} `json:"events"`
+	}
+	api.ok(sara, "GET", live+"/events/missed?after="+strconv.FormatInt(last.ID-50*1000, 10), nil, 200).decode(&missed)
+	if len(missed.Events) == 0 {
+		t.Error("the line missed nothing in the last 50 events")
+	}
 
 	// --- Nobody reaches another branch (guarantee 3, GOO-9) -----------------
 	// Every route, with Bole's things in its path, called by Piassa's

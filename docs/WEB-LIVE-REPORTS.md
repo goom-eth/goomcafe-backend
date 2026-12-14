@@ -79,14 +79,14 @@ working as it does, through the open shift (`/branches/{b}/shifts/current`, `/me
 | Method and path | Answers | What it does |
 |---|---|---|
 | `GET /live` | `LiveTable[]` | Every table switched on, by number: its need (`bill_please`, `new_order`, `extra_order`, `called`, `none`) and since when, how many calls, open or not and since when, what is still owed, its waiter (`waiter_id`, `waiter_name`), the pay group it is in (`group`), and the last third call a manager cleared today |
+| `GET /live/orders` | `LiveOrder[]` | Today's orders, with their code, lines, total, how each was paid and what was paid of it |
 | `GET /live/money` | `{payments, records, tries}` | Today's payments (with `reference`, `payer`, `taken_by`, `settled`, `order_ids`); the money actions of today (`payment_moved`, `closed_unpaid`, with who, when, why and the orders' codes); every try at paying, refused ones too, from `check_tries` and the cash and not-checked payments |
 | `GET /live/waiters` | `[{id, name, online, since}]` | The branch's waiters switched on. See the decision on "online" |
-| `GET /live/events?after=N` | Server-Sent Events | The open line: `table`, `table_gone`, `order`, `order_gone`, `payment`, `record`, `try`, `waiter`, each with the **whole** changed thing, and an `event: ping` every 15 seconds. Numbers are the server's event numbers (they only grow) |
+| `GET /live/events?after=N` | Server-Sent Events | The open line: `table`, `table_gone`, `order`, `order_gone`, `payment`, `record`, `try`, `waiter`, each with the **whole** changed thing, and a `: ping` comment every 15 seconds. One event may touch several things, so they are numbered from the server's event number: event N sends N×1000, N×1000+1, …; N×1000+999 means "all of event N". The numbers only grow |
 | `GET /live/events/last` | `{id}` | The newest number, read before the picture |
 | `GET /live/events/missed?after=N` | `{events}` | What came after `N`, oldest first. 409 `too_old` when `N` is no longer kept (24 hours) |
 | `POST /live/{table}/clear` | `LiveTable[]` | Ends a third call, as `POST /requests/{request_id}/clear` |
 | `PUT /live/{table}/waiter` `{staff_id}` | `LiveTable[]` | Gives the table to another waiter for the open shift. See the decision |
-| `GET /live/order-menu` | the pages' order menu | What can be ordered now in this branch |
 | `POST /live/{table}/orders` `{lines}` | `LiveTable[]` | Adds an order, confirmed at once in the caller's name, priced by the server: the waiter app's order "by mouth" |
 | `POST /live/{table}/join` `{table_id}`, `DELETE /live/{table}/join` | `LiveTable[]` | Pay with another table, and undo it: the waiter app's pay groups |
 | `POST /live/{table}/move-items` `{to, lines}` | `LiveTable[]` | Moves some of a table's confirmed, unpaid lines to another table. See the decision |
@@ -96,6 +96,14 @@ working as it does, through the open shift (`/branches/{b}/shifts/current`, `/me
 The line follows the server's `events` table, the same that feeds the waiter app's line. For
 each event of the branch it sends the tables, orders, payments, records or tries it touched,
 read again as a whole. It needs no table of its own.
+
+**As built (0.23.0).** "Add order" reads the dishes from `GET /manage/branches/{b}/menu`
+(stage 1), so there is no separate order menu. The actions that exist in the waiter app's
+endpoints (clear, pay together, move a payment, close unpaid) run those very endpoints inside the
+server, for the caller, so their rules, audit entries and events are the same. Two events are the
+pages' own and never reach the waiter app's line: `try.recorded` (written by the database for
+each receipt checked, refused ones too) and `waiter.online` / `waiter.offline` (a waiter's phone
+opened its first line, or closed its last).
 
 ## Stage B: Orders
 
@@ -127,9 +135,9 @@ stay as they are, for the waiter app and anyone who reads them.
    codes), made by the server when any order is made (guest, waiter app or pages), unique in its
    branch for the day. The orders already there get one in the migration. The waiter app's
    endpoints do not send it.
-2. **Waiters online.** A waiter is online while their phone holds the open line (`/events`), or
-   called the server in the last 2 minutes (`staff_devices.last_seen_at`). `since` is when that
-   last changed. A `waiter` event goes on the line when it does.
+2. **Waiters online.** A waiter is online while their phone holds the open line (`/events`).
+   `since` is when that last changed (else their phone's last sign-in: `last_seen_at` is only
+   written at sign-in, so it cannot say "online"). A `waiter` event goes on the line when it does.
 3. **Giving a table to another waiter** changes the open shift only (`shift_assignments`, as a
    manager's `PUT /shifts/{shift_id}/assignments` would for that one table), and is audited as
    `table.waiter_changed`. With no open shift it answers 409 `no_open_shift`. The shifts planned

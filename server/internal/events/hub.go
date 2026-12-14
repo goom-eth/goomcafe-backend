@@ -44,6 +44,9 @@ type Viewer struct {
 	BranchID uuid.UUID
 	// GuestID is a guest phone's ID; then BranchID is its table's branch.
 	GuestID uuid.UUID
+	// Pages is the staff pages' line (Follow): it also receives the pages'
+	// own events, which no other line ever sends.
+	Pages bool
 }
 
 // Staff is the Viewer of a logged-in person.
@@ -53,6 +56,9 @@ func Staff(a actor.Actor) Viewer {
 
 // sees reports whether the event belongs on the viewer's line.
 func (v Viewer) sees(e sent) bool {
+	if PagesOnly(e.Kind) && !v.Pages {
+		return false
+	}
 	if v.GuestID != uuid.Nil {
 		return e.BranchID == v.BranchID && (e.AllGuests || slices.Contains(e.Guests, v.GuestID))
 	}
@@ -95,6 +101,10 @@ type Hub struct {
 	last    int64 // the newest event sent
 	lines   map[*line]struct{}
 	stopped bool
+
+	// The waiters whose phone holds a line, for the staff pages (pages.go).
+	presence Presence
+	present  map[uuid.UUID]*here
 }
 
 // Options are the hub's settings. The zero values are the real ones.
@@ -115,12 +125,13 @@ func NewHub(database *db.DB, log *slog.Logger, opts Options) *Hub {
 		opts.Beat = 15 * time.Second
 	}
 	return &Hub{
-		db:    database,
-		q:     eventsdb.New(database.Pool()),
-		log:   log,
-		clock: opts.Clock,
-		beat:  opts.Beat,
-		lines: map[*line]struct{}{},
+		db:      database,
+		q:       eventsdb.New(database.Pool()),
+		log:     log,
+		clock:   opts.Clock,
+		beat:    opts.Beat,
+		lines:   map[*line]struct{}{},
+		present: map[uuid.UUID]*here{},
 	}
 }
 
@@ -271,6 +282,7 @@ func (h *Hub) join(ctx context.Context, v Viewer) (*line, int64, error) {
 	}
 	l := &line{viewer: v, ch: make(chan sent, lineBuffer)}
 	h.lines[l] = struct{}{}
+	h.arrive(v)
 	return l, h.last, nil
 }
 
@@ -282,6 +294,7 @@ func (h *Hub) leave(l *line) {
 		delete(h.lines, l)
 		close(l.ch)
 	}
+	h.depart(l.viewer)
 }
 
 // Stop closes every line and refuses new ones. The server calls it first

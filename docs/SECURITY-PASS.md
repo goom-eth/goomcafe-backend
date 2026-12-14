@@ -131,6 +131,21 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | POST | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/restore` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/manage/branches/{branch_id}/shifts/{date}/{shift}` | manager | Refused: 403 or 404 | walk | ✓ |
 | PUT | `/api/v1/manage/branches/{branch_id}/shifts/{date}/{shift}` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/live` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/live/orders` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/live/money` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/live/waiters` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/live/events` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/live/events/last` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/live/events/missed` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/live/{table_id}/clear` | manager | Refused: 403 or 404 | walk | ✓ |
+| PUT | `/api/v1/manage/branches/{branch_id}/live/{table_id}/waiter` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/live/{table_id}/orders` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/live/{table_id}/join` | manager | Refused: 403 or 404 | walk | ✓ |
+| DELETE | `/api/v1/manage/branches/{branch_id}/live/{table_id}/join` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/live/{table_id}/move-items` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/live/payments/{payment_id}/move` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/live/{table_id}/close-unpaid` | manager | Refused: 403 or 404 | walk | ✓ |
 | PUT | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/sold-out` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/manage/menu` | manager | The cafe menu, which every branch shares; no branch's own dishes | reads | ✓ |
 | POST | `/api/v1/manage/menu/categories` | owner | The owner only | level | ✓ |

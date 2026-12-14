@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.22.0
+  version: 0.23.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -5476,9 +5476,12 @@ paths:
         | `shift.created`, `shift.updated`, `shift.assignments_set` | `shift` | |
         | `shift_plan.saved` | `branch` | A manager saved a standing shift plan of the staff pages (0.22.0). `details.shift` names it; the hours, each table's waiter and `all_day`, from and to |
         | `shift.opened`, `shift.closed` | `shift` | |
+        | `table.waiter_changed` | `table` | The staff pages' Live gave the table to another waiter in the open shift (0.23.0). `details.staff_id` from and to, and `details.shift_id` |
         | `menu_item.sold_out` | `menu_item` | A waiter refused an item as sold out, which marked it sold out (point 13); or a waiter marked it sold out, or back on the menu (`details.sold_out`) |
         | `order_item.changed` | `order_item` | The waiter app changed how many of a line the guest gets, or took it off (`details.quantity`, and `details.state` when it is off) |
         | `order_item.cancelled` | `order_item` | A manager cancelled a confirmed item |
+        | `order.added` | `order` | The staff pages' Live added an order for the guests (0.23.0). `details.table_id`, `details.total_cents` |
+        | `order_items.moved` | `table` | The staff pages' Live moved items to another table (0.23.0). `details.to_table_id`, `details.amount_cents`, and `details.lines` (`order_item_id`, `quantity`) |
         | `request.cleared` | `request` | A manager cleared a request |
         | `table.guests_moved` | `table` | A waiter moved the guests of this table to another (0.14.0). `details` holds both tables' numbers, and the visit |
         | `bank_accounts.replaced` | `cafe` | The owner replaced the cafe's bank accounts. `details.accounts` holds the list before and after |
@@ -6638,6 +6641,434 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ManageShiftPlan"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /manage/branches/{branch_id}/live:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: getLiveTables
+      summary: The Live board's tables
+      x-access-level: manager
+      description: |
+        Every table of the branch switched on, by number, as the staff pages' Live board shows
+        it (0.23.0, docs/WEB-LIVE-REPORTS.md, stage A): its most pressing need (as the waiter
+        app's: `bill_please`, then `new_order` or `extra_order`, then `called`) and since when,
+        how many times it called (3 or more: the third call), its open bill and since when, what
+        it still owes (`total`, santim: its own bill, after its payments and its share of its pay
+        group's), its waiter in the open shift, the pay group it pays with (`group`: tables with
+        the same value pay together), and the last call a manager cleared there today.
+      responses:
+        "200":
+          description: The tables
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveTable"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/orders:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: getLiveOrders
+      summary: Today's orders
+      x-access-level: manager
+      description: |
+        The branch's orders sent today (an Addis day), oldest first, refused ones left out. Each
+        has its short `code`; its lines as the guest gets them (those not refused or cancelled,
+        in order: a line is named by its place in this list when items move); `total`, after the
+        discounts given on its visit (newest orders first); and what its visit's payments paid of
+        it (`paid`: the payments against the visit's confirmed orders, oldest first). `payment`
+        says how an order paid in full was paid (by the payment that paid its last santim),
+        `unpaid`, or `left_unpaid` on a bill closed unpaid. A printed receipt is a record only.
+      responses:
+        "200":
+          description: The orders
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveOrder"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/money:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: getLiveMoney
+      summary: Today's money
+      x-access-level: manager
+      description: |
+        Today's payments, newest first, each on the table it is on now (after a move); the money
+        actions of today (`payment_moved`, `closed_unpaid`, from the audit log, with who, when,
+        why and the orders' codes); and every try at paying, newest first: each receipt checked
+        whatever the bank said (`check_tries`), and each cash and "not checked" payment. A
+        refused try's `amount` is what its bill still owes.
+      responses:
+        "200":
+          description: The money of today
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LiveMoney"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/waiters:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: getLiveWaiters
+      summary: The waiters, online or not
+      x-access-level: manager
+      description: |
+        The branch's waiters switched on, by name. A waiter is `online` while their phone holds
+        the open line (`GET /events`); `since` is when they came onto it or left it (else their
+        phone's last sign-in).
+      responses:
+        "200":
+          description: The waiters
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveWaiter"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/events:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: followLive
+      summary: The Live board's open line
+      x-access-level: manager
+      description: |
+        Server-Sent Events. It follows the server's numbered events (those of `GET /events`) and
+        sends, for each event of the branch, the whole things it touched, read again as they are:
+        `table` (a LiveTable), `table_gone` (`{id}`), `order` (a LiveOrder), `order_gone`
+        (`{id}`), `payment`, `record`, `try` and `waiter`. Applying them in order gives the
+        server's picture.
+
+        One event may touch several things, so they are numbered from the event's number:
+        event N sends N×1000, N×1000+1, …, and N×1000+999 stands for "all of event N". The
+        numbers only grow. Send the last number seen as `Last-Event-ID` (or `?after=`): the line
+        starts with what came after it. 409 `too_old` when those events are no longer kept (24
+        hours): read everything again. A line that starts with `:` keeps it alive, every 15
+        seconds.
+      parameters:
+        - $ref: "#/components/parameters/LastEventID"
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: The line
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                retry: 3000
+
+                : ready
+
+                id: 1042000
+                event: table
+                data: {"id":"3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7","name":"4","area":"Inside","need":"new_order","need_since":"2026-12-15T15:02:11Z","calls":1,"open":false,"open_since":null,"total":0,"waiter_name":"Dawit","waiter_id":"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d","group":null,"cleared":null}
+
+                : ping
+
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/events/last:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: getLiveLast
+      summary: The newest number of the line
+      x-access-level: manager
+      description: Read before the picture, then followed from.
+      responses:
+        "200":
+          description: The number
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LiveLast"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/events/missed:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: getLiveMissed
+      summary: What the line brought after a number
+      x-access-level: manager
+      description: |
+        What came after `after`, oldest first, as the line sends it. 409 `too_old` when those
+        events are no longer kept, or more than 2,000 came since: read everything again.
+      parameters:
+        - name: after
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: The things sent since
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LiveMissed"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/{table_id}/clear:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [manage]
+      operationId: clearLiveCall
+      summary: Clear a third call
+      x-access-level: manager
+      description: |
+        Ends the table's third call, as `POST /requests/{request_id}/clear` (audited
+        `request.cleared`). A "bill please" stays. 409 `conflict` when the table is not calling a
+        third time.
+      responses:
+        "200":
+          description: The branch's tables now
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveTable"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/{table_id}/waiter:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/TableID"
+    put:
+      tags: [manage]
+      operationId: giveLiveTable
+      summary: Give the table to another waiter
+      x-access-level: manager
+      description: |
+        Gives the table to the waiter in the open shift only, as a manager's
+        `PUT /shifts/{shift_id}/assignments` would for that one table; the standing plans and
+        later shifts do not change. Audited `table.waiter_changed`. 409 `no_open_shift` with no
+        shift open; 422 `validation_failed` (`staff_id`: `not_a_waiter`) for a person who is not
+        a waiter of the branch switched on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LiveWaiterGive"
+      responses:
+        "200":
+          description: The branch's tables now
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveTable"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/{table_id}/orders:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [manage]
+      operationId: addLiveOrder
+      summary: Add an order for the guests
+      x-access-level: manager
+      description: |
+        Adds an order, confirmed at once in the caller's name and priced by the server, as the
+        waiter app's order by mouth (it opens the table's bill if it has none, and takes the
+        stock). Audited `order.added`. The dishes are those of `GET /manage/branches/{branch_id}/menu`.
+        409 `item_sold_out` (`details.item_ids`); 422 `validation_failed` in `lines.{i}` for a
+        dish, size or option not on the menu. An `Idempotency-Key` makes a retry the same order.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LiveOrderAdd"
+      responses:
+        "200":
+          description: The branch's tables now
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveTable"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/{table_id}/join:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [manage]
+      operationId: joinLiveTables
+      summary: Pay with another table
+      x-access-level: manager
+      description: |
+        The two tables pay one bill, as the waiter app's `POST /tables/{table_id}/pay-together`,
+        with its refusals.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LiveJoin"
+      responses:
+        "200":
+          description: The branch's tables now
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveTable"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [manage]
+      operationId: separateLiveTable
+      summary: Pay separately again
+      x-access-level: manager
+      description: As the waiter app's `DELETE /tables/{table_id}/pay-together`, with its refusals.
+      responses:
+        "200":
+          description: The branch's tables now
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveTable"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/{table_id}/move-items:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [manage]
+      operationId: moveLiveItems
+      summary: Move items to another table
+      x-access-level: manager
+      description: |
+        Some of the table's confirmed lines go to the table `to`: they leave this table's bill
+        and join the other's open bill (opened if it has none) as a new order for each order they
+        come from, with its code, its prices and its waiter's confirmation. The stock follows
+        them. Audited `order_items.moved`. A line is named by its order and its place in the
+        order's `lines` (LiveOrder), from 0.
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `paying_together` | One of the tables pays with another table |
+        | 409 | `already_paid` | Some of these items are paid for already |
+        | 409 | `visit_already_settled` | The table has no open bill |
+        | 422 | `validation_failed` | `to` not a table of the branch, or this one (`same`); in `lines.{i}` an order not on this bill, not confirmed, a line not there, or more than it has |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LiveMoveItems"
+      responses:
+        "200":
+          description: The branch's tables now
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/LiveTable"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/payments/{payment_id}/move:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/PaymentID"
+    post:
+      tags: [manage]
+      operationId: moveLivePayment
+      summary: Move a payment to the right table
+      x-access-level: manager
+      description: |
+        The payment goes to the table `to`'s bill (its open one, else its last), as
+        `POST /payments/{payment_id}/move`, with its rules and refusals; audited
+        `payment.moved`. 409 `not_open` when that table never had a bill. Answers the record
+        saved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LivePaymentMove"
+      responses:
+        "200":
+          description: The record saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LiveMoneyRecord"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/live/{table_id}/close-unpaid:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/TableID"
+    post:
+      tags: [manage]
+      operationId: closeLiveUnpaid
+      summary: The guests left without paying
+      x-access-level: manager
+      description: |
+        Closes the table's open bill as not paid, with the reason, as
+        `POST /visits/{visit_id}/close-unpaid`, with its rules and refusals; audited
+        `visit.closed_unpaid`. The table is free again. 409 `not_open` when the table has no open
+        bill. Answers the record saved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LiveReason"
+      responses:
+        "200":
+          description: The record saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LiveMoneyRecord"
         default:
           $ref: "#/components/responses/Error"
 
@@ -8816,6 +9247,10 @@ components:
 
         New kinds can come in a later release: a screen that gets one it does not know reads
         everything again.
+
+        The staff pages' Live line (`GET /manage/branches/{branch_id}/live/events`) also follows
+        kinds of its own (`try.recorded`, `waiter.online`, `waiter.offline`), which this line never
+        sends.
 
     Event:
       type: object
@@ -11823,6 +12258,296 @@ components:
           type: string
           format: date-time
           nullable: true
+
+    LiveTable:
+      type: object
+      additionalProperties: false
+      required: [id, name, area, need, need_since, calls, open, open_since, total, waiter_name, waiter_id, group, cleared]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        area: {type: string}
+        need:
+          type: string
+          enum: [bill_please, new_order, extra_order, called, none]
+        need_since: {type: string, format: date-time, nullable: true}
+        calls:
+          type: integer
+          description: How many times its open request was tapped; 3 or more is the third call
+        open:
+          type: boolean
+          description: Its bill is open
+        open_since: {type: string, format: date-time, nullable: true}
+        total:
+          type: integer
+          format: int64
+          description: Santim it still owes
+        waiter_name: {type: string, nullable: true}
+        waiter_id: {type: string, format: uuid, nullable: true}
+        group:
+          type: string
+          format: uuid
+          nullable: true
+          description: Its pay group; tables with the same one pay together
+        cleared:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [by, at]
+          description: The last call a manager cleared here today
+          properties:
+            by: {type: string}
+            at: {type: string, format: date-time}
+    LiveOrder:
+      type: object
+      additionalProperties: false
+      required: [id, code, table_id, table_name, placed_at, confirmed, waiter_name, lines, total, payment, paid_with, paid, printed]
+      properties:
+        id: {type: string, format: uuid}
+        code:
+          type: string
+          pattern: "^[A-HJ-NP-Z]{4}$"
+          description: Four letters a guest can say aloud, unique in its branch for its day
+        table_id: {type: string, format: uuid}
+        table_name: {type: string}
+        placed_at: {type: string, format: date-time}
+        confirmed: {type: boolean}
+        waiter_name:
+          type: string
+          nullable: true
+          description: Who confirmed it (or added it)
+        added_by:
+          type: string
+          description: Who added it from the staff pages or as a manager; absent otherwise
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/LiveOrderLine"
+        total:
+          type: integer
+          format: int64
+        payment:
+          type: string
+          enum: [unpaid, verified, cash, not_checked, left_unpaid]
+        paid_with:
+          type: string
+          nullable: true
+          description: The bank, for `verified` and `not_checked`
+        paid:
+          type: integer
+          format: int64
+          description: Santim its visit's payments paid of it
+        printed:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [number, total, by_name, at]
+          properties:
+            number: {type: string}
+            total: {type: integer, format: int64}
+            by_name: {type: string}
+            at: {type: string, format: date-time}
+    LiveOrderLine:
+      type: object
+      additionalProperties: false
+      required: [name, name_am, qty, unit_price]
+      properties:
+        name:
+          type: string
+          description: With its size, "Tibs (Large)"
+        name_am: {type: string}
+        qty: {type: integer}
+        unit_price: {type: integer, format: int64}
+    LiveMoney:
+      type: object
+      additionalProperties: false
+      required: [payments, records, tries]
+      properties:
+        payments:
+          type: array
+          items:
+            $ref: "#/components/schemas/LivePayment"
+        records:
+          type: array
+          items:
+            $ref: "#/components/schemas/LiveMoneyRecord"
+        tries:
+          type: array
+          items:
+            $ref: "#/components/schemas/LivePaymentTry"
+    LivePayment:
+      type: object
+      additionalProperties: false
+      required: [id, table_id, table_name, amount, method, bank, reference, payer, taken_by, at, settled, order_ids]
+      properties:
+        id: {type: string, format: uuid}
+        table_id: {type: string, format: uuid}
+        table_name: {type: string}
+        amount: {type: integer, format: int64}
+        method:
+          type: string
+          enum: [verified, cash, not_checked]
+        bank: {type: string, nullable: true}
+        reference: {type: string, nullable: true}
+        payer: {type: string, nullable: true}
+        taken_by: {type: string}
+        at: {type: string, format: date-time}
+        settled:
+          type: boolean
+          description: Its bill is paid in full
+        order_ids:
+          type: array
+          description: The orders its bill paid, once paid in full
+          items: {type: string, format: uuid}
+    LiveMoneyRecord:
+      type: object
+      additionalProperties: false
+      required: [id, kind, table_id, table_name, amount, order_codes, by, at, reason]
+      properties:
+        id: {type: string, format: uuid}
+        kind:
+          type: string
+          enum: [payment_moved, closed_unpaid]
+        table_id: {type: string, format: uuid}
+        table_name: {type: string}
+        amount:
+          type: integer
+          format: int64
+          description: The payment moved, or what was left unpaid
+        order_codes:
+          type: array
+          items: {type: string}
+        by: {type: string}
+        at: {type: string, format: date-time}
+        reason: {type: string}
+        payment_id: {type: string, format: uuid}
+        from_table:
+          $ref: "#/components/schemas/LiveTableRef"
+        to_table:
+          $ref: "#/components/schemas/LiveTableRef"
+    LiveTableRef:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+    LivePaymentTry:
+      type: object
+      additionalProperties: false
+      required: [id, table_id, table_name, waiter_name, amount, bank, reference, result, payment_id, at]
+      properties:
+        id: {type: string, format: uuid}
+        table_id: {type: string, format: uuid}
+        table_name: {type: string}
+        waiter_name: {type: string}
+        amount: {type: integer, format: int64}
+        bank: {type: string, nullable: true}
+        reference: {type: string, nullable: true}
+        result:
+          type: string
+          enum: [verified, not_found, already_used, wrong_account, other_bank, old, invalid, try_again, bank_down, cash, not_checked]
+        payment_id: {type: string, format: uuid, nullable: true}
+        at: {type: string, format: date-time}
+    LiveWaiter:
+      type: object
+      additionalProperties: false
+      required: [id, name, online, since]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        online: {type: boolean}
+        since: {type: string, format: date-time}
+    LiveLast:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: {type: integer, format: int64}
+    LiveMissed:
+      type: object
+      additionalProperties: false
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, kind, data]
+            properties:
+              id: {type: integer, format: int64}
+              kind:
+                type: string
+                enum: [table, table_gone, order, order_gone, payment, record, try, waiter]
+              data:
+                type: object
+    LiveWaiterGive:
+      type: object
+      additionalProperties: false
+      required: [staff_id]
+      properties:
+        staff_id: {type: string, format: uuid}
+    LiveOrderAdd:
+      type: object
+      additionalProperties: false
+      required: [lines]
+      properties:
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [item_id, size_id, option_ids, qty]
+            properties:
+              item_id: {type: string, format: uuid}
+              size_id: {type: string, format: uuid, nullable: true}
+              option_ids:
+                type: array
+                items: {type: string, format: uuid}
+              qty: {type: integer, minimum: 1, maximum: 99}
+    LiveJoin:
+      type: object
+      additionalProperties: false
+      required: [table_id]
+      properties:
+        table_id: {type: string, format: uuid}
+    LiveMoveItems:
+      type: object
+      additionalProperties: false
+      required: [to, lines]
+      properties:
+        to: {type: string, format: uuid}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [order_id, line, qty]
+            properties:
+              order_id: {type: string, format: uuid}
+              line: {type: integer, minimum: 0}
+              qty: {type: integer, minimum: 1}
+    LivePaymentMove:
+      type: object
+      additionalProperties: false
+      required: [to, reason]
+      properties:
+        to:
+          type: string
+          format: uuid
+          description: The table it goes to
+        reason: {type: string}
+    LiveReason:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {type: string}
 
     ManageMenu:
       type: object

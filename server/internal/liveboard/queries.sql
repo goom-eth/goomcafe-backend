@@ -1,0 +1,182 @@
+-- The staff pages' Live board (docs/WEB-LIVE-REPORTS.md, stage A). Reads
+-- only: every change goes through the features that own it.
+
+-- name: BranchExists :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1)::bool;
+
+-- name: Tables :many
+-- The branch's tables switched on (or these, switched on or not), by
+-- number: their area, their waiter in the open shift, their open visit.
+SELECT t.id, t.name, t.number, t.active, a.name AS area,
+       w.id AS waiter_id, w.name AS waiter_name,
+       v.id AS visit_id, v.opened_at AS visit_opened_at
+FROM tables t
+JOIN areas a ON a.id = t.area_id
+LEFT JOIN shifts s ON s.branch_id = t.branch_id AND s.state = 'open'
+LEFT JOIN shift_assignments sa ON sa.shift_id = s.id AND sa.table_id = t.id
+LEFT JOIN staff w ON w.id = sa.staff_id
+LEFT JOIN table_visits v ON v.table_id = t.id AND v.state IN ('open', 'bill')
+WHERE t.branch_id = @branch_id::uuid
+  AND (cardinality(@only_ids::uuid[]) = 0 AND t.active OR t.id = ANY(@only_ids::uuid[]))
+ORDER BY t.number, t.id;
+
+-- name: OpenRequests :many
+-- The branch's requests that have not ended, oldest first.
+SELECT table_id, kind, state, taps, opened_at
+FROM requests
+WHERE branch_id = @branch_id::uuid AND state <> 'ended'
+ORDER BY opened_at, id;
+
+-- name: OpenGroups :many
+-- The visits of the branch that pay together now, with their group.
+SELECT gv.visit_id, gv.pay_group_id
+FROM pay_group_visits gv
+JOIN pay_groups g ON g.id = gv.pay_group_id
+WHERE gv.branch_id = @branch_id::uuid AND g.state = 'open';
+
+-- name: Cleared :many
+-- The last call cleared at each table since a time, and who cleared it.
+SELECT DISTINCT ON (r.table_id) r.table_id, l.staff_name, l.at
+FROM audit_log l
+JOIN requests r ON r.id = l.thing_id
+WHERE l.branch_id = @branch_id::uuid AND l.action = 'request.cleared' AND l.at >= @since::timestamptz
+ORDER BY r.table_id, l.at DESC;
+
+-- name: TableAlert :one
+-- The table's request that called a third time, if one still does.
+SELECT id FROM requests
+WHERE table_id = $1 AND state = 'alert'
+ORDER BY alert_at
+LIMIT 1;
+
+-- name: DayOrders :many
+-- The branch's orders sent in a time, or of these visits, or these orders:
+-- all but the refused ones, oldest first.
+SELECT o.id, o.code, o.table_id, t.name AS table_name, o.visit_id, o.source, o.state, o.sent_at,
+       sb.name AS sent_by_name, sb.role AS sent_by_role, hb.name AS handled_by_name,
+       coalesce(v.state, '')::text AS visit_state
+FROM orders o
+JOIN tables t ON t.id = o.table_id
+LEFT JOIN staff sb ON sb.id = o.sent_by
+LEFT JOIN staff hb ON hb.id = o.handled_by
+LEFT JOIN table_visits v ON v.id = o.visit_id
+WHERE o.branch_id = @branch_id::uuid AND o.state <> 'refused'
+  AND ((o.sent_at >= @from_at::timestamptz AND o.sent_at < @to_at::timestamptz)
+       OR o.visit_id = ANY(@visits::uuid[]) OR o.id = ANY(@ids::uuid[]))
+ORDER BY o.sent_at, o.id;
+
+-- name: OrderLines :many
+-- The orders' lines the pages show (as service.ShownLines), in order.
+SELECT order_id, name, coalesce(name_am, '')::text AS name_am,
+       coalesce(size_name, '')::text AS size_name, coalesce(size_name_am, '')::text AS size_name_am,
+       quantity, unit_price_cents, state
+FROM order_items
+WHERE order_id = ANY(@order_ids::uuid[]) AND state IN ('waiting', 'confirmed')
+ORDER BY order_id, position;
+
+-- name: OrderState :one
+SELECT state FROM orders WHERE id = $1;
+
+-- name: VisitsOfGroups :many
+-- Every visit of these pay groups.
+SELECT pay_group_id, visit_id FROM pay_group_visits WHERE pay_group_id = ANY(@groups::uuid[]);
+
+-- name: GroupOfVisits :many
+-- The pay group each of these visits belongs to, open or not (but undone).
+SELECT gv.visit_id, gv.pay_group_id, g.state
+FROM pay_group_visits gv
+JOIN pay_groups g ON g.id = gv.pay_group_id
+WHERE gv.visit_id = ANY(@visits::uuid[]) AND g.state <> 'undone';
+
+-- name: Printed :many
+SELECT p.visit_id, p.number, p.total_cents, s.name AS saved_by_name, p.saved_at
+FROM printed_receipts p
+JOIN staff s ON s.id = p.saved_by
+WHERE p.visit_id = ANY(@visits::uuid[]);
+
+-- name: DayPayments :many
+-- The branch's payments taken in a time, or toward these visits: the rows
+-- as taken, not those of a move. Where each is now: the visit of its
+-- latest move, else its own.
+SELECT p.id, p.kind, p.amount_cents, p.sales_cents, p.tip_cents, p.bank, p.reference, p.payer_name,
+       p.taken_at, s.name AS taken_by_name,
+       coalesce(m.visit_id, p.visit_id) AS visit_id, p.pay_group_id,
+       coalesce(v.state, g.state, '')::text AS bill_state
+FROM payments p
+JOIN staff s ON s.id = p.taken_by
+LEFT JOIN LATERAL (
+    SELECT visit_id FROM payments mv
+    WHERE mv.moved_payment_id = p.id AND mv.amount_cents > 0
+    ORDER BY mv.moved_at DESC
+    LIMIT 1
+) m ON true
+LEFT JOIN table_visits v ON v.id = coalesce(m.visit_id, p.visit_id)
+LEFT JOIN pay_groups g ON g.id = p.pay_group_id
+WHERE p.branch_id = @branch_id::uuid AND p.moved_payment_id IS NULL
+  AND ((p.taken_at >= @from_at::timestamptz AND p.taken_at < @to_at::timestamptz)
+       OR coalesce(m.visit_id, p.visit_id) = ANY(@visits::uuid[])
+       OR p.pay_group_id IN (SELECT pay_group_id FROM pay_group_visits WHERE visit_id = ANY(@visits::uuid[])))
+ORDER BY p.taken_at DESC, p.id;
+
+-- name: VisitTables :many
+-- The table of each visit, with its name.
+SELECT v.id, v.table_id, t.name AS table_name
+FROM table_visits v
+JOIN tables t ON t.id = v.table_id
+WHERE v.id = ANY(@visits::uuid[]);
+
+-- name: DayTries :many
+-- The branch's tries at checking a receipt in a time, or toward these
+-- visits, newest first.
+SELECT c.id, c.visit_id, c.pay_group_id, c.bank, c.into_bank, c.query_ref, c.result, c.at, c.payment_id,
+       s.name AS staff_name, coalesce(p.amount_cents, 0)::bigint AS amount_cents
+FROM check_tries c
+JOIN staff s ON s.id = c.staff_id
+LEFT JOIN payments p ON p.id = c.payment_id
+WHERE c.branch_id = @branch_id::uuid
+  AND ((c.at >= @from_at::timestamptz AND c.at < @to_at::timestamptz)
+       OR c.visit_id = ANY(@visits::uuid[])
+       OR c.pay_group_id IN (SELECT pay_group_id FROM pay_group_visits WHERE visit_id = ANY(@visits::uuid[])))
+ORDER BY c.at DESC, c.id;
+
+-- name: DayRecords :many
+-- The money actions of the branch in a time: payments moved, visits closed
+-- unpaid, as the audit log keeps them, newest first.
+SELECT id, action, thing_id, staff_name, at, details
+FROM audit_log
+WHERE branch_id = @branch_id::uuid AND action IN ('payment.moved', 'visit.closed_unpaid')
+  AND at >= @from_at::timestamptz AND at < @to_at::timestamptz
+ORDER BY at DESC, seq DESC;
+
+-- name: OrderCodes :many
+-- The codes of the orders of these visits, oldest first.
+SELECT visit_id, code FROM orders
+WHERE visit_id = ANY(@visits::uuid[]) AND state = 'confirmed'
+ORDER BY sent_at, id;
+
+-- name: Waiters :many
+-- The branch's waiters switched on, with when they last came or went: their
+-- last presence event, else their phone's last sign-in, else their account.
+SELECT s.id, s.name,
+       coalesce(
+           (SELECT max(e.at) FROM events e
+            WHERE e.kind IN ('waiter.online', 'waiter.offline') AND s.id = ANY(e.waiters)),
+           (SELECT max(d.last_seen_at) FROM staff_devices d WHERE d.staff_id = s.id),
+           s.created_at)::timestamptz AS since
+FROM staff s
+WHERE s.branch_id = @branch_id::uuid AND s.role = 'waiter' AND s.active
+  AND (cardinality(@only_ids::uuid[]) = 0 OR s.id = ANY(@only_ids::uuid[]))
+ORDER BY s.name, s.id;
+
+-- name: PaymentBranch :one
+SELECT branch_id, coalesce(visit_id, '00000000-0000-0000-0000-000000000000')::uuid AS visit_id FROM payments WHERE id = $1;
+
+-- name: TableVisitAt :one
+-- The table's open visit; else its newest.
+SELECT id FROM table_visits
+WHERE table_id = $1
+ORDER BY (state IN ('open', 'bill')) DESC, opened_at DESC
+LIMIT 1;
+
+-- name: TableBranch :one
+SELECT branch_id, active FROM tables WHERE id = $1;

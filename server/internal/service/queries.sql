@@ -490,3 +490,26 @@ UPDATE requests SET table_id = @to_table::uuid WHERE table_id = @from_table::uui
 -- so that they keep working there.
 UPDATE guest_devices SET table_id = @to_table::uuid, sticker_code = @sticker_code
 WHERE table_id = @from_table::uuid AND (visit_id IS NULL OR visit_id = sqlc.narg(visit_id)::uuid);
+
+-- name: PaysTogether :one
+-- Whether the visit pays with an open pay group (the staff pages' move of
+-- items refuses it).
+SELECT EXISTS (
+    SELECT 1 FROM pay_group_visits gv
+    JOIN pay_groups g ON g.id = gv.pay_group_id
+    WHERE gv.visit_id = $1 AND g.state = 'open')::bool;
+
+-- name: ShownLines :many
+-- An order's lines as the staff pages show them, in order: those not
+-- refused or cancelled. The pages name a line by its place in this list.
+SELECT * FROM order_items
+WHERE order_id = $1 AND state IN ('waiting', 'confirmed')
+ORDER BY position;
+
+-- name: AddMovedOrder :one
+-- Items moved from another table: a confirmed order with the code, the
+-- waiter's confirmation and the prices of the one they come from.
+INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at, code)
+VALUES (@branch_id, @table_id, @visit_id::uuid, 'waiter', @client_id, @sent_by::uuid, 'confirmed', @now,
+        sqlc.narg(handled_by)::uuid, @now, @code)
+RETURNING *;

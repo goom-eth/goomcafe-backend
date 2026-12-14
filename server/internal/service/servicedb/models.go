@@ -24,6 +24,7 @@ type Order struct {
 	HandledBy      *uuid.UUID
 	HandledAt      *time.Time
 	HandledRequest *uuid.UUID
+	Code           string
 }
 
 type OrderItem struct {

@@ -151,6 +151,8 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	// The staff pages' standing shift plans, followed by the clock.
 	a.shifts = shifts.New(a.db, a.audit, a.clock, a.service)
 	a.jobs.Add(jobs.Job{Name: "shifts.follow_plans", Every: shifts.FollowEvery, Run: a.shifts.FollowPlans})
+	// The staff pages' Live board shows which waiters' phones hold the line.
+	a.hub.OnPresence(a.presence)
 	if partner != nil {
 		a.jobs.Add(jobs.Job{Name: "banks.refresh", Every: banks.RefreshEvery, Run: a.banks.Refresh})
 		a.jobs.Add(jobs.Job{Name: "banks.send_accounts", Every: banks.SendEvery, Run: a.banks.SendAccounts})

@@ -152,6 +152,18 @@ sql:
 
   - engine: "postgresql"
     schema: "migrations"
+    queries: "internal/liveboard/queries.sql"
+    gen:
+      go:
+        package: "liveboarddb"
+        out: "internal/liveboard/liveboarddb"
+        sql_package: "pgx/v5"
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+
+  - engine: "postgresql"
+    schema: "migrations"
     queries: "internal/menus/queries.sql"
     gen:
       go:

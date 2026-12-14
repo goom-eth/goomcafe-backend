@@ -336,6 +336,12 @@ func (s *Service) addOrder(w http.ResponseWriter, r *http.Request) error {
 // waiter given. The waiter's client ID seen before answers the order it
 // made, with again true.
 func (s *Service) takeByMouth(ctx context.Context, by, tableID, client uuid.UUID, lines []line) (out Order, again bool, err error) {
+	return s.takeOrder(ctx, by, tableID, client, lines, nil)
+}
+
+// takeOrder is takeByMouth, with what the staff pages add in the same
+// transaction (their audit entry), run once the order is made.
+func (s *Service) takeOrder(ctx context.Context, by, tableID, client uuid.UUID, lines []line, made func(tx db.Tx, order Order) error) (out Order, again bool, err error) {
 	err = s.db.InTx(ctx, func(tx db.Tx) error {
 		q := servicedb.New(tx)
 		table, err := lockTable(ctx, q, tableID)
@@ -388,6 +394,11 @@ func (s *Service) takeByMouth(ctx context.Context, by, tableID, client uuid.UUID
 		// last step.
 		if err := s.stock.Sell(ctx, tx, lines, by, now); err != nil {
 			return err
+		}
+		if made != nil {
+			if err := made(tx, out); err != nil {
+				return err
+			}
 		}
 		return s.record(ctx, tx, list...)
 	})

@@ -7,6 +7,7 @@ import (
 	"goomcafe.et/server/internal/cafe"
 	"goomcafe.et/server/internal/devices"
 	"goomcafe.et/server/internal/guest"
+	"goomcafe.et/server/internal/liveboard"
 	"goomcafe.et/server/internal/menus"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/httpx"
@@ -80,6 +81,7 @@ func (a *App) routes() http.Handler {
 	devices.Register(api, a.db, a.audit, a.clock)
 	a.hub.Register(stream, a.auth.Recheck)
 	guest.Register(api, a.db)
+	liveboard.New(a.db, a.hub, a.clock, liveMoney{a.payments}, a.service, a.shifts, a.forward, a.auth.Recheck).Register(api, stream)
 	menus.Register(api, a.db, a.audit, a.photos)
 	menus.RegisterManage(api, a.db, a.audit, a.events, a.photos, menuStock{a.stock})
 	a.payments.Register(api)
