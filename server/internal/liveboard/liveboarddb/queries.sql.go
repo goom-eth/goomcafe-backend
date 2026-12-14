@@ -12,6 +12,31 @@ import (
 	"github.com/google/uuid"
 )
 
+const allBranches = `-- name: AllBranches :many
+SELECT id FROM branches ORDER BY created_at, id
+`
+
+// Every branch, for the owner's lists across branches.
+func (q *Queries) AllBranches(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, allBranches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const branchExists = `-- name: BranchExists :one
 
 SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1)::bool
@@ -67,7 +92,7 @@ func (q *Queries) Cleared(ctx context.Context, arg ClearedParams) ([]ClearedRow,
 }
 
 const dayOrders = `-- name: DayOrders :many
-SELECT o.id, o.code, o.table_id, t.name AS table_name, o.visit_id, o.source, o.state, o.sent_at,
+SELECT o.id, o.code, o.table_id, t.name AS table_name, t.active AS table_active, o.visit_id, o.source, o.state, o.sent_at,
        sb.name AS sent_by_name, sb.role AS sent_by_role, hb.name AS handled_by_name,
        coalesce(v.state, '')::text AS visit_state
 FROM orders o
@@ -94,6 +119,7 @@ type DayOrdersRow struct {
 	Code          string
 	TableID       uuid.UUID
 	TableName     string
+	TableActive   bool
 	VisitID       *uuid.UUID
 	Source        string
 	State         string
@@ -126,6 +152,7 @@ func (q *Queries) DayOrders(ctx context.Context, arg DayOrdersParams) ([]DayOrde
 			&i.Code,
 			&i.TableID,
 			&i.TableName,
+			&i.TableActive,
 			&i.VisitID,
 			&i.Source,
 			&i.State,
@@ -609,6 +636,41 @@ func (q *Queries) Printed(ctx context.Context, visits []uuid.UUID) ([]PrintedRow
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const rangeVisits = `-- name: RangeVisits :many
+SELECT DISTINCT o.visit_id::uuid AS visit_id
+FROM orders o
+WHERE o.branch_id = $1::uuid AND o.state <> 'refused' AND o.visit_id IS NOT NULL
+  AND o.sent_at >= $2::timestamptz AND o.sent_at < $3::timestamptz
+`
+
+type RangeVisitsParams struct {
+	BranchID uuid.UUID
+	FromAt   time.Time
+	ToAt     time.Time
+}
+
+// The visits of the branch's orders sent in a time: their orders out of it
+// count too, for what each was paid.
+func (q *Queries) RangeVisits(ctx context.Context, arg RangeVisitsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, rangeVisits, arg.BranchID, arg.FromAt, arg.ToAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var visit_id uuid.UUID
+		if err := rows.Scan(&visit_id); err != nil {
+			return nil, err
+		}
+		items = append(items, visit_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

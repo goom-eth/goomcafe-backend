@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -1508,11 +1509,62 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Error("the line missed nothing in the last 50 events")
 	}
 
+	// --- The staff pages' Orders, a page at a time (stage B) ----------------
+	type ordersPage struct {
+		Items []struct {
+			ID       string `json:"id"`
+			Code     string `json:"code"`
+			BranchID string `json:"branch_id"`
+			Payment  string `json:"payment"`
+			Total    int    `json:"total"`
+		} `json:"items"`
+		Next  *string `json:"next"`
+		Count int     `json:"count"`
+		All   int     `json:"all"`
+		Total int     `json:"total"`
+		Paid  int     `json:"paid"`
+		Owed  int     `json:"owed"`
+	}
+	var page, rest ordersPage
+	api.ok(sara, "GET", "/manage/orders?branch_id="+bole+"&limit=2", nil, 200).decode(&page)
+	if len(page.Items) != 2 || page.Next == nil || page.Count < 3 || page.All < page.Count {
+		t.Fatalf("Bole's first page of today's orders: %+v", page)
+	}
+	api.ok(sara, "GET", "/manage/orders?branch_id="+bole+"&limit=200&before="+url.QueryEscape(*page.Next), nil, 200).decode(&rest)
+	seen, sum := map[string]bool{}, 0
+	for _, o := range append(page.Items, rest.Items...) {
+		if seen[o.ID] || o.BranchID != bole {
+			t.Errorf("order %s twice, or of another branch", o.ID)
+		}
+		seen[o.ID] = true
+		sum += o.Total
+	}
+	if rest.Next != nil || len(seen) != page.Count || sum != page.Total || rest.Total != page.Total {
+		t.Errorf("the next page: %+v, %d orders seen for %d, %d santim for %d", rest, len(seen), page.Count, sum, page.Total)
+	}
+	api.ok(sara, "GET", "/manage/orders?q="+strings.ToLower(fromA.Code), nil, 200).decode(&page)
+	if page.Count != 2 {
+		t.Errorf("orders with A's code %s: %+v", fromA.Code, page)
+	}
+	api.ok(sara, "GET", "/manage/orders?branch_id="+bole+"&paid=left_unpaid", nil, 200).decode(&page)
+	if page.Count == 0 || page.Paid != 0 || page.Owed == 0 {
+		t.Errorf("orders left unpaid: %+v", page)
+	}
+	for _, o := range page.Items {
+		if o.Payment != "left_unpaid" {
+			t.Errorf("among those left unpaid, %+v", o)
+		}
+	}
+	api.ok(sara, "GET", "/manage/orders?paid=a%20bank", nil, 422)
+	api.ok(sara, "GET", "/manage/orders?from=2026-01-01&to=2026-12-31", nil, 422)
+	api.ok(tigist, "GET", "/manage/orders", nil, 403)
+
 	// --- Nobody reaches another branch (guarantee 3, GOO-9) -----------------
 	// Every route, with Bole's things in its path, called by Piassa's
 	// manager, by Tigist, a waiter of Piassa on her phone, and by a guest's
 	// phone, is refused, and changes nothing.
 	meron := api.loginManager("M02", "1357")
+	api.ok(meron, "GET", "/manage/orders?branch_id="+bole, nil, 404)
 	seqBefore := api.lastSeq()
 	api.nobodyReaches(bole, map[string]person{"Piassa's manager": meron, "a waiter of Piassa": tigist, "a guest's phone": guest})
 	if after := api.lastSeq(); after != seqBefore {

@@ -113,6 +113,15 @@ opened its first line, or closed its last).
 
 The order code: see the decision.
 
+**As built (contract 0.24.0).** In package `liveboard` (`orders.go`), with the Live board's own
+reading of an order, so both pages agree on `paid` and `payment`. Each order also carries its
+`branch_id` and `table_removed`. `from` and `to` default to today and span at most 92 days;
+`limit` defaults to 60; `before` is the `next` the page before gave. A visit's orders on other
+days count for what each order was paid, then are left out. The filters are the website's
+`fitsPaid` (`staff/src/lib/ordersLink.ts`), applied on the server; an unknown `paid` answers 422.
+Every order of the days is read for the sums, so a long period of a busy branch is the slowest
+call: measure it on a year of data before the cafe opens.
+
 ## Stage C: Reports and the audit log
 
 | Method and path | Answers | What it does |

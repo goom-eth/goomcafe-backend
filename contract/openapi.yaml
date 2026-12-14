@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.23.0
+  version: 0.24.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -28,8 +28,8 @@ info:
     - **Things are switched off, not deleted** (`active: false`), so that orders, payments
       and the log can still point at them. `DELETE` exists only for a phone, a photo, and
       a waiter's help at a table.
-    - **Lists are whole.** Two lists are long enough to need pages: the audit log and an
-      ingredient's stock movements.
+    - **Lists are whole.** Three lists are long enough to need pages: the audit log, an
+      ingredient's stock movements and the staff pages' orders (`GET /manage/orders`).
     - **Names** are 1 to 80 characters; spaces at the ends are cut. A name in Amharic
       (`name_am`) is always optional.
     - **An ID in a path** that is not a UUID answers 404 `not_found`.
@@ -7071,6 +7071,75 @@ paths:
                 $ref: "#/components/schemas/LiveMoneyRecord"
         default:
           $ref: "#/components/responses/Error"
+  /manage/orders:
+    get:
+      tags: [manage]
+      operationId: listManageOrders
+      summary: The staff pages' Orders, a page at a time
+      x-access-level: manager
+      description: |
+        The orders sent in some Addis days (0.24.0, docs/WEB-LIVE-REPORTS.md, stage B), newest
+        first, refused ones left out, filtered here, `limit` at a time, with the sums of every
+        order that fits. Every branch the caller reaches (the owner: all; a manager: their own),
+        or one, `branch_id` (another manager's branch answers 404 `not_found`). Each order is as
+        `GET /manage/branches/{branch_id}/live/orders` gives it (what it was paid counts its
+        visit's orders on other days too), with its branch and whether its table was switched
+        off since. `total` is what the orders that fit cost, `paid` what was paid of those paid
+        (`verified`, `cash`, `not_checked`), `owed` what the confirmed ones still owe.
+      parameters:
+        - name: from
+          in: query
+          description: The first day. Left out, today.
+          schema: {type: string, format: date}
+        - name: to
+          in: query
+          description: The last day, at most 91 days after `from`. Left out, today.
+          schema: {type: string, format: date}
+        - name: branch_id
+          in: query
+          description: Only this branch.
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          description: How many orders a page, 1 to 200. Left out, 60.
+          schema: {type: integer, minimum: 1, maximum: 200}
+        - name: before
+          in: query
+          description: The `next` of the page before.
+          schema: {type: string}
+        - name: paid
+          in: query
+          description: |
+            How it was paid, as the Orders page filters: `paid` (verified, cash or not checked),
+            `verified`, `cash`, `not_checked`, `unpaid`, `left_unpaid`, `confirmed`, `short`
+            (confirmed and still owing), a bank's id (verified by it) or `nc-{bank}` (not checked,
+            by it).
+          schema: {type: string}
+        - name: waiter
+          in: query
+          description: Only the orders of the waiter of this name (`waiter_name`).
+          schema: {type: string}
+        - name: table
+          in: query
+          description: Only the orders of this table.
+          schema: {type: string, format: uuid}
+        - name: q
+          in: query
+          description: Part of the order code, whatever its capitals.
+          schema: {type: string}
+        - name: codes
+          in: query
+          description: Only these order codes, comma-separated.
+          schema: {type: string}
+      responses:
+        "200":
+          description: A page of orders
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageOrdersPage"
+        default:
+          $ref: "#/components/responses/Error"
 
 components:
   securitySchemes:
@@ -12548,6 +12617,93 @@ components:
       required: [reason]
       properties:
         reason: {type: string}
+
+    ManageOrder:
+      type: object
+      description: An order on the staff pages' Orders list, as LiveOrder with its branch.
+      additionalProperties: false
+      required: [id, code, branch_id, table_id, table_name, table_removed, placed_at, confirmed, waiter_name, lines, total, payment, paid_with, paid, printed]
+      properties:
+        branch_id: {type: string, format: uuid}
+        table_removed:
+          type: boolean
+          description: Its table was switched off since (its orders stay)
+        id: {type: string, format: uuid}
+        code:
+          type: string
+          pattern: "^[A-HJ-NP-Z]{4}$"
+          description: Four letters a guest can say aloud, unique in its branch for its day
+        table_id: {type: string, format: uuid}
+        table_name: {type: string}
+        placed_at: {type: string, format: date-time}
+        confirmed: {type: boolean}
+        waiter_name:
+          type: string
+          nullable: true
+          description: Who confirmed it (or added it)
+        added_by:
+          type: string
+          description: Who added it from the staff pages or as a manager; absent otherwise
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/LiveOrderLine"
+        total:
+          type: integer
+          format: int64
+        payment:
+          type: string
+          enum: [unpaid, verified, cash, not_checked, left_unpaid]
+        paid_with:
+          type: string
+          nullable: true
+          description: The bank, for `verified` and `not_checked`
+        paid:
+          type: integer
+          format: int64
+          description: Santim its visit's payments paid of it
+        printed:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [number, total, by_name, at]
+          properties:
+            number: {type: string}
+            total: {type: integer, format: int64}
+            by_name: {type: string}
+            at: {type: string, format: date-time}
+
+    ManageOrdersPage:
+      type: object
+      additionalProperties: false
+      required: [items, next, count, all, total, paid, owed]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageOrder"
+        next:
+          type: string
+          nullable: true
+          description: What to send as `before` for the next page; null on the last
+        count:
+          type: integer
+          description: How many orders fit the filters
+        all:
+          type: integer
+          description: How many orders the days hold
+        total:
+          type: integer
+          format: int64
+          description: What the orders that fit cost
+        paid:
+          type: integer
+          format: int64
+          description: What was paid of those paid in full
+        owed:
+          type: integer
+          format: int64
+          description: What the confirmed ones still owe
 
     ManageMenu:
       type: object

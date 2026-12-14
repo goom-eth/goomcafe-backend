@@ -117,6 +117,7 @@ func (b *Board) Register(api, stream *access.Router) {
 	api.Post(access.Manager, live+"/{table_id}/move-items", b.moveItems)
 	api.Post(access.Manager, live+"/payments/{payment_id}/move", b.movePayment)
 	api.Post(access.Manager, live+"/{table_id}/close-unpaid", b.closeUnpaid)
+	api.Get(access.Manager, "/manage/orders", b.listOrders)
 }
 
 // branch reads the path's branch: one the caller reaches, or not_found.

@@ -57,6 +57,7 @@ type Order struct {
 	Paid       int64      `json:"paid"`
 	Printed    *Printed   `json:"printed"`
 	visit      *uuid.UUID // for working out what it was paid
+	removed    bool       // its table was switched off since
 }
 
 // Line is one line of an order.
@@ -303,7 +304,7 @@ func (r *reader) orders(ctx context.Context, today bool, visits, ids []uuid.UUID
 		order := Order{
 			ID: o.ID, Code: o.Code, TableID: o.TableID, TableName: o.TableName, PlacedAt: o.SentAt,
 			Confirmed: o.State == "confirmed", WaiterName: o.HandledByName, Lines: []Line{}, Payment: "unpaid",
-			visit: o.VisitID,
+			visit: o.VisitID, removed: !o.TableActive,
 		}
 		if order.WaiterName == nil && o.Source == "waiter" {
 			order.WaiterName = o.SentByName

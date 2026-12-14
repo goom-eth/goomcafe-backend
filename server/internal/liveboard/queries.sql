@@ -52,7 +52,7 @@ LIMIT 1;
 -- name: DayOrders :many
 -- The branch's orders sent in a time, or of these visits, or these orders:
 -- all but the refused ones, oldest first.
-SELECT o.id, o.code, o.table_id, t.name AS table_name, o.visit_id, o.source, o.state, o.sent_at,
+SELECT o.id, o.code, o.table_id, t.name AS table_name, t.active AS table_active, o.visit_id, o.source, o.state, o.sent_at,
        sb.name AS sent_by_name, sb.role AS sent_by_role, hb.name AS handled_by_name,
        coalesce(v.state, '')::text AS visit_state
 FROM orders o
@@ -180,3 +180,15 @@ LIMIT 1;
 
 -- name: TableBranch :one
 SELECT branch_id, active FROM tables WHERE id = $1;
+
+-- name: RangeVisits :many
+-- The visits of the branch's orders sent in a time: their orders out of it
+-- count too, for what each was paid.
+SELECT DISTINCT o.visit_id::uuid AS visit_id
+FROM orders o
+WHERE o.branch_id = @branch_id::uuid AND o.state <> 'refused' AND o.visit_id IS NOT NULL
+  AND o.sent_at >= @from_at::timestamptz AND o.sent_at < @to_at::timestamptz;
+
+-- name: AllBranches :many
+-- Every branch, for the owner's lists across branches.
+SELECT id FROM branches ORDER BY created_at, id;
