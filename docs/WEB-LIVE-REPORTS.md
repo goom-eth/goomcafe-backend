@@ -138,6 +138,15 @@ use before. Quantities only.
 The night reports the server already keeps (`night_reports`, `GET /branches/{b}/night-reports`)
 stay as they are, for the waiter app and anyone who reads them.
 
+**As built (contract 0.25.0).** Both in package `liveboard` (`night.go`, `audit.go`), reading
+the orders and payments as Live and Orders do. A branch's days come from package `reports`
+(`Reports.Days`, through `app`), so a report's day is the one the kept night report has.
+`from` and `to` default to today and span at most 92 days; the owner's list is every branch
+switched on. The audit log is paged by the log's own order (`before` is an entry's number), and
+`count` and `all` cover the whole period. **Not built yet: the stock part of a report**
+(`stock`, from `stock_movements`); the reports are sent without it, and the pages show no stock
+problems until it is.
+
 ## Decisions (approved)
 
 1. **The order code.** A new column `orders.code`: 4 capital letters without I and O (331,776

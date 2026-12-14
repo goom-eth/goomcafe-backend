@@ -147,6 +147,8 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | POST | `/api/v1/manage/branches/{branch_id}/live/payments/{payment_id}/move` | manager | Refused: 403 or 404 | walk | ✓ |
 | POST | `/api/v1/manage/branches/{branch_id}/live/{table_id}/close-unpaid` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/manage/orders` | manager | The owner's every branch, a manager's own; another branch's `branch_id` answers 404 | reads | ✓ |
+| GET | `/api/v1/manage/night-reports` | manager | The owner's every branch, a manager's own; another branch's `branch_id` answers 404 | reads | ✓ |
+| GET | `/api/v1/manage/audit-log` | owner | The owner only | level | ✓ |
 | PUT | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/sold-out` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/manage/menu` | manager | The cafe menu, which every branch shares; no branch's own dishes | reads | ✓ |
 | POST | `/api/v1/manage/menu/categories` | owner | The owner only | level | ✓ |

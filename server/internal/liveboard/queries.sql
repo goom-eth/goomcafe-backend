@@ -98,7 +98,7 @@ WHERE p.visit_id = ANY(@visits::uuid[]);
 -- The branch's payments taken in a time, or toward these visits: the rows
 -- as taken, not those of a move. Where each is now: the visit of its
 -- latest move, else its own.
-SELECT p.id, p.kind, p.amount_cents, p.sales_cents, p.tip_cents, p.bank, p.reference, p.payer_name,
+SELECT p.id, p.kind, p.amount_cents, p.sales_cents, p.rounding_cents, p.tip_cents, p.bank, p.reference, p.payer_name,
        p.taken_at, s.name AS taken_by_name,
        coalesce(m.visit_id, p.visit_id) AS visit_id, p.pay_group_id,
        coalesce(v.state, g.state, '')::text AS bill_state
@@ -190,5 +190,67 @@ WHERE o.branch_id = @branch_id::uuid AND o.state <> 'refused' AND o.visit_id IS 
   AND o.sent_at >= @from_at::timestamptz AND o.sent_at < @to_at::timestamptz;
 
 -- name: AllBranches :many
--- Every branch, for the owner's lists across branches.
-SELECT id FROM branches ORDER BY created_at, id;
+-- Every branch switched on, for the owner's lists across branches.
+SELECT id FROM branches WHERE active ORDER BY created_at, id;
+
+-- name: ThirdCalls :one
+-- How many of the branch's calls reached every waiter in a time.
+SELECT count(*)::int FROM requests
+WHERE branch_id = @branch_id::uuid AND alert_at >= @from_at::timestamptz AND alert_at < @to_at::timestamptz;
+
+-- name: OpenAt :many
+-- The tables whose bill was open at a moment, by number.
+SELECT t.name
+FROM table_visits v
+JOIN tables t ON t.id = v.table_id
+WHERE v.branch_id = @branch_id::uuid AND v.opened_at < @at::timestamptz
+  AND (v.closed_at IS NULL OR v.closed_at > @at::timestamptz)
+ORDER BY t.number, t.name;
+
+-- name: DayRatings :many
+-- The guests' stars given in a time, oldest first.
+SELECT r.rated_at, r.stars, t.name AS table_name, s.name AS waiter_name
+FROM ratings r
+JOIN table_visits v ON v.id = r.visit_id
+JOIN tables t ON t.id = v.table_id
+LEFT JOIN staff s ON s.id = r.waiter_id
+WHERE r.branch_id = @branch_id::uuid AND r.rated_at >= @from_at::timestamptz AND r.rated_at < @to_at::timestamptz
+ORDER BY r.rated_at, r.id;
+
+-- name: AuditLines :many
+-- The audit log's entries the staff pages show, in a time, newest first,
+-- with the names they are told with: the table, the dish, the other person,
+-- and the order's code.
+SELECT a.id, a.seq::bigint AS seq, a.at, a.staff_id, a.staff_name, a.staff_role, a.branch_id, a.action, a.details,
+       coalesce(tt.name, vt.name, rt.name, ot.name, mt.name, '')::text AS table_name,
+       coalesce(mi.name, oi.name, '')::text AS item_name,
+       coalesce(mi.name_am, oi.name_am, '')::text AS item_name_am,
+       coalesce(ps.name, '')::text AS person,
+       coalesce(o.code, vc.code, '')::text AS order_code
+FROM audit_log a
+LEFT JOIN tables tt ON a.thing_type = 'table' AND tt.id = a.thing_id
+LEFT JOIN table_visits v ON a.thing_type = 'visit' AND v.id = a.thing_id
+LEFT JOIN tables vt ON vt.id = v.table_id
+LEFT JOIN requests rq ON a.thing_type = 'request' AND rq.id = a.thing_id
+LEFT JOIN tables rt ON rt.id = rq.table_id
+LEFT JOIN order_items oi ON a.thing_type = 'order_item' AND oi.id = a.thing_id
+LEFT JOIN orders o ON o.id = oi.order_id
+LEFT JOIN tables ot ON ot.id = o.table_id
+LEFT JOIN table_visits mv ON a.action = 'payment.moved' AND mv.id = (a.details->>'to_visit_id')::uuid
+LEFT JOIN tables mt ON mt.id = mv.table_id
+LEFT JOIN menu_items mi ON a.thing_type = 'menu_item' AND mi.id = a.thing_id
+LEFT JOIN staff ps ON (a.action IN ('staff.created', 'staff.pin_reset') AND ps.id = a.thing_id)
+    OR (a.action = 'table.waiter_changed' AND ps.id = (a.details->'staff_id'->>'to')::uuid)
+LEFT JOIN LATERAL (
+    SELECT code FROM orders
+    WHERE visit_id = coalesce(v.id, mv.id) AND state = 'confirmed'
+    ORDER BY sent_at, id
+    LIMIT 1
+) vc ON true
+WHERE a.at >= @from_at::timestamptz AND a.at < @to_at::timestamptz
+  AND (sqlc.narg('branch_id')::uuid IS NULL OR a.branch_id = sqlc.narg('branch_id')::uuid)
+  AND (a.action IN ('payment.moved', 'visit.closed_unpaid', 'menu_item.sold_out', 'table.waiter_changed',
+                    'request.cleared', 'printed_receipt.cleared', 'order_item.cancelled',
+                    'bank_accounts.replaced', 'staff.created', 'staff.pin_reset')
+       OR (a.action = 'menu_item.updated' AND a.details ? 'sold_out'))
+ORDER BY a.seq DESC;

@@ -1,7 +1,10 @@
 package reports
 
 import (
+	"context"
 	"time"
+
+	"github.com/google/uuid"
 
 	"goomcafe.et/server/internal/platform/clock"
 )
@@ -66,4 +69,31 @@ const settle = time.Minute
 // ready reports whether the night report of d can be made at now.
 func (d Day) ready(now time.Time) bool {
 	return !now.Before(d.End.Add(settle))
+}
+
+// Days is a branch's days from first to last, dates at midnight UTC: each
+// as it was reported once it has ended, else at today's closing time. The
+// ended days are reported first, so that each has the start and end it
+// was reported with (the staff pages' reports, package liveboard).
+func (s *Reports) Days(ctx context.Context, branchID uuid.UUID, first, last time.Time) ([]Day, error) {
+	if err := s.catchUp(ctx, branchID); err != nil {
+		return nil, err
+	}
+	b, err := s.q.DayBranch(ctx, branchID)
+	if err != nil {
+		return nil, err
+	}
+	progress, err := days(ctx, s.q, b, s.clock.Now())
+	if err != nil {
+		return nil, err
+	}
+	var out []Day
+	for date := first; !date.After(last); date = date.AddDate(0, 0, 1) {
+		d, err := s.dayOf(ctx, b, progress, date)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }

@@ -88,14 +88,15 @@ type Board struct {
 	rota    Rota
 	forward Forward
 	recheck Recheck
+	days    Calendar
 }
 
 // New returns the board. A nil clock means the real one.
-func New(database *db.DB, hub *events.Hub, c clock.Clock, money Money, orders Orders, rota Rota, forward Forward, recheck Recheck) *Board {
+func New(database *db.DB, hub *events.Hub, c clock.Clock, money Money, orders Orders, rota Rota, forward Forward, recheck Recheck, days Calendar) *Board {
 	if c == nil {
 		c = clock.System()
 	}
-	return &Board{db: database, hub: hub, clock: c, money: money, orders: orders, rota: rota, forward: forward, recheck: recheck}
+	return &Board{db: database, hub: hub, clock: c, money: money, orders: orders, rota: rota, forward: forward, recheck: recheck, days: days}
 }
 
 // Register adds the board's routes. stream is the group with no time limit,
@@ -118,6 +119,8 @@ func (b *Board) Register(api, stream *access.Router) {
 	api.Post(access.Manager, live+"/payments/{payment_id}/move", b.movePayment)
 	api.Post(access.Manager, live+"/{table_id}/close-unpaid", b.closeUnpaid)
 	api.Get(access.Manager, "/manage/orders", b.listOrders)
+	api.Get(access.Manager, "/manage/night-reports", b.nightReports)
+	api.Get(access.Owner, "/manage/audit-log", b.auditLog)
 }
 
 // branch reads the path's branch: one the caller reaches, or not_found.

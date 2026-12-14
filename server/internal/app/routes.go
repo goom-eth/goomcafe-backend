@@ -81,7 +81,7 @@ func (a *App) routes() http.Handler {
 	devices.Register(api, a.db, a.audit, a.clock)
 	a.hub.Register(stream, a.auth.Recheck)
 	guest.Register(api, a.db)
-	liveboard.New(a.db, a.hub, a.clock, liveMoney{a.payments}, a.service, a.shifts, a.forward, a.auth.Recheck).Register(api, stream)
+	liveboard.New(a.db, a.hub, a.clock, liveMoney{a.payments}, a.service, a.shifts, a.forward, a.auth.Recheck, liveDays{a.reports}).Register(api, stream)
 	menus.Register(api, a.db, a.audit, a.photos)
 	menus.RegisterManage(api, a.db, a.audit, a.events, a.photos, menuStock{a.stock})
 	a.payments.Register(api)

@@ -1559,6 +1559,96 @@ func TestSettingUpACafe(t *testing.T) {
 	api.ok(sara, "GET", "/manage/orders?from=2026-01-01&to=2026-12-31", nil, 422)
 	api.ok(tigist, "GET", "/manage/orders", nil, 403)
 
+	// --- The staff pages' night reports and changes (stage C) --------------
+	var nights []struct {
+		BranchID string  `json:"branch_id"`
+		ClosedAt *string `json:"closed_at"`
+		Due      int     `json:"due"`
+		Payments []struct {
+			Amount int    `json:"amount"`
+			Method string `json:"method"`
+		} `json:"payments"`
+		LeftUnpaid []struct {
+			Amount     int      `json:"amount"`
+			ByName     string   `json:"by_name"`
+			Why        *string  `json:"why"`
+			OrderCodes []string `json:"order_codes"`
+		} `json:"left_unpaid"`
+		ThirdCalls int `json:"third_calls"`
+		Orders     []struct {
+			Code string `json:"code"`
+		} `json:"orders"`
+	}
+	api.ok(sara, "GET", "/manage/night-reports?branch_id="+bole, nil, 200).decode(&nights)
+	if len(nights) != 1 || nights[0].ClosedAt != nil || len(nights[0].Orders) == 0 || nights[0].ThirdCalls == 0 {
+		t.Fatalf("Bole's report of today: %+v", nights)
+	}
+	leftB := false
+	for _, u := range nights[0].LeftUnpaid {
+		if u.Amount == 6400 && u.ByName == "Sara Haile" && u.Why != nil && *u.Why == "The guests left" && len(u.OrderCodes) > 0 {
+			leftB = true
+		}
+	}
+	cashB := false
+	for _, p := range nights[0].Payments {
+		if p.Amount == 3200 && p.Method == "cash" {
+			cashB = true
+		}
+	}
+	if !leftB || !cashB {
+		t.Errorf("the report of today: B left unpaid %v, the cash %v: %+v", leftB, cashB, nights[0])
+	}
+	api.ok(sara, "GET", "/manage/night-reports", nil, 200).decode(&nights)
+	for _, n := range nights {
+		if n.BranchID != bole {
+			t.Errorf("Sara sees the report of branch %s", n.BranchID)
+		}
+	}
+	type changes struct {
+		Items []struct {
+			Action    string  `json:"action"`
+			TableName *string `json:"table_name"`
+			Person    *string `json:"person"`
+			Amount    *int    `json:"amount"`
+			Why       *string `json:"why"`
+		} `json:"items"`
+		Next  *string `json:"next"`
+		Count int     `json:"count"`
+		All   int     `json:"all"`
+	}
+	var log, more changes
+	api.ok(owner, "GET", "/manage/audit-log?branch_id="+bole, nil, 200).decode(&log)
+	seenAction := map[string]bool{}
+	for _, c := range log.Items {
+		switch {
+		case c.Action == "table_moved" && c.Person != nil && *c.Person == "Yared Mekonnen",
+			c.Action == "closed_unpaid" && c.Amount != nil && *c.Amount == 6400 && c.Why != nil && *c.Why == "The guests left",
+			c.Action == "payment_moved" && c.Amount != nil && *c.Amount == 3200 && c.TableName != nil,
+			c.Action == "alert_cleared" && c.TableName != nil:
+			seenAction[c.Action] = true
+		}
+	}
+	for _, a := range []string{"table_moved", "payment_moved", "closed_unpaid", "alert_cleared"} {
+		if !seenAction[a] {
+			t.Errorf("Bole's changes of today have no %s: %+v", a, log)
+		}
+	}
+	api.ok(owner, "GET", "/manage/audit-log?branch_id="+bole+"&limit=1", nil, 200).decode(&log)
+	if len(log.Items) != 1 || log.Next == nil || log.Count < 4 {
+		t.Fatalf("the first change: %+v", log)
+	}
+	api.ok(owner, "GET", "/manage/audit-log?branch_id="+bole+"&limit=200&before="+*log.Next, nil, 200).decode(&more)
+	if len(more.Items) != log.Count-1 || more.Next != nil {
+		t.Errorf("the changes after the first: %d for %d", len(more.Items), log.Count-1)
+	}
+	api.ok(owner, "GET", "/manage/audit-log?action=closed_unpaid", nil, 200).decode(&log)
+	for _, c := range log.Items {
+		if c.Action != "closed_unpaid" {
+			t.Errorf("among the tables left unpaid: %+v", c)
+		}
+	}
+	api.ok(sara, "GET", "/manage/audit-log", nil, 403)
+
 	// --- Nobody reaches another branch (guarantee 3, GOO-9) -----------------
 	// Every route, with Bole's things in its path, called by Piassa's
 	// manager, by Tigist, a waiter of Piassa on her phone, and by a guest's

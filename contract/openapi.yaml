@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.24.0
+  version: 0.25.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -28,8 +28,9 @@ info:
     - **Things are switched off, not deleted** (`active: false`), so that orders, payments
       and the log can still point at them. `DELETE` exists only for a phone, a photo, and
       a waiter's help at a table.
-    - **Lists are whole.** Three lists are long enough to need pages: the audit log, an
-      ingredient's stock movements and the staff pages' orders (`GET /manage/orders`).
+    - **Lists are whole.** Four lists are long enough to need pages: the audit log (and the
+      staff pages' telling of it, `GET /manage/audit-log`), an ingredient's stock movements
+      and the staff pages' orders (`GET /manage/orders`).
     - **Names** are 1 to 80 characters; spaces at the ends are cut. A name in Amharic
       (`name_am`) is always optional.
     - **An ID in a path** that is not a UUID answers 404 `not_found`.
@@ -7140,6 +7141,104 @@ paths:
                 $ref: "#/components/schemas/ManageOrdersPage"
         default:
           $ref: "#/components/responses/Error"
+  /manage/night-reports:
+    get:
+      tags: [manage]
+      operationId: listManageNightReports
+      summary: The staff pages' night reports
+      x-access-level: manager
+      description: |
+        One report a branch a day (0.25.0, docs/WEB-LIVE-REPORTS.md, stage C), for the days from
+        `from` to `to`, today's included while it goes on (`closed_at` null), a day not begun
+        left out. A branch's day runs from its closing time before to its own, as
+        `GET /branches/{branch_id}/night-reports` keeps it. Every branch switched on that the
+        caller reaches (the owner: all; a manager: their own), or one, `branch_id` (another
+        manager's branch answers 404 `not_found`). Read from what was recorded: the orders sent
+        in the day, as `GET /manage/orders` gives them; the payments taken in it (`amount` is
+        what was due and the rounding, never the tip); the tables closed unpaid in it; how many
+        calls reached every waiter; the tables whose bill was open at its end (now, for today);
+        and the guests' stars, whose `comment` is always null (guests give stars only). `due` and
+        `rounding` add up the payments' parts.
+      parameters:
+        - name: from
+          in: query
+          description: The first day. Left out, today.
+          schema: {type: string, format: date}
+        - name: to
+          in: query
+          description: The last day, at most 91 days after `from`. Left out, today.
+          schema: {type: string, format: date}
+        - name: branch_id
+          in: query
+          description: Only this branch.
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: The reports, branch by branch, oldest day first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ManageNightReport"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/audit-log:
+    get:
+      tags: [manage]
+      operationId: listManageAuditLog
+      summary: The owner's changes, as the staff pages tell them
+      x-access-level: owner
+      description: |
+        The audit log's entries the staff pages show (0.25.0, docs/WEB-LIVE-REPORTS.md, stage
+        C), newest first, `limit` at a time, in the pages' words: `payment_moved`
+        (`payment.moved`), `closed_unpaid` (`visit.closed_unpaid`), `sold_out` and `back_on`
+        (`menu_item.sold_out`, and `menu_item.updated` when it changed `sold_out`),
+        `table_moved` (`table.waiter_changed`), `alert_cleared` (`request.cleared`),
+        `receipt_cleared` (`printed_receipt.cleared`), `item_cancelled`
+        (`order_item.cancelled`), `account_changed` (`bank_accounts.replaced`), `person_added`
+        (`staff.created`) and `pin_reset` (`staff.pin_reset`). Each has the table, the dish, the
+        other person, the amount, the reason and the order's code when it has them. Read from
+        the log; nothing new is written. `count` is how many fit the filters, `all` how many the
+        days hold.
+      parameters:
+        - name: from
+          in: query
+          description: The first day. Left out, today.
+          schema: {type: string, format: date}
+        - name: to
+          in: query
+          description: The last day, at most 91 days after `from`. Left out, today.
+          schema: {type: string, format: date}
+        - name: branch_id
+          in: query
+          description: Only this branch's changes.
+          schema: {type: string, format: uuid}
+        - name: person
+          in: query
+          description: Only the changes of this person (`by_id`).
+          schema: {type: string}
+        - name: action
+          in: query
+          description: Only this kind of change, in the pages' words.
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: How many a page, 1 to 200. Left out, 50.
+          schema: {type: integer, minimum: 1, maximum: 200}
+        - name: before
+          in: query
+          description: The `next` of the page before.
+          schema: {type: string}
+      responses:
+        "200":
+          description: A page of changes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageAuditPage"
+        default:
+          $ref: "#/components/responses/Error"
 
 components:
   securitySchemes:
@@ -12672,6 +12771,192 @@ components:
             total: {type: integer, format: int64}
             by_name: {type: string}
             at: {type: string, format: date-time}
+
+    ManageNightReport:
+      type: object
+      additionalProperties: false
+      required: [branch_id, date, closed_at, due, rounding, payments, left_unpaid, third_calls, open_tables, orders, ratings]
+      properties:
+        branch_id: {type: string, format: uuid}
+        date: {type: string, format: date}
+        closed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the day ended; null while it goes on
+        due:
+          type: integer
+          format: int64
+          description: What the day's payments paid of the bills, rounding and tips apart
+        rounding:
+          type: integer
+          format: int64
+        payments:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageNightPayment"
+        left_unpaid:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageNightUnpaid"
+        third_calls: {type: integer}
+        open_tables:
+          type: array
+          items: {type: string}
+        orders:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageNightOrder"
+        ratings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageNightRating"
+
+    ManageNightPayment:
+      type: object
+      additionalProperties: false
+      required: [id, at, table_name, waiter_name, amount, tip, method, bank, reference, payer, order_codes]
+      properties:
+        id: {type: string, format: uuid}
+        at: {type: string, format: date-time}
+        table_name: {type: string}
+        waiter_name:
+          type: string
+          description: Who took it
+        amount:
+          type: integer
+          format: int64
+          description: What was due and the rounding; never the tip
+        tip: {type: integer, format: int64}
+        method:
+          type: string
+          enum: [verified, cash, not_checked]
+        bank: {type: string, nullable: true}
+        reference: {type: string, nullable: true}
+        payer: {type: string, nullable: true}
+        order_codes:
+          type: array
+          items: {type: string}
+          description: The codes of the confirmed orders of the bill it was toward
+
+    ManageNightUnpaid:
+      type: object
+      additionalProperties: false
+      required: [table_name, amount, by_name, why, order_codes]
+      properties:
+        table_name: {type: string}
+        amount:
+          type: integer
+          format: int64
+          description: What the bill still owed when it was closed
+        by_name: {type: string}
+        why: {type: string, nullable: true}
+        order_codes:
+          type: array
+          items: {type: string}
+
+    ManageNightOrder:
+      type: object
+      additionalProperties: false
+      required: [code, at, table_name, table_removed, confirmed, waiter_name, items, total, payment, paid_with, paid, printed]
+      properties:
+        code: {type: string}
+        at: {type: string, format: date-time}
+        table_name: {type: string}
+        table_removed: {type: boolean}
+        confirmed: {type: boolean}
+        waiter_name: {type: string, nullable: true}
+        items:
+          type: integer
+          description: How many items, counting quantities
+        total: {type: integer, format: int64}
+        payment:
+          type: string
+          enum: [unpaid, verified, cash, not_checked, left_unpaid]
+        paid_with: {type: string, nullable: true}
+        paid: {type: integer, format: int64}
+        printed:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [number, total, by_name, at]
+          properties:
+            number: {type: string}
+            total: {type: integer, format: int64}
+            by_name: {type: string}
+            at: {type: string, format: date-time}
+
+    ManageNightRating:
+      type: object
+      additionalProperties: false
+      required: [at, stars, table_name, waiter_name, comment]
+      properties:
+        at: {type: string, format: date-time}
+        stars: {type: integer, minimum: 1, maximum: 5}
+        table_name: {type: string}
+        waiter_name: {type: string, nullable: true}
+        comment:
+          type: string
+          nullable: true
+          description: Always null; guests give stars only
+
+    ManageAuditLine:
+      type: object
+      additionalProperties: false
+      required: [id, at, by_id, by_name, by_role, branch_id, action, table_name, item, person, amount, old_amount, why, order_code]
+      properties:
+        id: {type: string, format: uuid}
+        at: {type: string, format: date-time}
+        by_id: {type: string, format: uuid}
+        by_name: {type: string}
+        by_role:
+          type: string
+          enum: [owner, manager, waiter]
+        branch_id: {type: string, format: uuid, nullable: true}
+        action:
+          type: string
+          enum: [payment_moved, closed_unpaid, sold_out, back_on, table_moved, alert_cleared, receipt_cleared, item_cancelled, account_changed, person_added, pin_reset]
+        table_name: {type: string, nullable: true}
+        item:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [name, name_am]
+          properties:
+            name: {type: string}
+            name_am: {type: string}
+        person:
+          type: string
+          nullable: true
+          description: The other person, the waiter a table went to, the person added or reset
+        amount:
+          type: integer
+          format: int64
+          nullable: true
+          description: The payment moved, or what a table left unpaid
+        old_amount:
+          type: integer
+          format: int64
+          nullable: true
+          description: Always null
+        why: {type: string, nullable: true}
+        order_code: {type: string, nullable: true}
+
+    ManageAuditPage:
+      type: object
+      additionalProperties: false
+      required: [items, next, count, all]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageAuditLine"
+        next:
+          type: string
+          nullable: true
+          description: What to send as `before` for the next page; null on the last
+        count: {type: integer}
+        all: {type: integer}
 
     ManageOrdersPage:
       type: object

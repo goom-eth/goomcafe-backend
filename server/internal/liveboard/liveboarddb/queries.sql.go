@@ -13,10 +13,10 @@ import (
 )
 
 const allBranches = `-- name: AllBranches :many
-SELECT id FROM branches ORDER BY created_at, id
+SELECT id FROM branches WHERE active ORDER BY created_at, id
 `
 
-// Every branch, for the owner's lists across branches.
+// Every branch switched on, for the owner's lists across branches.
 func (q *Queries) AllBranches(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, allBranches)
 	if err != nil {
@@ -30,6 +30,103 @@ func (q *Queries) AllBranches(ctx context.Context) ([]uuid.UUID, error) {
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const auditLines = `-- name: AuditLines :many
+SELECT a.id, a.seq::bigint AS seq, a.at, a.staff_id, a.staff_name, a.staff_role, a.branch_id, a.action, a.details,
+       coalesce(tt.name, vt.name, rt.name, ot.name, mt.name, '')::text AS table_name,
+       coalesce(mi.name, oi.name, '')::text AS item_name,
+       coalesce(mi.name_am, oi.name_am, '')::text AS item_name_am,
+       coalesce(ps.name, '')::text AS person,
+       coalesce(o.code, vc.code, '')::text AS order_code
+FROM audit_log a
+LEFT JOIN tables tt ON a.thing_type = 'table' AND tt.id = a.thing_id
+LEFT JOIN table_visits v ON a.thing_type = 'visit' AND v.id = a.thing_id
+LEFT JOIN tables vt ON vt.id = v.table_id
+LEFT JOIN requests rq ON a.thing_type = 'request' AND rq.id = a.thing_id
+LEFT JOIN tables rt ON rt.id = rq.table_id
+LEFT JOIN order_items oi ON a.thing_type = 'order_item' AND oi.id = a.thing_id
+LEFT JOIN orders o ON o.id = oi.order_id
+LEFT JOIN tables ot ON ot.id = o.table_id
+LEFT JOIN table_visits mv ON a.action = 'payment.moved' AND mv.id = (a.details->>'to_visit_id')::uuid
+LEFT JOIN tables mt ON mt.id = mv.table_id
+LEFT JOIN menu_items mi ON a.thing_type = 'menu_item' AND mi.id = a.thing_id
+LEFT JOIN staff ps ON (a.action IN ('staff.created', 'staff.pin_reset') AND ps.id = a.thing_id)
+    OR (a.action = 'table.waiter_changed' AND ps.id = (a.details->'staff_id'->>'to')::uuid)
+LEFT JOIN LATERAL (
+    SELECT code FROM orders
+    WHERE visit_id = coalesce(v.id, mv.id) AND state = 'confirmed'
+    ORDER BY sent_at, id
+    LIMIT 1
+) vc ON true
+WHERE a.at >= $1::timestamptz AND a.at < $2::timestamptz
+  AND ($3::uuid IS NULL OR a.branch_id = $3::uuid)
+  AND (a.action IN ('payment.moved', 'visit.closed_unpaid', 'menu_item.sold_out', 'table.waiter_changed',
+                    'request.cleared', 'printed_receipt.cleared', 'order_item.cancelled',
+                    'bank_accounts.replaced', 'staff.created', 'staff.pin_reset')
+       OR (a.action = 'menu_item.updated' AND a.details ? 'sold_out'))
+ORDER BY a.seq DESC
+`
+
+type AuditLinesParams struct {
+	FromAt   time.Time
+	ToAt     time.Time
+	BranchID *uuid.UUID
+}
+
+type AuditLinesRow struct {
+	ID         uuid.UUID
+	Seq        int64
+	At         time.Time
+	StaffID    uuid.UUID
+	StaffName  string
+	StaffRole  string
+	BranchID   *uuid.UUID
+	Action     string
+	Details    []byte
+	TableName  string
+	ItemName   string
+	ItemNameAm string
+	Person     string
+	OrderCode  string
+}
+
+// The audit log's entries the staff pages show, in a time, newest first,
+// with the names they are told with: the table, the dish, the other person,
+// and the order's code.
+func (q *Queries) AuditLines(ctx context.Context, arg AuditLinesParams) ([]AuditLinesRow, error) {
+	rows, err := q.db.Query(ctx, auditLines, arg.FromAt, arg.ToAt, arg.BranchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditLinesRow{}
+	for rows.Next() {
+		var i AuditLinesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.At,
+			&i.StaffID,
+			&i.StaffName,
+			&i.StaffRole,
+			&i.BranchID,
+			&i.Action,
+			&i.Details,
+			&i.TableName,
+			&i.ItemName,
+			&i.ItemNameAm,
+			&i.Person,
+			&i.OrderCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -173,7 +270,7 @@ func (q *Queries) DayOrders(ctx context.Context, arg DayOrdersParams) ([]DayOrde
 }
 
 const dayPayments = `-- name: DayPayments :many
-SELECT p.id, p.kind, p.amount_cents, p.sales_cents, p.tip_cents, p.bank, p.reference, p.payer_name,
+SELECT p.id, p.kind, p.amount_cents, p.sales_cents, p.rounding_cents, p.tip_cents, p.bank, p.reference, p.payer_name,
        p.taken_at, s.name AS taken_by_name,
        coalesce(m.visit_id, p.visit_id) AS visit_id, p.pay_group_id,
        coalesce(v.state, g.state, '')::text AS bill_state
@@ -202,19 +299,20 @@ type DayPaymentsParams struct {
 }
 
 type DayPaymentsRow struct {
-	ID          uuid.UUID
-	Kind        string
-	AmountCents int64
-	SalesCents  int64
-	TipCents    int64
-	Bank        *string
-	Reference   *string
-	PayerName   *string
-	TakenAt     time.Time
-	TakenByName string
-	VisitID     *uuid.UUID
-	PayGroupID  *uuid.UUID
-	BillState   string
+	ID            uuid.UUID
+	Kind          string
+	AmountCents   int64
+	SalesCents    int64
+	RoundingCents int64
+	TipCents      int64
+	Bank          *string
+	Reference     *string
+	PayerName     *string
+	TakenAt       time.Time
+	TakenByName   string
+	VisitID       *uuid.UUID
+	PayGroupID    *uuid.UUID
+	BillState     string
 }
 
 // The branch's payments taken in a time, or toward these visits: the rows
@@ -239,6 +337,7 @@ func (q *Queries) DayPayments(ctx context.Context, arg DayPaymentsParams) ([]Day
 			&i.Kind,
 			&i.AmountCents,
 			&i.SalesCents,
+			&i.RoundingCents,
 			&i.TipCents,
 			&i.Bank,
 			&i.Reference,
@@ -248,6 +347,55 @@ func (q *Queries) DayPayments(ctx context.Context, arg DayPaymentsParams) ([]Day
 			&i.VisitID,
 			&i.PayGroupID,
 			&i.BillState,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const dayRatings = `-- name: DayRatings :many
+SELECT r.rated_at, r.stars, t.name AS table_name, s.name AS waiter_name
+FROM ratings r
+JOIN table_visits v ON v.id = r.visit_id
+JOIN tables t ON t.id = v.table_id
+LEFT JOIN staff s ON s.id = r.waiter_id
+WHERE r.branch_id = $1::uuid AND r.rated_at >= $2::timestamptz AND r.rated_at < $3::timestamptz
+ORDER BY r.rated_at, r.id
+`
+
+type DayRatingsParams struct {
+	BranchID uuid.UUID
+	FromAt   time.Time
+	ToAt     time.Time
+}
+
+type DayRatingsRow struct {
+	RatedAt    time.Time
+	Stars      int32
+	TableName  string
+	WaiterName *string
+}
+
+// The guests' stars given in a time, oldest first.
+func (q *Queries) DayRatings(ctx context.Context, arg DayRatingsParams) ([]DayRatingsRow, error) {
+	rows, err := q.db.Query(ctx, dayRatings, arg.BranchID, arg.FromAt, arg.ToAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DayRatingsRow{}
+	for rows.Next() {
+		var i DayRatingsRow
+		if err := rows.Scan(
+			&i.RatedAt,
+			&i.Stars,
+			&i.TableName,
+			&i.WaiterName,
 		); err != nil {
 			return nil, err
 		}
@@ -411,6 +559,41 @@ func (q *Queries) GroupOfVisits(ctx context.Context, visits []uuid.UUID) ([]Grou
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const openAt = `-- name: OpenAt :many
+SELECT t.name
+FROM table_visits v
+JOIN tables t ON t.id = v.table_id
+WHERE v.branch_id = $1::uuid AND v.opened_at < $2::timestamptz
+  AND (v.closed_at IS NULL OR v.closed_at > $2::timestamptz)
+ORDER BY t.number, t.name
+`
+
+type OpenAtParams struct {
+	BranchID uuid.UUID
+	At       time.Time
+}
+
+// The tables whose bill was open at a moment, by number.
+func (q *Queries) OpenAt(ctx context.Context, arg OpenAtParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, openAt, arg.BranchID, arg.At)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -786,6 +969,25 @@ func (q *Queries) Tables(ctx context.Context, arg TablesParams) ([]TablesRow, er
 		return nil, err
 	}
 	return items, nil
+}
+
+const thirdCalls = `-- name: ThirdCalls :one
+SELECT count(*)::int FROM requests
+WHERE branch_id = $1::uuid AND alert_at >= $2::timestamptz AND alert_at < $3::timestamptz
+`
+
+type ThirdCallsParams struct {
+	BranchID uuid.UUID
+	FromAt   time.Time
+	ToAt     time.Time
+}
+
+// How many of the branch's calls reached every waiter in a time.
+func (q *Queries) ThirdCalls(ctx context.Context, arg ThirdCallsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, thirdCalls, arg.BranchID, arg.FromAt, arg.ToAt)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const visitTables = `-- name: VisitTables :many

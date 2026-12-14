@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -14,6 +15,7 @@ import (
 	"goomcafe.et/server/internal/payments"
 	"goomcafe.et/server/internal/platform/apierr"
 	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/reports"
 	"goomcafe.et/server/internal/system"
 )
 
@@ -41,6 +43,18 @@ func (m liveMoney) Bill(ctx context.Context, tx db.Tx, visit uuid.UUID) (liveboa
 		out.Payments = livePaid(g.Payments)
 	}
 	return out, nil
+}
+
+// liveDays gives the board a branch's days, as reports keeps them.
+type liveDays struct{ r *reports.Reports }
+
+func (d liveDays) Days(ctx context.Context, branch uuid.UUID, first, last time.Time) ([]liveboard.Day, error) {
+	list, err := d.r.Days(ctx, branch, first, last)
+	out := make([]liveboard.Day, len(list))
+	for i, x := range list {
+		out[i] = liveboard.Day{Date: x.Date, Start: x.Start, End: x.End}
+	}
+	return out, err
 }
 
 func livePaid(list []payments.Payment) []liveboard.Paid {

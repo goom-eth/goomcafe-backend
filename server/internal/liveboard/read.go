@@ -91,6 +91,9 @@ type Payment struct {
 	At        time.Time   `json:"at"`
 	Settled   bool        `json:"settled"`
 	OrderIDs  []uuid.UUID `json:"order_ids"`
+	// For a report: its parts, and the visits of the bill it was toward.
+	sales, rounding, tip int64
+	visits               []uuid.UUID
 }
 
 // Record is a manager's or the owner's money action of today.
@@ -554,6 +557,8 @@ func (r *reader) money(ctx context.Context, visits []uuid.UUID, records bool) (M
 			ID: p.ID, TableID: t.ID, TableName: t.Name, Amount: p.AmountCents, Method: "cash",
 			Reference: p.Reference, Payer: p.PayerName, TakenBy: p.TakenByName, At: p.TakenAt,
 			Settled: p.BillState == "settled", OrderIDs: []uuid.UUID{},
+			sales: p.SalesCents, rounding: p.RoundingCents, tip: p.TipCents,
+			visits: billVisits(p.VisitID, p.PayGroupID, groupVisits),
 		}
 		pay.Method, pay.Bank = method(&Paid{Kind: p.Kind, Bank: p.Bank})
 		if pay.Settled {
