@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.21.0
+  version: 0.22.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -677,7 +677,7 @@ tags:
   - name: guest
     description: A guest's phone, with no login
   - name: manage
-    description: "The staff pages' menu and stock, for the owner and the managers (`docs/WEB-MENU-STOCK.md`). New beside the others: no endpoint the waiter app uses changes"
+    description: "The staff pages' menu, stock, shifts, Live, Orders and Reports, for the owner and the managers (`docs/WEB-MENU-STOCK.md`, `docs/WEB-LIVE-REPORTS.md`). New beside the others: no endpoint the waiter app uses changes"
 
 paths:
   /meta:
@@ -5474,6 +5474,7 @@ paths:
         | `item_size.created`, `item_size.updated` | `item_size` | |
         | `item_option.created`, `item_option.updated` | `item_option` | |
         | `shift.created`, `shift.updated`, `shift.assignments_set` | `shift` | |
+        | `shift_plan.saved` | `branch` | A manager saved a standing shift plan of the staff pages (0.22.0). `details.shift` names it; the hours, each table's waiter and `all_day`, from and to |
         | `shift.opened`, `shift.closed` | `shift` | |
         | `menu_item.sold_out` | `menu_item` | A waiter refused an item as sold out, which marked it sold out (point 13); or a waiter marked it sold out, or back on the menu (`details.sold_out`) |
         | `order_item.changed` | `order_item` | The waiter app changed how many of a line the guest gets, or took it off (`details.quantity`, and `details.state` when it is off) |
@@ -6559,6 +6560,87 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /manage/branches/{branch_id}/shifts/{date}/{shift}:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/PlanDate"
+      - $ref: "#/components/parameters/PlanShift"
+    get:
+      tags: [manage]
+      operationId: getShiftPlan
+      summary: A shift's standing plan
+      x-access-level: manager
+      description: |
+        The branch's standing plan of the morning or the afternoon (0.22.0, docs/WEB-LIVE-REPORTS.md,
+        stage S): its hours, which waiter has which tables, and the waiters who work all day. A
+        plan repeats every day until it is saved again, so it is the same whatever `date` is. A
+        plan never saved has the hours 07:00 to 15:00 (morning) or 15:00 to 23:00 (afternoon), no
+        tables, and `since` null. Tables and waiters switched off since are left out.
+      responses:
+        "200":
+          description: The plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageShiftPlan"
+              example:
+                date: "2026-12-15"
+                shift: morning
+                start: "07:00"
+                end: "15:00"
+                assignments:
+                  3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                all_day: []
+                only_day: false
+                since: "2026-12-14"
+                saved_by: Sara Haile
+                saved_at: "2026-12-14T06:10:00Z"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [manage]
+      operationId: saveShiftPlan
+      summary: Save a shift's standing plan
+      x-access-level: manager
+      description: |
+        Saves the plan; the next days follow it. A waiter in `all_day` gets the same tables in
+        the other shift's plan too, and one taken out of `all_day` keeps only the tables of this
+        one. Audited as `shift_plan.saved`, one entry for each plan that changed.
+
+        **The server follows the plans by the clock.** At a plan's start it opens a shift named
+        "Morning" or "Afternoon" with the plan's tables, closing the one open before; at its end
+        it closes it. These are the shifts of `GET /branches/{branch_id}/shifts/current`, so the
+        waiter app follows. Saving the plan of the shift open now gives it the new tables at once
+        (`shift.assignments_set`). A shift a manager closed early is not opened again that day.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 422 | `validation_failed` | `start` or `end` not a time, an end not after the start (`not_after_start`), hours that meet the other plan's (`overlaps`), `only_day: true` (`not_supported`); in `assignments.{table_id}` a table switched off or not of the branch, or a person who is not a waiter of the branch switched on (`not_found`, `not_a_waiter`); the same in `all_day.{i}` |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageShiftPlanSave"
+            example:
+              start: "07:00"
+              end: "15:00"
+              assignments:
+                3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+              all_day: []
+              only_day: false
+      responses:
+        "200":
+          description: The plan, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageShiftPlan"
+        default:
+          $ref: "#/components/responses/Error"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -6584,6 +6666,21 @@ components:
         sends it; the page's scripts cannot read it.
 
   parameters:
+    PlanDate:
+      name: date
+      in: path
+      required: true
+      description: A day, `YYYY-MM-DD`. A plan is the same every day; the day is only echoed.
+      schema:
+        type: string
+        format: date
+    PlanShift:
+      name: shift
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [morning, afternoon]
     BranchID:
       name: branch_id
       in: path
@@ -11657,6 +11754,76 @@ components:
         message:
           type: string
           description: Plain English for developers
+    ManageShiftPlanSave:
+      type: object
+      additionalProperties: false
+      required: [start, end, assignments, all_day, only_day]
+      properties:
+        start:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          description: Addis time, 24 hours
+        end:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          description: After `start`, the same day
+        assignments:
+          type: object
+          description: Table ID to the ID of the waiter who has it. A table left out has no waiter.
+          additionalProperties:
+            type: string
+            format: uuid
+        all_day:
+          type: array
+          description: The waiters who have the same tables in both shifts
+          items:
+            type: string
+            format: uuid
+        only_day:
+          type: boolean
+          description: Must be `false`. A change for one day alone is not kept.
+
+    ManageShiftPlan:
+      type: object
+      additionalProperties: false
+      required: [date, shift, start, end, assignments, all_day, only_day, since, saved_by, saved_at]
+      properties:
+        date:
+          type: string
+          format: date
+        shift:
+          type: string
+          enum: [morning, afternoon]
+        start:
+          type: string
+        end:
+          type: string
+        assignments:
+          type: object
+          additionalProperties:
+            type: string
+            format: uuid
+        all_day:
+          type: array
+          items:
+            type: string
+            format: uuid
+        only_day:
+          type: boolean
+        since:
+          type: string
+          format: date
+          nullable: true
+          description: The day it was saved, Addis. `null` when never saved.
+        saved_by:
+          type: string
+          nullable: true
+          description: The name of who saved it
+        saved_at:
+          type: string
+          format: date-time
+          nullable: true
+
     ManageMenu:
       type: object
       additionalProperties: false

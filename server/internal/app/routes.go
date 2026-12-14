@@ -13,7 +13,6 @@ import (
 	"goomcafe.et/server/internal/platform/ratelimit"
 	"goomcafe.et/server/internal/ratings"
 	"goomcafe.et/server/internal/releases"
-	"goomcafe.et/server/internal/shifts"
 	"goomcafe.et/server/internal/staff"
 	"goomcafe.et/server/internal/system"
 	"goomcafe.et/server/internal/tables"
@@ -88,8 +87,9 @@ func (a *App) routes() http.Handler {
 	releases.New(a.cfg.DataDir, a.cfg.PublicURL, a.log).Register(api, root)
 	a.service.Register(api, stream)
 	// Switching a table or a person off takes it off the shifts.
-	rota := shifts.New(a.db, a.audit, a.clock, a.service)
+	rota := a.shifts
 	rota.Register(api)
+	rota.RegisterManage(api)
 	staff.Register(api, a.db, a.audit, rota)
 	a.reports.Register(api)
 	a.stock.Register(api)

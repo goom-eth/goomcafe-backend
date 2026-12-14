@@ -157,7 +157,9 @@ func (a answer) decode(v any) {
 func (c *cafe) do(who *actor.Actor, method, path string, body any) answer {
 	c.t.Helper()
 	root := httpx.NewRouter()
-	c.rota.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)))
+	api := access.NewRouter(root.Group("/api/v1"), accesstest.As(who))
+	c.rota.Register(api)
+	c.rota.RegisterManage(api)
 	var buf bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&buf).Encode(body); err != nil {

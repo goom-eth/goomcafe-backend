@@ -37,6 +37,29 @@ func (q *Queries) AddAssignments(ctx context.Context, arg AddAssignmentsParams) 
 	return err
 }
 
+const addPlanTables = `-- name: AddPlanTables :exec
+INSERT INTO shift_plan_tables (branch_id, shift, table_id, staff_id)
+SELECT $1::uuid, $2::text,
+       unnest($3::uuid[]), unnest($4::uuid[])
+`
+
+type AddPlanTablesParams struct {
+	BranchID uuid.UUID
+	Shift    string
+	TableIds []uuid.UUID
+	StaffIds []uuid.UUID
+}
+
+func (q *Queries) AddPlanTables(ctx context.Context, arg AddPlanTablesParams) error {
+	_, err := q.db.Exec(ctx, addPlanTables,
+		arg.BranchID,
+		arg.Shift,
+		arg.TableIds,
+		arg.StaffIds,
+	)
+	return err
+}
+
 const branchExists = `-- name: BranchExists :one
 SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1)
 `
@@ -48,6 +71,34 @@ func (q *Queries) BranchExists(ctx context.Context, id uuid.UUID) (bool, error) 
 	return exists, err
 }
 
+const branchesWithPlans = `-- name: BranchesWithPlans :many
+SELECT DISTINCT p.branch_id
+FROM shift_plans p
+JOIN branches b ON b.id = p.branch_id AND b.active
+ORDER BY p.branch_id
+`
+
+// The branches switched on that have a plan: the clock follows only them.
+func (q *Queries) BranchesWithPlans(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, branchesWithPlans)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var branch_id uuid.UUID
+		if err := rows.Scan(&branch_id); err != nil {
+			return nil, err
+		}
+		items = append(items, branch_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearAssignments = `-- name: ClearAssignments :exec
 DELETE FROM shift_assignments
 WHERE shift_id = $1
@@ -55,6 +106,20 @@ WHERE shift_id = $1
 
 func (q *Queries) ClearAssignments(ctx context.Context, shiftID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, clearAssignments, shiftID)
+	return err
+}
+
+const clearPlanTables = `-- name: ClearPlanTables :exec
+DELETE FROM shift_plan_tables WHERE branch_id = $1 AND shift = $2
+`
+
+type ClearPlanTablesParams struct {
+	BranchID uuid.UUID
+	Shift    string
+}
+
+func (q *Queries) ClearPlanTables(ctx context.Context, arg ClearPlanTablesParams) error {
+	_, err := q.db.Exec(ctx, clearPlanTables, arg.BranchID, arg.Shift)
 	return err
 }
 
@@ -93,6 +158,32 @@ func (q *Queries) CloseShift(ctx context.Context, arg CloseShiftParams) (CloseSh
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const createPlanShift = `-- name: CreatePlanShift :one
+INSERT INTO shifts (branch_id, name, plan, state, opened_at)
+VALUES ($1, $2, $3, 'open', $4)
+RETURNING id
+`
+
+type CreatePlanShiftParams struct {
+	BranchID uuid.UUID
+	Name     string
+	Plan     *string
+	OpenedAt *time.Time
+}
+
+// A shift for a plan, opened at once.
+func (q *Queries) CreatePlanShift(ctx context.Context, arg CreatePlanShiftParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, createPlanShift,
+		arg.BranchID,
+		arg.Name,
+		arg.Plan,
+		arg.OpenedAt,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const createShift = `-- name: CreateShift :one
@@ -158,6 +249,64 @@ func (q *Queries) GetOpenShift(ctx context.Context, branchID uuid.UUID) (GetOpen
 		&i.OpenedAt,
 		&i.ClosedAt,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getOpenShiftPlan = `-- name: GetOpenShiftPlan :one
+SELECT id, plan, opened_at FROM shifts WHERE branch_id = $1 AND state = 'open'
+`
+
+type GetOpenShiftPlanRow struct {
+	ID       uuid.UUID
+	Plan     *string
+	OpenedAt *time.Time
+}
+
+// The branch's open shift, and the plan it was opened for (NULL: a manager's).
+func (q *Queries) GetOpenShiftPlan(ctx context.Context, branchID uuid.UUID) (GetOpenShiftPlanRow, error) {
+	row := q.db.QueryRow(ctx, getOpenShiftPlan, branchID)
+	var i GetOpenShiftPlanRow
+	err := row.Scan(&i.ID, &i.Plan, &i.OpenedAt)
+	return i, err
+}
+
+const getPlan = `-- name: GetPlan :one
+SELECT p.branch_id, p.shift, p.start_minute, p.end_minute, p.all_day, p.saved_by, p.saved_at,
+       s.name AS saved_by_name
+FROM shift_plans p
+JOIN staff s ON s.id = p.saved_by
+WHERE p.branch_id = $1 AND p.shift = $2
+`
+
+type GetPlanParams struct {
+	BranchID uuid.UUID
+	Shift    string
+}
+
+type GetPlanRow struct {
+	BranchID    uuid.UUID
+	Shift       string
+	StartMinute int16
+	EndMinute   int16
+	AllDay      []uuid.UUID
+	SavedBy     uuid.UUID
+	SavedAt     time.Time
+	SavedByName string
+}
+
+func (q *Queries) GetPlan(ctx context.Context, arg GetPlanParams) (GetPlanRow, error) {
+	row := q.db.QueryRow(ctx, getPlan, arg.BranchID, arg.Shift)
+	var i GetPlanRow
+	err := row.Scan(
+		&i.BranchID,
+		&i.Shift,
+		&i.StartMinute,
+		&i.EndMinute,
+		&i.AllDay,
+		&i.SavedBy,
+		&i.SavedAt,
+		&i.SavedByName,
 	)
 	return i, err
 }
@@ -260,6 +409,47 @@ func (q *Queries) ListAssignments(ctx context.Context, shiftIds []uuid.UUID) ([]
 	return items, nil
 }
 
+const listPlanTables = `-- name: ListPlanTables :many
+SELECT pt.table_id, pt.staff_id
+FROM shift_plan_tables pt
+JOIN tables t ON t.id = pt.table_id AND t.active
+JOIN staff w ON w.id = pt.staff_id AND w.active AND w.role = 'waiter' AND w.branch_id = pt.branch_id
+WHERE pt.branch_id = $1 AND pt.shift = $2
+ORDER BY t.number, pt.table_id
+`
+
+type ListPlanTablesParams struct {
+	BranchID uuid.UUID
+	Shift    string
+}
+
+type ListPlanTablesRow struct {
+	TableID uuid.UUID
+	StaffID uuid.UUID
+}
+
+// The plan's tables whose table and waiter are still switched on, and the
+// waiter still a waiter of the branch: the others are not offered.
+func (q *Queries) ListPlanTables(ctx context.Context, arg ListPlanTablesParams) ([]ListPlanTablesRow, error) {
+	rows, err := q.db.Query(ctx, listPlanTables, arg.BranchID, arg.Shift)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlanTablesRow{}
+	for rows.Next() {
+		var i ListPlanTablesRow
+		if err := rows.Scan(&i.TableID, &i.StaffID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShifts = `-- name: ListShifts :many
 (SELECT id, branch_id, name, state, opened_at, closed_at, created_at
  FROM shifts
@@ -310,6 +500,19 @@ func (q *Queries) ListShifts(ctx context.Context, branchID uuid.UUID) ([]ListShi
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockBranchPlans = `-- name: LockBranchPlans :exec
+
+SELECT id FROM branches WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// --- The staff pages' standing plans (stage S) -----------------------------------
+// Takes the branch's row for the plans: saving a plan and following the plans
+// by the clock wait for each other.
+func (q *Queries) LockBranchPlans(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockBranchPlans, id)
+	return err
 }
 
 const lockStaff = `-- name: LockStaff :many
@@ -426,6 +629,28 @@ func (q *Queries) OpenShift(ctx context.Context, arg OpenShiftParams) (OpenShift
 	return i, err
 }
 
+const planOpenedSince = `-- name: PlanOpenedSince :one
+SELECT EXISTS (
+    SELECT 1 FROM shifts
+    WHERE branch_id = $1 AND plan = $2 AND opened_at >= $3::timestamptz
+)
+`
+
+type PlanOpenedSinceParams struct {
+	BranchID uuid.UUID
+	Plan     *string
+	Since    time.Time
+}
+
+// Whether a shift was opened for this plan since this time, even if it was
+// closed since: a manager who closed it early is not overruled.
+func (q *Queries) PlanOpenedSince(ctx context.Context, arg PlanOpenedSinceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, planOpenedSince, arg.BranchID, arg.Plan, arg.Since)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const renameShift = `-- name: RenameShift :one
 UPDATE shifts
 SET name = $2
@@ -461,6 +686,37 @@ func (q *Queries) RenameShift(ctx context.Context, arg RenameShiftParams) (Renam
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const savePlan = `-- name: SavePlan :exec
+INSERT INTO shift_plans (branch_id, shift, start_minute, end_minute, all_day, saved_by, saved_at)
+VALUES ($1, $2, $3, $4, $7::uuid[], $5, $6)
+ON CONFLICT (branch_id, shift) DO UPDATE
+SET start_minute = EXCLUDED.start_minute, end_minute = EXCLUDED.end_minute,
+    all_day = EXCLUDED.all_day, saved_by = EXCLUDED.saved_by, saved_at = EXCLUDED.saved_at
+`
+
+type SavePlanParams struct {
+	BranchID    uuid.UUID
+	Shift       string
+	StartMinute int16
+	EndMinute   int16
+	SavedBy     uuid.UUID
+	SavedAt     time.Time
+	AllDay      []uuid.UUID
+}
+
+func (q *Queries) SavePlan(ctx context.Context, arg SavePlanParams) error {
+	_, err := q.db.Exec(ctx, savePlan,
+		arg.BranchID,
+		arg.Shift,
+		arg.StartMinute,
+		arg.EndMinute,
+		arg.SavedBy,
+		arg.SavedAt,
+		arg.AllDay,
+	)
+	return err
 }
 
 const takeStaffOff = `-- name: TakeStaffOff :many

@@ -36,6 +36,7 @@ import (
 	"goomcafe.et/server/internal/platform/secretbox"
 	"goomcafe.et/server/internal/reports"
 	"goomcafe.et/server/internal/service"
+	"goomcafe.et/server/internal/shifts"
 	"goomcafe.et/server/internal/stock"
 	"goomcafe.et/server/internal/system"
 )
@@ -79,6 +80,7 @@ type App struct {
 	payments *payments.Payments
 	stock    *stock.Stock
 	reports  *reports.Reports
+	shifts   *shifts.Shifts
 	jobs     *jobs.Runner
 	health   *system.Health
 	api      *access.Router
@@ -146,6 +148,9 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	// what the tables owe.
 	a.reports = reports.New(a.db, a.audit, reportBills{a.payments}, a.clock)
 	a.jobs.Add(jobs.Job{Name: "reports.night", Every: reports.MakeEvery, Run: a.reports.MakeDue})
+	// The staff pages' standing shift plans, followed by the clock.
+	a.shifts = shifts.New(a.db, a.audit, a.clock, a.service)
+	a.jobs.Add(jobs.Job{Name: "shifts.follow_plans", Every: shifts.FollowEvery, Run: a.shifts.FollowPlans})
 	if partner != nil {
 		a.jobs.Add(jobs.Job{Name: "banks.refresh", Every: banks.RefreshEvery, Run: a.banks.Refresh})
 		a.jobs.Add(jobs.Job{Name: "banks.send_accounts", Every: banks.SendEvery, Run: a.banks.SendAccounts})

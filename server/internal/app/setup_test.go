@@ -1308,6 +1308,16 @@ func TestSettingUpACafe(t *testing.T) {
 	api.ok(owner, "DELETE", "/manage/menu/items/"+macchiato, nil, 200)
 	api.ok(sara, "GET", "/manage/branches/"+bole+"/menu", nil, 200)
 
+	// --- The staff pages' shifts (/manage/, docs/WEB-LIVE-REPORTS.md, stage S)
+	// Summit's standing morning: saving it is logged; reading it writes
+	// nothing. The clock that follows it is a job, which tests call directly
+	// (package shifts).
+	summitMorning := "/manage/branches/" + summit + "/shifts/2026-12-15/morning"
+	api.ok(owner, "PUT", summitMorning, map[string]any{
+		"start": "06:30", "end": "14:30", "assignments": map[string]any{}, "all_day": []any{}, "only_day": false,
+	}, 200)
+	api.ok(owner, "GET", summitMorning, nil, 200)
+
 	// --- Nobody reaches another branch (guarantee 3, GOO-9) -----------------
 	// Every route, with Bole's things in its path, called by Piassa's
 	// manager, by Tigist, a waiter of Piassa on her phone, and by a guest's
@@ -1360,6 +1370,7 @@ func (c *client) nobodyReaches(branch string, intruders map[string]person) {
 		ids[name] = id
 	}
 	ids["line_id"] = ids["order_item_id"]
+	ids["shift"] = "morning"
 	var otherTable string
 	if err := c.db.QueryRow(ctx, `SELECT id::text FROM tables WHERE branch_id = $1 ORDER BY number OFFSET 1 LIMIT 1`, branch).Scan(&otherTable); err != nil {
 		c.t.Fatal(err)

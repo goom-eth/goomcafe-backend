@@ -129,6 +129,8 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | PUT | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/photo` | manager | Refused: 403 or 404 | walk | ✓ |
 | DELETE | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/photo` | manager | Refused: 403 or 404 | walk | ✓ |
 | POST | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/restore` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/shifts/{date}/{shift}` | manager | Refused: 403 or 404 | walk | ✓ |
+| PUT | `/api/v1/manage/branches/{branch_id}/shifts/{date}/{shift}` | manager | Refused: 403 or 404 | walk | ✓ |
 | PUT | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/sold-out` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/manage/menu` | manager | The cafe menu, which every branch shares; no branch's own dishes | reads | ✓ |
 | POST | `/api/v1/manage/menu/categories` | owner | The owner only | level | ✓ |

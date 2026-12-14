@@ -105,3 +105,67 @@ DELETE FROM shift_assignments a
 USING shifts s
 WHERE s.id = a.shift_id AND s.state <> 'closed' AND a.staff_id = $1
 RETURNING a.shift_id, a.branch_id, a.table_id, a.staff_id;
+
+-- --- The staff pages' standing plans (stage S) -----------------------------------
+
+-- name: LockBranchPlans :exec
+-- Takes the branch's row for the plans: saving a plan and following the plans
+-- by the clock wait for each other.
+SELECT id FROM branches WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: GetPlan :one
+SELECT p.branch_id, p.shift, p.start_minute, p.end_minute, p.all_day, p.saved_by, p.saved_at,
+       s.name AS saved_by_name
+FROM shift_plans p
+JOIN staff s ON s.id = p.saved_by
+WHERE p.branch_id = $1 AND p.shift = $2;
+
+-- name: ListPlanTables :many
+-- The plan's tables whose table and waiter are still switched on, and the
+-- waiter still a waiter of the branch: the others are not offered.
+SELECT pt.table_id, pt.staff_id
+FROM shift_plan_tables pt
+JOIN tables t ON t.id = pt.table_id AND t.active
+JOIN staff w ON w.id = pt.staff_id AND w.active AND w.role = 'waiter' AND w.branch_id = pt.branch_id
+WHERE pt.branch_id = $1 AND pt.shift = $2
+ORDER BY t.number, pt.table_id;
+
+-- name: SavePlan :exec
+INSERT INTO shift_plans (branch_id, shift, start_minute, end_minute, all_day, saved_by, saved_at)
+VALUES ($1, $2, $3, $4, sqlc.arg(all_day)::uuid[], $5, $6)
+ON CONFLICT (branch_id, shift) DO UPDATE
+SET start_minute = EXCLUDED.start_minute, end_minute = EXCLUDED.end_minute,
+    all_day = EXCLUDED.all_day, saved_by = EXCLUDED.saved_by, saved_at = EXCLUDED.saved_at;
+
+-- name: ClearPlanTables :exec
+DELETE FROM shift_plan_tables WHERE branch_id = $1 AND shift = $2;
+
+-- name: AddPlanTables :exec
+INSERT INTO shift_plan_tables (branch_id, shift, table_id, staff_id)
+SELECT sqlc.arg(branch_id)::uuid, sqlc.arg(shift)::text,
+       unnest(sqlc.arg(table_ids)::uuid[]), unnest(sqlc.arg(staff_ids)::uuid[]);
+
+-- name: BranchesWithPlans :many
+-- The branches switched on that have a plan: the clock follows only them.
+SELECT DISTINCT p.branch_id
+FROM shift_plans p
+JOIN branches b ON b.id = p.branch_id AND b.active
+ORDER BY p.branch_id;
+
+-- name: GetOpenShiftPlan :one
+-- The branch's open shift, and the plan it was opened for (NULL: a manager's).
+SELECT id, plan, opened_at FROM shifts WHERE branch_id = $1 AND state = 'open';
+
+-- name: PlanOpenedSince :one
+-- Whether a shift was opened for this plan since this time, even if it was
+-- closed since: a manager who closed it early is not overruled.
+SELECT EXISTS (
+    SELECT 1 FROM shifts
+    WHERE branch_id = $1 AND plan = $2 AND opened_at >= sqlc.arg(since)::timestamptz
+);
+
+-- name: CreatePlanShift :one
+-- A shift for a plan, opened at once.
+INSERT INTO shifts (branch_id, name, plan, state, opened_at)
+VALUES ($1, $2, $3, 'open', $4)
+RETURNING id;
