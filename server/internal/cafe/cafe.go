@@ -22,6 +22,10 @@
 package cafe
 
 import (
+	"context"
+
+	"github.com/google/uuid"
+
 	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/cafe/cafedb"
 	"goomcafe.et/server/internal/platform/access"
@@ -42,9 +46,19 @@ const (
 	thingBranch         = "branch"
 )
 
+// NewBranch is what else a new branch is given, in the transaction that
+// adds it: app gives it the cafe menu's copy (package menus).
+type NewBranch func(ctx context.Context, tx db.Tx, branch uuid.UUID) error
+
 // Register adds the cafe's routes.
 func Register(api *access.Router, database *db.DB, log *audit.Log) {
-	h := &handlers{db: database, q: cafedb.New(database), audit: log}
+	RegisterWith(api, database, log, nil)
+}
+
+// RegisterWith adds the cafe's routes; a new branch is also given what
+// newBranch gives, when it is not nil.
+func RegisterWith(api *access.Router, database *db.DB, log *audit.Log, newBranch NewBranch) {
+	h := &handlers{db: database, q: cafedb.New(database), audit: log, newBranch: newBranch}
 
 	api.Get(access.Staff, "/cafe", h.getCafe)
 	api.Patch(access.Owner, "/cafe", h.updateCafe)
@@ -57,7 +71,8 @@ func Register(api *access.Router, database *db.DB, log *audit.Log) {
 }
 
 type handlers struct {
-	db    *db.DB
-	q     *cafedb.Queries
-	audit *audit.Log
+	db        *db.DB
+	q         *cafedb.Queries
+	audit     *audit.Log
+	newBranch NewBranch
 }

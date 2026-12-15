@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.26.0
+  version: 0.27.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -951,7 +951,9 @@ paths:
       summary: Add a branch
       x-access-level: owner
       description: |
-        The new branch is switched on and empty: no staff, no tables, no menu.
+        The new branch is switched on, with no staff and no tables. When the cafe menu (the
+        staff pages', `GET /manage/menu`) has a dish switched on, the branch gets its own copy
+        of it as its menu, and follows the cafe's recipes (0.27.0). Otherwise it has no menu.
 
         Own error codes:
 
@@ -5632,9 +5634,14 @@ paths:
                       category_id: d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7a
                       name: Macchiato
                       name_am: ማኪያቶ
+                      description: Espresso with a little milk foam
+                      description_am: null
                       price_cents: 4500
                       photo_url: /photos/3f9c0a7e51d2.jpg
                       sold_out: false
+                      fasting: false
+                      popular: true
+                      option_choice: many
                       sizes:
                         - id: a7b8c9d0-e1f2-4a3b-8c4d-5e6f7a8b9c0d
                           name: Small
@@ -5653,9 +5660,14 @@ paths:
                       category_id: e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7a8b
                       name: Tibs
                       name_am: ጥብስ
+                      description: null
+                      description_am: null
                       price_cents: 48000
                       photo_url: null
                       sold_out: true
+                      fasting: false
+                      popular: false
+                      option_choice: many
                       sizes: []
                       options:
                         - id: 1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e
@@ -5714,6 +5726,10 @@ paths:
         again after each event on its line.
 
         Before the table has a visit, `orders` holds only this phone's own orders.
+
+        When the table pays together with other tables (`GET /guest/bill` lists them),
+        `together_orders` holds those tables' orders, so every phone draws the same bill
+        (0.27.0). Each is `mine: false`.
       security:
         - guestCookie: []
       responses:
@@ -5775,6 +5791,7 @@ paths:
                     state: open
                     resting_until: "2026-12-08T15:22:02Z"
                 total_cents: 12000
+                together_orders: []
         default:
           $ref: "#/components/responses/Error"
 
@@ -5789,6 +5806,10 @@ paths:
         together with others, the bill is the group's, and `tables` lists them. When `state`
         is `settled`, the page shows "Paid". The page reads it again after a payment event
         on its line.
+
+        `payments` lists what counts against the bill, oldest first (0.27.0): the same
+        payments `paid_cents` adds up, with no reference and no payer's name. With a group,
+        they are the group's.
 
         Own error codes:
 
@@ -5819,6 +5840,11 @@ paths:
                   - bank: telebirr
                     bank_name: telebirr
                     number: "0911234567"
+                payments:
+                  - at: "2026-12-08T15:40:12Z"
+                    amount_cents: 30000
+                    kind: bank_checked
+                    bank: cbe
         default:
           $ref: "#/components/responses/Error"
 
@@ -10564,7 +10590,7 @@ components:
     GuestVisit:
       type: object
       additionalProperties: false
-      required: [table, waiter_name, visit, orders, requests, total_cents]
+      required: [table, waiter_name, visit, orders, requests, total_cents, together_orders]
       properties:
         table:
           $ref: "#/components/schemas/GuestTableInfo"
@@ -10595,6 +10621,13 @@ components:
           format: int64
           minimum: 0
           description: The confirmed items that are not cancelled
+        together_orders:
+          type: array
+          description: |
+            The orders of the other tables this table pays with, oldest first; empty when
+            it pays alone (0.27.0). Not in `total_cents`
+          items:
+            $ref: "#/components/schemas/GuestOrder"
 
     GuestVisitInfo:
       type: object
@@ -11462,7 +11495,7 @@ components:
     GuestBill:
       type: object
       additionalProperties: false
-      required: [state, tables, billed_cents, discount_cents, vat_cents, paid_cents, due_cents, accounts]
+      required: [state, tables, billed_cents, discount_cents, vat_cents, paid_cents, due_cents, accounts, payments]
       properties:
         state:
           $ref: "#/components/schemas/VisitState"
@@ -11495,6 +11528,37 @@ components:
           description: The accounts to pay into, at banks that are not down
           items:
             $ref: "#/components/schemas/GuestAccount"
+        payments:
+          type: array
+          description: What counts against the bill, oldest first; they add up to `paid_cents` (0.27.0)
+          items:
+            $ref: "#/components/schemas/GuestPayment"
+
+    GuestPayment:
+      type: object
+      additionalProperties: false
+      description: |
+        A payment that counts against the bill, as the table may see it (0.27.0). A payment
+        moved to another table is not listed; one moved to this bill is, at when it was taken.
+      required: [at, amount_cents, kind, bank]
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: When it was taken
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 1
+          description: What counts against the bill (no tip, no rounding)
+        kind:
+          type: string
+          enum: [bank_checked, cash, not_checked]
+          description: Checked with the bank, cash the waiter took, or a bank payment not checked
+        bank:
+          type: string
+          nullable: true
+          description: The bank's code. `null` for cash
 
     GuestAccount:
       type: object
@@ -11658,7 +11722,8 @@ components:
     GuestMenuItem:
       type: object
       additionalProperties: false
-      required: [id, category_id, name, name_am, price_cents, photo_url, sold_out, sizes, options]
+      required: [id, category_id, name, name_am, description, description_am, price_cents, photo_url, sold_out,
+                 fasting, popular, sizes, options, option_choice]
       properties:
         id:
           type: string
@@ -11682,6 +11747,19 @@ components:
         sold_out:
           type: boolean
           description: Shown, marked, and not to be ordered
+        description:
+          type: string
+          nullable: true
+          description: A line or two about the dish (0.27.0)
+        description_am:
+          type: string
+          nullable: true
+        fasting:
+          type: boolean
+          description: A fasting (ጾም) dish (0.27.0)
+        popular:
+          type: boolean
+          description: Marked Popular by the cafe (0.27.0)
         sizes:
           type: array
           items:
@@ -11690,6 +11768,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/GuestItemOption"
+        option_choice:
+          type: string
+          enum: [one, many]
+          description: "`one`: a guest picks one option at most (0.27.0)"
 
     GuestItemSize:
       type: object

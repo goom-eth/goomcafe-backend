@@ -52,3 +52,12 @@ func (m menuStock) CafeRecipes(ctx context.Context, tx db.Tx, items []uuid.UUID)
 func (m menuStock) FollowRecipes(ctx context.Context, tx db.Tx, branch *uuid.UUID) error {
 	return m.s.FollowCafeRecipes(ctx, tx, branch)
 }
+
+// newBranch gives a branch just added its copy of the cafe menu, and the
+// cafe's recipes on it, so that its waiters and guests have a menu at once.
+func (a *App) newBranch(ctx context.Context, tx db.Tx, branch uuid.UUID) error {
+	if err := menus.GiveCopy(ctx, tx, a.audit, branch); err != nil {
+		return err
+	}
+	return a.stock.FollowCafeRecipes(ctx, tx, &branch)
+}

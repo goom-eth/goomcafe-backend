@@ -94,7 +94,8 @@ func (q *Queries) ListCategories(ctx context.Context, branchID *uuid.UUID) ([]Li
 }
 
 const listItems = `-- name: ListItems :many
-SELECT i.id, i.category_id, i.name, i.name_am, i.price_cents, i.photo, i.sold_out
+SELECT i.id, i.category_id, i.name, i.name_am, i.description, i.description_am, i.price_cents, i.photo, i.sold_out,
+       i.fasting, i.popular, i.option_choice
 FROM menu_items i
 JOIN menu_categories c ON c.id = i.category_id
 JOIN menus m           ON m.id = i.menu_id
@@ -104,13 +105,18 @@ ORDER BY c.sort_order, c.name, c.id, i.sort_order, i.name, i.id
 `
 
 type ListItemsRow struct {
-	ID         uuid.UUID
-	CategoryID uuid.UUID
-	Name       string
-	NameAm     *string
-	PriceCents int64
-	Photo      *string
-	SoldOut    bool
+	ID            uuid.UUID
+	CategoryID    uuid.UUID
+	Name          string
+	NameAm        *string
+	Description   *string
+	DescriptionAm *string
+	PriceCents    int64
+	Photo         *string
+	SoldOut       bool
+	Fasting       bool
+	Popular       bool
+	OptionChoice  string
 }
 
 func (q *Queries) ListItems(ctx context.Context, branchID *uuid.UUID) ([]ListItemsRow, error) {
@@ -127,9 +133,14 @@ func (q *Queries) ListItems(ctx context.Context, branchID *uuid.UUID) ([]ListIte
 			&i.CategoryID,
 			&i.Name,
 			&i.NameAm,
+			&i.Description,
+			&i.DescriptionAm,
 			&i.PriceCents,
 			&i.Photo,
 			&i.SoldOut,
+			&i.Fasting,
+			&i.Popular,
+			&i.OptionChoice,
 		); err != nil {
 			return nil, err
 		}

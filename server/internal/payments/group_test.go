@@ -330,6 +330,10 @@ func TestTheGuestsBill(t *testing.T) {
 	c.payByHand(c.dawit, seven, byHand("cash", 30000, ""), 201)
 	var bill payments.GuestBill
 	c.guestBill(&seven).decode(&bill)
+	if len(bill.Payments) != 1 || bill.Payments[0].AmountCents != 30000 || bill.Payments[0].Kind != "cash" || bill.Payments[0].Bank != nil {
+		t.Errorf("table 7's payments: %+v", bill.Payments)
+	}
+	bill.Payments = nil
 	want := payments.GuestBill{
 		State: "open", Tables: []int32{7}, BilledCents: 86000, VATCents: 11217, PaidCents: 30000, DueCents: 56000,
 		Accounts: []payments.GuestAccount{
@@ -348,6 +352,12 @@ func TestTheGuestsBill(t *testing.T) {
 	c.payGroup(c.dawit, g.ID, byHand("cash", 50000, ""), 201)
 	bill = payments.GuestBill{}
 	c.guestBill(&eight).decode(&bill)
+	// The group's payments only: table 7's own was taken off its bill
+	// before the group added the bills up.
+	if len(bill.Payments) != 1 || bill.Payments[0].AmountCents != 50000 {
+		t.Errorf("the group's payments: %+v", bill.Payments)
+	}
+	bill.Payments = nil
 	want = payments.GuestBill{
 		State: "open", Tables: []int32{7, 8}, BilledCents: 110000, VATCents: 14348, PaidCents: 50000, DueCents: 60000,
 		Accounts: []payments.GuestAccount{{Bank: "telebirr", BankName: "telebirr", Number: "0911234567"}},

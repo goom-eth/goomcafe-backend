@@ -373,6 +373,27 @@ func (m *manage) copyOf(ctx context.Context, tx db.Tx, cafe, branch uuid.UUID) (
 	return menusdb.GetBranchMenuForUpdateRow{ID: copyID, SourceMenuID: &cafe}, nil
 }
 
+// GiveCopy gives a new branch its copy of the cafe menu, in tx, so that its
+// waiters and guests have a menu at once. Nothing when the cafe menu has no
+// dish yet: an owner who builds menus with the older /menus gives one to
+// the branch there, which a copy would refuse. app calls it when a branch
+// is added (package cafe).
+func GiveCopy(ctx context.Context, tx db.Tx, log *audit.Log, branch uuid.UUID) error {
+	q := menusdb.New(tx)
+	cafe, err := q.GetCafeMenuForUpdate(ctx)
+	if db.IsNoRows(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if has, err := q.CafeMenuHasDishes(ctx, cafe.ID); err != nil || !has {
+		return err
+	}
+	_, err = (&manage{audit: log}).copyOf(ctx, tx, cafe.ID, branch)
+	return err
+}
+
 // copies are the branches' menus that follow the cafe menu. A branch that
 // has no menu gets a copy first, so that a change of the cafe menu reaches
 // every branch.

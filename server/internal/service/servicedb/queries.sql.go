@@ -2373,6 +2373,53 @@ func (q *Queries) Tap(ctx context.Context, arg TapParams) (Request, error) {
 	return i, err
 }
 
+const togetherOrders = `-- name: TogetherOrders :many
+SELECT o.id, o.branch_id, o.table_id, o.visit_id, o.source, o.client_id, o.guest_device_id, o.sent_by, o.state, o.sent_at, o.handled_by, o.handled_at, o.handled_request, o.code FROM orders o
+WHERE o.visit_id IN (
+    SELECT other.visit_id FROM pay_group_visits mine
+    JOIN pay_groups g ON g.id = mine.pay_group_id AND g.state <> 'undone'
+    JOIN pay_group_visits other ON other.pay_group_id = g.id AND other.visit_id <> mine.visit_id
+    WHERE mine.visit_id = $1::uuid)
+ORDER BY o.sent_at, o.id
+`
+
+// When a visit pays with other tables, the orders of those tables' visits:
+// the group that was not undone. Oldest first.
+func (q *Queries) TogetherOrders(ctx context.Context, visitID uuid.UUID) ([]Order, error) {
+	rows, err := q.db.Query(ctx, togetherOrders, visitID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Order{}
+	for rows.Next() {
+		var i Order
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.TableID,
+			&i.VisitID,
+			&i.Source,
+			&i.ClientID,
+			&i.GuestDeviceID,
+			&i.SentBy,
+			&i.State,
+			&i.SentAt,
+			&i.HandledBy,
+			&i.HandledAt,
+			&i.HandledRequest,
+			&i.Code,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const visitPaysTogether = `-- name: VisitPaysTogether :one
 SELECT EXISTS (SELECT 1
                FROM pay_group_visits gv

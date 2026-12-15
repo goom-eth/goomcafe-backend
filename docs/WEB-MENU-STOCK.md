@@ -34,7 +34,9 @@ Built in stages, each with its contract first:
   removes them; each branch's menu follows at once.
 - **Each branch serves from its own copy** (the table `menus`, `source_menu_id` = the cafe
   menu), as today. The first `/manage/branches/{branch_id}/menu` request gives the branch its
-  copy when it has no menu switched on. A branch whose menu did not come from the cafe menu
+  copy when it has no menu switched on. A branch added after the cafe menu has a dish gets
+  its copy, and the cafe's recipes, when it is added (`POST /branches`, 0.27.0), so its
+  waiters can take orders at once. A branch whose menu did not come from the cafe menu
   keeps it: its dishes are all its own.
 
 ### What a branch may change

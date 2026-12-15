@@ -236,6 +236,9 @@ type GuestVisit struct {
 	Orders     []GuestOrder   `json:"orders"`
 	Requests   []GuestRequest `json:"requests"`
 	TotalCents int64          `json:"total_cents"`
+	// TogetherOrders are the other tables' orders, when the visit pays with
+	// them: the bill is theirs too.
+	TogetherOrders []GuestOrder `json:"together_orders"`
 }
 
 // GuestTable is the table, as the sticker shows it.
@@ -365,6 +368,21 @@ func readPhone(ctx context.Context, q *servicedb.Queries, phoneID uuid.UUID) (Gu
 		out.Orders[i] = guestOrder(o, phone.ID, rows[i].GuestDeviceID)
 		if o.VisitID != nil && phone.VisitID != nil && *o.VisitID == *phone.VisitID {
 			out.TotalCents += o.TotalCents
+		}
+	}
+
+	out.TogetherOrders = []GuestOrder{}
+	if phone.VisitID != nil {
+		rows, err := q.TogetherOrders(ctx, *phone.VisitID)
+		if err != nil {
+			return GuestVisit{}, err
+		}
+		orders, err := withItems(ctx, q, rows)
+		if err != nil {
+			return GuestVisit{}, err
+		}
+		for _, o := range orders {
+			out.TogetherOrders = append(out.TogetherOrders, guestOrder(o, phone.ID, nil))
 		}
 	}
 

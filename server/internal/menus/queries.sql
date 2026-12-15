@@ -431,3 +431,8 @@ WHERE i.menu_id = sqlc.arg(shared_id)::uuid
   AND i.active
   AND NOT EXISTS (SELECT 1 FROM menu_items x WHERE x.menu_id = sqlc.arg(copy_id)::uuid AND x.source_id = i.id)
 RETURNING id;
+
+-- name: CafeMenuHasDishes :one
+-- Whether the cafe menu offers a dish: only then is a new branch given its
+-- copy (an owner who builds menus with the older /menus gives them there).
+SELECT EXISTS (SELECT 1 FROM menu_items WHERE menu_id = @menu_id::uuid AND active)::bool;

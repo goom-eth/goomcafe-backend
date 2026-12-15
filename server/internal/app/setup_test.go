@@ -1382,6 +1382,18 @@ func TestSettingUpACafe(t *testing.T) {
 	}
 	api.ok(owner, "GET", "/manage/branches/"+summit+"/menu/ingredient-uses", nil, 200)
 
+	// A branch added now has the cafe menu at once, with its recipes, before
+	// anyone opens its menu: its waiters and guests read it from the start.
+	kazanchis := api.ok(owner, "POST", "/branches", map[string]any{"name": "Kazanchis"}, 201).id()
+	var dishes, recipeLines int
+	if err := api.db.QueryRow(context.Background(), `
+		SELECT count(DISTINCT i.id), count(l.*)
+		FROM menus m JOIN menu_items i ON i.menu_id = m.id AND i.active
+		LEFT JOIN recipe_lines l ON l.item_id = i.id
+		WHERE m.branch_id = $1 AND m.active`, kazanchis).Scan(&dishes, &recipeLines); err != nil || dishes == 0 || recipeLines != 2 {
+		t.Errorf("a new branch's menu: %d dishes, %d recipe lines (%v)", dishes, recipeLines, err)
+	}
+
 	// Sara writes down Bole's day: a delivery, a use, waste, a count that
 	// finds 50 g missing, tea sentStock to Summit (received there) and sugar sentStock
 	// and taken back.

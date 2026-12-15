@@ -213,6 +213,17 @@ WHERE visit_id = sqlc.narg(visit_id)
    OR (guest_device_id = @guest_device_id::uuid AND visit_id IS NULL)
 ORDER BY sent_at, id;
 
+-- name: TogetherOrders :many
+-- When a visit pays with other tables, the orders of those tables' visits:
+-- the group that was not undone. Oldest first.
+SELECT o.* FROM orders o
+WHERE o.visit_id IN (
+    SELECT other.visit_id FROM pay_group_visits mine
+    JOIN pay_groups g ON g.id = mine.pay_group_id AND g.state <> 'undone'
+    JOIN pay_group_visits other ON other.pay_group_id = g.id AND other.visit_id <> mine.visit_id
+    WHERE mine.visit_id = @visit_id::uuid)
+ORDER BY o.sent_at, o.id;
+
 -- name: OrderItems :many
 SELECT * FROM order_items WHERE order_id = ANY (@ids::uuid[]) ORDER BY order_id, position;
 

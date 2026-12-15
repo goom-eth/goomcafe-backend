@@ -977,3 +977,45 @@ func TestAPhonesLine(t *testing.T) {
 	c.as(c.dawit, "POST", "/orders/"+sent.ID.String()+"/confirm", map[string]any{}, 200)
 	waitFor("event: order.confirmed")
 }
+
+func TestTablesPayingTogetherSeeEachOthersOrders(t *testing.T) {
+	c := newCafe(t)
+	one, _ := c.join(nil, c.sticker[1])
+	two, _ := c.join(nil, c.sticker[2])
+	first := c.sendOrder(one, order(line(c.tibs, 1, nil)))
+	second := c.sendOrder(two, order(line(c.macchiato, 2, &c.small)))
+	c.as(c.dawit, "POST", "/orders/"+first.ID.String()+"/confirm", map[string]any{}, 200)
+	c.as(c.dawit, "POST", "/orders/"+second.ID.String()+"/confirm", map[string]any{}, 200)
+	if a := c.guest(one, "GET", "/guest/visit", nil, 200); !strings.Contains(string(a.body), `"together_orders":[]`) {
+		t.Errorf("paying alone: %s", a.body)
+	}
+
+	var visitOne, visitTwo uuid.UUID
+	if err := c.db.QueryRow(context.Background(), `SELECT id FROM table_visits WHERE table_id = $1`, c.table[1]).Scan(&visitOne); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.db.QueryRow(context.Background(), `SELECT id FROM table_visits WHERE table_id = $1`, c.table[2]).Scan(&visitTwo); err != nil {
+		t.Fatal(err)
+	}
+	group := uuid.New()
+	c.exec(`INSERT INTO pay_groups (id, branch_id, made_by, made_at) VALUES ($1, $2, $3, $4)`, group, c.bole, c.dawit.StaffID, c.clock.Now())
+	c.exec(`INSERT INTO pay_group_visits (pay_group_id, branch_id, visit_id, position) VALUES ($1, $2, $3, 0), ($1, $2, $4, 1)`,
+		group, c.bole, visitOne, visitTwo)
+
+	seen := c.visitOf(one)
+	if len(seen.Orders) != 1 || len(seen.TogetherOrders) != 1 || seen.TogetherOrders[0].ID != second.ID || seen.TogetherOrders[0].Mine {
+		t.Errorf("table 1, paying with table 2: %+v", seen)
+	}
+	if seen.TotalCents != 48000 {
+		t.Errorf("table 1's total counts table 2's orders: %d", seen.TotalCents)
+	}
+	if seen := c.visitOf(two); len(seen.TogetherOrders) != 1 || seen.TogetherOrders[0].ID != first.ID {
+		t.Errorf("table 2, paying with table 1: %+v", seen.TogetherOrders)
+	}
+
+	// Undone, the tables pay alone again.
+	c.exec(`UPDATE pay_groups SET state = 'undone', undone_by = $2, undone_at = $3 WHERE id = $1`, group, c.dawit.StaffID, c.clock.Now())
+	if seen := c.visitOf(one); len(seen.TogetherOrders) != 0 {
+		t.Errorf("after the group was undone: %+v", seen.TogetherOrders)
+	}
+}

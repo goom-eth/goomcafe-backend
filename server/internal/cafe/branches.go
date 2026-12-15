@@ -191,12 +191,18 @@ func (h *handlers) createBranch(w http.ResponseWriter, r *http.Request) error {
 		}
 		// A new branch belongs to the whole cafe's log, not to its own
 		// (the contract, GET /audit-log).
-		return h.audit.Record(ctx, tx, audit.Entry{
+		if err := h.audit.Record(ctx, tx, audit.Entry{
 			Action:    actionBranchCreated,
 			ThingType: thingBranch,
 			ThingID:   b.ID,
 			Details:   details,
-		})
+		}); err != nil {
+			return err
+		}
+		if h.newBranch == nil {
+			return nil
+		}
+		return h.newBranch(ctx, tx, b.ID)
 	})
 	if err != nil {
 		return err

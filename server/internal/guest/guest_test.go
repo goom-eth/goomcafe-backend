@@ -146,6 +146,7 @@ func TestTheGuestsMenu(t *testing.T) {
 		($6, $9, $13, 'Old item',  100,   NULL,      false, 0, true),
 		($7, $14, $15, 'Shared item', 100, NULL,     false, 0, true)`,
 		macchiato, tea, hidden, tibs, ghost, oldItem, sharedItem, menu, oldMenu, drinks, food, gone, oldCat, shared, sharedCat)
+	exec(t, database, `UPDATE menu_items SET description = 'Spiced', description_am = 'ቅመም', fasting = true, popular = true, option_choice = 'one' WHERE id = $1`, tibs)
 	exec(t, database, `INSERT INTO item_sizes (id, menu_id, item_id, name, price_cents, sort_order, active) VALUES
 		($1, $4, $5, 'Large', 3500, 1, true),
 		($2, $4, $5, 'Small', 2500, 0, true),
@@ -162,17 +163,21 @@ func TestTheGuestsMenu(t *testing.T) {
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatal(err)
 	}
-	am, photo := "ትኩስ መጠጥ", "/photos/tea.jpg"
+	am, photo, spiced, spicedAm := "ትኩስ መጠጥ", "/photos/tea.jpg", "Spiced", "ቅመም"
 	want := guest.Menu{
 		Categories: []guest.MenuCategory{{ID: drinks, Name: "Hot drinks", NameAm: &am}, {ID: food, Name: "Food"}},
 		Items: []guest.MenuItem{
 			{
 				ID: macchiato, CategoryID: drinks, Name: "Macchiato", PriceCents: 2500,
-				Sizes:   []guest.ItemSize{{ID: small, Name: "Small", PriceCents: 2500}, {ID: large, Name: "Large", PriceCents: 3500}},
-				Options: []guest.Option{{ID: shot, Name: "Extra shot", ExtraPriceCents: 500}},
+				Sizes:        []guest.ItemSize{{ID: small, Name: "Small", PriceCents: 2500}, {ID: large, Name: "Large", PriceCents: 3500}},
+				Options:      []guest.Option{{ID: shot, Name: "Extra shot", ExtraPriceCents: 500}},
+				OptionChoice: "many",
 			},
-			{ID: tea, CategoryID: drinks, Name: "Tea", PriceCents: 1500, PhotoURL: &photo, SoldOut: true, Sizes: []guest.ItemSize{}, Options: []guest.Option{}},
-			{ID: tibs, CategoryID: food, Name: "Tibs", PriceCents: 18000, Sizes: []guest.ItemSize{}, Options: []guest.Option{}},
+			{ID: tea, CategoryID: drinks, Name: "Tea", PriceCents: 1500, PhotoURL: &photo, SoldOut: true, Sizes: []guest.ItemSize{}, Options: []guest.Option{}, OptionChoice: "many"},
+			{
+				ID: tibs, CategoryID: food, Name: "Tibs", PriceCents: 18000, Sizes: []guest.ItemSize{}, Options: []guest.Option{},
+				Description: &spiced, DescriptionAm: &spicedAm, Fasting: true, Popular: true, OptionChoice: "one",
+			},
 		},
 	}
 	if !reflect.DeepEqual(got.Menu, want) {

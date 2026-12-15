@@ -99,6 +99,19 @@ func (q *Queries) CafeCopies(ctx context.Context, cafeID uuid.UUID) ([]CafeCopie
 	return items, nil
 }
 
+const cafeMenuHasDishes = `-- name: CafeMenuHasDishes :one
+SELECT EXISTS (SELECT 1 FROM menu_items WHERE menu_id = $1::uuid AND active)::bool
+`
+
+// Whether the cafe menu offers a dish: only then is a new branch given its
+// copy (an owner who builds menus with the older /menus gives them there).
+func (q *Queries) CafeMenuHasDishes(ctx context.Context, menuID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, cafeMenuHasDishes, menuID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const categoryIsOnMenu = `-- name: CategoryIsOnMenu :one
 SELECT EXISTS (SELECT 1 FROM menu_categories WHERE id = $1 AND menu_id = $2)
 `
