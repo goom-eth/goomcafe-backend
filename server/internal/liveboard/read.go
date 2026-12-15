@@ -3,6 +3,7 @@ package liveboard
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -279,9 +280,11 @@ func (r *reader) orders(ctx context.Context, today bool, visits, ids []uuid.UUID
 	}
 	orderIDs := make([]uuid.UUID, len(rows))
 	var visitIDs []uuid.UUID
+	seen := map[uuid.UUID]bool{}
 	for i, o := range rows {
 		orderIDs[i] = o.ID
-		if o.VisitID != nil && !slices.Contains(visitIDs, *o.VisitID) {
+		if o.VisitID != nil && !seen[*o.VisitID] {
+			seen[*o.VisitID] = true
 			visitIDs = append(visitIDs, *o.VisitID)
 		}
 	}
@@ -338,8 +341,28 @@ func (r *reader) orders(ctx context.Context, today bool, visits, ids []uuid.UUID
 			state[*o.VisitID] = o.VisitState
 		}
 	}
+	// The visits' bills, read together: a list of weeks holds thousands.
+	var unread []uuid.UUID
 	for _, v := range visitIDs {
-		if err := r.allocate(ctx, v, state[v], out); err != nil {
+		if _, ok := r.bills[v]; !ok {
+			unread = append(unread, v)
+		}
+	}
+	if len(unread) > 1 {
+		bills, err := r.b.money.Bills(ctx, r.tx, unread)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(r.bills, bills)
+	}
+	ordersOf := map[uuid.UUID][]int{}
+	for i := range out {
+		if out[i].visit != nil && out[i].Confirmed {
+			ordersOf[*out[i].visit] = append(ordersOf[*out[i].visit], i)
+		}
+	}
+	for _, v := range visitIDs {
+		if err := r.allocate(ctx, v, state[v], out, ordersOf[v]); err != nil {
 			return nil, err
 		}
 	}
@@ -351,13 +374,9 @@ func (r *reader) orders(ctx context.Context, today bool, visits, ids []uuid.UUID
 // the oldest first. Each order paid in full says how (by the payment that
 // paid its last santim); one left short of a bill closed unpaid is
 // left_unpaid.
-func (r *reader) allocate(ctx context.Context, visit uuid.UUID, state string, list []Order) error {
-	var mine []int
-	for i := range list {
-		if list[i].visit != nil && *list[i].visit == visit && list[i].Confirmed {
-			mine = append(mine, i)
-		}
-	}
+// mine are the indexes in list of the visit's confirmed orders, oldest
+// first.
+func (r *reader) allocate(ctx context.Context, visit uuid.UUID, state string, list []Order, mine []int) error {
 	if len(mine) == 0 {
 		return nil
 	}

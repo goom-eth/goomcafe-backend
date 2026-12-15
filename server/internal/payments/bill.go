@@ -123,32 +123,51 @@ func ownBill(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) 
 	if err != nil {
 		return Bill{}, err
 	}
-	b := Bill{
-		VisitID: v.ID, TableID: v.TableID, TableNumber: v.TableNumber, State: v.State,
-		ItemsCents: items, Discounts: make([]Discount, len(given)),
-		Payments: make([]Payment, len(rows)),
-	}
-	for i, d := range given {
-		b.Discounts[i] = discount(d)
-		b.DiscountCents += d.AmountCents
-	}
-	b.BilledCents = max(0, items-b.DiscountCents)
+	b := billOf(v, items, given)
 	switch r, err := q.PrintedReceipt(ctx, v.ID); {
 	case err == nil:
 		after, err := q.ItemsCentsAfter(ctx, paymentsdb.ItemsCentsAfterParams{VisitID: v.ID, After: r.SavedAt})
 		if err != nil {
 			return Bill{}, err
 		}
-		b.PrintedReceipt, b.AfterReceiptCents, b.BilledCents = printedReceipt(r), after, r.TotalCents+after
-		b.DiscountCents = 0
+		printedOn(&b, r, after)
 	case !db.IsNoRows(err):
 		return Bill{}, err
 	}
+	paidOn(&b, rate, rows)
+	return b, nil
+}
+
+// billOf is a visit's bill from its items and discounts, before a printed
+// receipt and the payments.
+func billOf(v visit, items int64, given []paymentsdb.Discount) Bill {
+	b := Bill{
+		VisitID: v.ID, TableID: v.TableID, TableNumber: v.TableNumber, State: v.State,
+		ItemsCents: items, Discounts: make([]Discount, len(given)),
+	}
+	for i, d := range given {
+		b.Discounts[i] = discount(d)
+		b.DiscountCents += d.AmountCents
+	}
+	b.BilledCents = max(0, items-b.DiscountCents)
+	return b
+}
+
+// printedOn bills a visit by its printed receipt: its total, and what was
+// confirmed after it was saved; discounts were in the receipt.
+func printedOn(b *Bill, r paymentsdb.PrintedReceipt, after int64) {
+	b.PrintedReceipt, b.AfterReceiptCents, b.BilledCents = printedReceipt(r), after, r.TotalCents+after
+	b.DiscountCents = 0
+}
+
+// paidOn finishes a bill: its VAT, its payments (oldest first) and what is
+// still due.
+func paidOn(b *Bill, rate int32, rows []paymentsdb.Payment) {
 	b.VATCents = money.VATPart(b.BilledCents, rate)
+	b.Payments = make([]Payment, len(rows))
 	for i, row := range rows {
 		b.Payments[i] = payment(row)
 		b.PaidCents += row.SalesCents
 	}
 	b.DueCents = max(0, b.BilledCents-b.PaidCents)
-	return b, nil
 }

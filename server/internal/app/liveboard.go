@@ -30,6 +30,24 @@ func (m liveMoney) Bill(ctx context.Context, tx db.Tx, visit uuid.UUID) (liveboa
 	if err != nil {
 		return liveboard.Bill{}, err
 	}
+	return liveBill(visit, b, g), nil
+}
+
+func (m liveMoney) Bills(ctx context.Context, tx db.Tx, visits []uuid.UUID) (map[uuid.UUID]liveboard.Bill, error) {
+	bills, groups, err := m.p.OwedMany(ctx, tx, visits)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]liveboard.Bill, len(bills))
+	for id, b := range bills {
+		out[id] = liveBill(id, b, groups[id])
+	}
+	return out, nil
+}
+
+// liveBill is a visit's bill as the board reads it: with its group's
+// payments when it pays together.
+func liveBill(visit uuid.UUID, b payments.Bill, g *payments.PayGroup) liveboard.Bill {
 	out := liveboard.Bill{Items: b.ItemsCents, Discount: b.DiscountCents, Due: b.DueCents, Payments: livePaid(b.Payments)}
 	if g != nil {
 		// The group's payments pay its visits' own bills in turn.
@@ -43,7 +61,7 @@ func (m liveMoney) Bill(ctx context.Context, tx db.Tx, visit uuid.UUID) (liveboa
 		}
 		out.Payments = livePaid(g.Payments)
 	}
-	return out, nil
+	return out
 }
 
 // liveDays gives the board a branch's days, as reports keeps them.

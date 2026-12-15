@@ -120,7 +120,24 @@ reading of an order, so both pages agree on `paid` and `payment`. Each order als
 days count for what each order was paid, then are left out. The filters are the website's
 `fitsPaid` (`staff/src/lib/ordersLink.ts`), applied on the server; an unknown `paid` answers 422.
 Every order of the days is read for the sums, so a long period of a busy branch is the slowest
-call: measure it on a year of data before the cafe opens.
+call.
+
+**Measured on a year of two busy branches (15 December 2026)**, package `yeardata`: 219,010
+visits, 437,550 orders, one call at a time on a developer's machine, the database in Docker. At
+first a week of Orders took 13 s, and 30 days of either page passed the server's 30-second limit.
+Three causes, fixed: each visit's bill was read alone (seven queries a visit; now
+`payments.OwedMany` reads them together, a visit in a group still alone), the visits' orders were
+matched in a loop over every order (now grouped once), and two reads scanned whole tables
+(`DayPayments` could not use its indexes; `orders` had no index by branch and time, `requests` none
+by `alert_at`: migration 00040). Now:
+
+| Call | 1 day | 7 days | 30 days | 92 days |
+|---|---|---|---|---|
+| `GET /manage/orders` (every branch, a page of 60 with the sums) | 0.5 s | 0.6 s | 1.2 s | 4.0 s |
+| `GET /manage/night-reports` (every branch) | 0.2 s | 1.0 s | 4.1 s | |
+
+A night report holds every order of its day, so Overview's 30 days of two branches is 12.6 MB
+of JSON (about 1.8 MB as Caddy compresses it).
 
 ## Stage C: Reports and the audit log
 

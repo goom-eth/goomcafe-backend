@@ -674,6 +674,240 @@ func (q *Queries) LockTables(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID,
 	return items, nil
 }
 
+const manyItemsCents = `-- name: ManyItemsCents :many
+SELECT o.visit_id::uuid AS visit_id, coalesce(sum(i.quantity * i.unit_price_cents), 0)::bigint AS cents
+FROM order_items i
+JOIN orders o ON o.id = i.order_id
+WHERE o.visit_id = ANY($1::uuid[]) AND i.state = 'confirmed'
+GROUP BY o.visit_id
+`
+
+type ManyItemsCentsRow struct {
+	VisitID uuid.UUID
+	Cents   int64
+}
+
+// Each visit's confirmed items that are not cancelled, as ItemsCents.
+func (q *Queries) ManyItemsCents(ctx context.Context, ids []uuid.UUID) ([]ManyItemsCentsRow, error) {
+	rows, err := q.db.Query(ctx, manyItemsCents, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ManyItemsCentsRow{}
+	for rows.Next() {
+		var i ManyItemsCentsRow
+		if err := rows.Scan(&i.VisitID, &i.Cents); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manyItemsCentsAfterReceipt = `-- name: ManyItemsCentsAfterReceipt :many
+SELECT r.visit_id, coalesce(sum(i.quantity * i.unit_price_cents), 0)::bigint AS cents
+FROM printed_receipts r
+JOIN orders o ON o.visit_id = r.visit_id AND o.handled_at > r.saved_at
+JOIN order_items i ON i.order_id = o.id AND i.state = 'confirmed'
+WHERE r.visit_id = ANY($1::uuid[])
+GROUP BY r.visit_id
+`
+
+type ManyItemsCentsAfterReceiptRow struct {
+	VisitID uuid.UUID
+	Cents   int64
+}
+
+// As ItemsCentsAfter, after each visit's printed receipt was saved; a visit
+// with nothing after it is left out.
+func (q *Queries) ManyItemsCentsAfterReceipt(ctx context.Context, ids []uuid.UUID) ([]ManyItemsCentsAfterReceiptRow, error) {
+	rows, err := q.db.Query(ctx, manyItemsCentsAfterReceipt, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ManyItemsCentsAfterReceiptRow{}
+	for rows.Next() {
+		var i ManyItemsCentsAfterReceiptRow
+		if err := rows.Scan(&i.VisitID, &i.Cents); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manyPrintedReceipts = `-- name: ManyPrintedReceipts :many
+SELECT visit_id, branch_id, number, total_cents, read_total_cents, order_cents, saved_by, saved_at, edited FROM printed_receipts WHERE visit_id = ANY($1::uuid[])
+`
+
+func (q *Queries) ManyPrintedReceipts(ctx context.Context, ids []uuid.UUID) ([]PrintedReceipt, error) {
+	rows, err := q.db.Query(ctx, manyPrintedReceipts, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PrintedReceipt{}
+	for rows.Next() {
+		var i PrintedReceipt
+		if err := rows.Scan(
+			&i.VisitID,
+			&i.BranchID,
+			&i.Number,
+			&i.TotalCents,
+			&i.ReadTotalCents,
+			&i.OrderCents,
+			&i.SavedBy,
+			&i.SavedAt,
+			&i.Edited,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manyVisitDiscounts = `-- name: ManyVisitDiscounts :many
+SELECT d.id, d.branch_id, d.visit_id, d.order_item_id, d.amount_cents, d.percent, d.reason, d.given_by, d.asked_by, d.given_at FROM discounts d
+LEFT JOIN order_items i ON i.id = d.order_item_id
+WHERE d.visit_id = ANY($1::uuid[]) AND (d.order_item_id IS NULL OR i.state = 'confirmed')
+ORDER BY d.visit_id, d.given_at, d.id
+`
+
+// As VisitDiscounts, visit by visit.
+func (q *Queries) ManyVisitDiscounts(ctx context.Context, ids []uuid.UUID) ([]Discount, error) {
+	rows, err := q.db.Query(ctx, manyVisitDiscounts, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Discount{}
+	for rows.Next() {
+		var i Discount
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.VisitID,
+			&i.OrderItemID,
+			&i.AmountCents,
+			&i.Percent,
+			&i.Reason,
+			&i.GivenBy,
+			&i.AskedBy,
+			&i.GivenAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manyVisitPayments = `-- name: ManyVisitPayments :many
+SELECT id, branch_id, visit_id, kind, client_id, amount_cents, sales_cents, rounding_cents, tip_cents, bank, reference, paid_at, payer_name, taken_by, taken_at, moved_payment_id, moved_by, moved_at, move_reason, pay_group_id, into_bank FROM payments WHERE visit_id = ANY($1::uuid[])
+ORDER BY visit_id, taken_at, moved_at NULLS FIRST, id
+`
+
+// As VisitPayments, visit by visit.
+func (q *Queries) ManyVisitPayments(ctx context.Context, ids []uuid.UUID) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, manyVisitPayments, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Payment{}
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.VisitID,
+			&i.Kind,
+			&i.ClientID,
+			&i.AmountCents,
+			&i.SalesCents,
+			&i.RoundingCents,
+			&i.TipCents,
+			&i.Bank,
+			&i.Reference,
+			&i.PaidAt,
+			&i.PayerName,
+			&i.TakenBy,
+			&i.TakenAt,
+			&i.MovedPaymentID,
+			&i.MovedBy,
+			&i.MovedAt,
+			&i.MoveReason,
+			&i.PayGroupID,
+			&i.IntoBank,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const manyVisits = `-- name: ManyVisits :many
+
+SELECT v.id, v.branch_id, v.table_id, t.number AS table_number, v.state
+FROM table_visits v
+JOIN tables t ON t.id = v.table_id
+WHERE v.id = ANY($1::uuid[])
+`
+
+type ManyVisitsRow struct {
+	ID          uuid.UUID
+	BranchID    uuid.UUID
+	TableID     uuid.UUID
+	TableNumber int32
+	State       string
+}
+
+// --- Many visits' bills at once (the staff pages' lists, OwedMany) -----------
+func (q *Queries) ManyVisits(ctx context.Context, ids []uuid.UUID) ([]ManyVisitsRow, error) {
+	rows, err := q.db.Query(ctx, manyVisits, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ManyVisitsRow{}
+	for rows.Next() {
+		var i ManyVisitsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.TableID,
+			&i.TableNumber,
+			&i.State,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const myPayments = `-- name: MyPayments :many
 
 SELECT p.id, p.kind, p.amount_cents, p.tip_cents, p.bank, p.into_bank, p.reference, p.taken_at,
@@ -1157,6 +1391,33 @@ func (q *Queries) VisitState(ctx context.Context, id uuid.UUID) (string, error) 
 	var state string
 	err := row.Scan(&state)
 	return state, err
+}
+
+const visitsInGroups = `-- name: VisitsInGroups :many
+SELECT gv.visit_id FROM pay_group_visits gv
+JOIN pay_groups g ON g.id = gv.pay_group_id
+WHERE gv.visit_id = ANY($1::uuid[]) AND g.state <> 'undone'
+`
+
+// The visits Owed reads one by one: in a group that was not undone.
+func (q *Queries) VisitsInGroups(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, visitsInGroups, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var visit_id uuid.UUID
+		if err := rows.Scan(&visit_id); err != nil {
+			return nil, err
+		}
+		items = append(items, visit_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const wasMoved = `-- name: WasMoved :one

@@ -279,3 +279,50 @@ SELECT
 -- name: ForgetPayerNames :execrows
 UPDATE payments SET payer_name = NULL
 WHERE payer_name IS NOT NULL AND taken_at < @before::timestamptz;
+
+-- --- Many visits' bills at once (the staff pages' lists, OwedMany) -----------
+
+-- name: ManyVisits :many
+SELECT v.id, v.branch_id, v.table_id, t.number AS table_number, v.state
+FROM table_visits v
+JOIN tables t ON t.id = v.table_id
+WHERE v.id = ANY(@ids::uuid[]);
+
+-- name: ManyItemsCents :many
+-- Each visit's confirmed items that are not cancelled, as ItemsCents.
+SELECT o.visit_id::uuid AS visit_id, coalesce(sum(i.quantity * i.unit_price_cents), 0)::bigint AS cents
+FROM order_items i
+JOIN orders o ON o.id = i.order_id
+WHERE o.visit_id = ANY(@ids::uuid[]) AND i.state = 'confirmed'
+GROUP BY o.visit_id;
+
+-- name: ManyVisitPayments :many
+-- As VisitPayments, visit by visit.
+SELECT * FROM payments WHERE visit_id = ANY(@ids::uuid[])
+ORDER BY visit_id, taken_at, moved_at NULLS FIRST, id;
+
+-- name: ManyVisitDiscounts :many
+-- As VisitDiscounts, visit by visit.
+SELECT d.* FROM discounts d
+LEFT JOIN order_items i ON i.id = d.order_item_id
+WHERE d.visit_id = ANY(@ids::uuid[]) AND (d.order_item_id IS NULL OR i.state = 'confirmed')
+ORDER BY d.visit_id, d.given_at, d.id;
+
+-- name: ManyPrintedReceipts :many
+SELECT * FROM printed_receipts WHERE visit_id = ANY(@ids::uuid[]);
+
+-- name: ManyItemsCentsAfterReceipt :many
+-- As ItemsCentsAfter, after each visit's printed receipt was saved; a visit
+-- with nothing after it is left out.
+SELECT r.visit_id, coalesce(sum(i.quantity * i.unit_price_cents), 0)::bigint AS cents
+FROM printed_receipts r
+JOIN orders o ON o.visit_id = r.visit_id AND o.handled_at > r.saved_at
+JOIN order_items i ON i.order_id = o.id AND i.state = 'confirmed'
+WHERE r.visit_id = ANY(@ids::uuid[])
+GROUP BY r.visit_id;
+
+-- name: VisitsInGroups :many
+-- The visits Owed reads one by one: in a group that was not undone.
+SELECT gv.visit_id FROM pay_group_visits gv
+JOIN pay_groups g ON g.id = gv.pay_group_id
+WHERE gv.visit_id = ANY(@ids::uuid[]) AND g.state <> 'undone';

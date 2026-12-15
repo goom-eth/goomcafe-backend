@@ -35,6 +35,95 @@ func (p *Payments) Owed(ctx context.Context, tx db.Tx, visit uuid.UUID) (Bill, *
 	return b, &g, nil
 }
 
+// OwedMany is Owed of many visits, read in tx, as the staff pages' lists
+// of days and weeks need it. A visit in a group is read by Owed; the
+// others, nearly all, take eight queries between them. A visit that does
+// not exist is left out.
+func (p *Payments) OwedMany(ctx context.Context, tx db.Tx, visits []uuid.UUID) (map[uuid.UUID]Bill, map[uuid.UUID]*PayGroup, error) {
+	bills, groups := map[uuid.UUID]Bill{}, map[uuid.UUID]*PayGroup{}
+	if len(visits) == 0 {
+		return bills, groups, nil
+	}
+	q := paymentsdb.New(tx)
+	alone, err := q.VisitsInGroups(ctx, visits)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, id := range alone {
+		b, g, err := p.Owed(ctx, tx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		bills[id], groups[id] = b, g
+	}
+	rest := make([]uuid.UUID, 0, len(visits))
+	for _, id := range visits {
+		if _, done := bills[id]; !done {
+			rest = append(rest, id)
+		}
+	}
+	if len(rest) == 0 {
+		return bills, groups, nil
+	}
+	rate, err := q.VATRate(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	vs, err := q.ManyVisits(ctx, rest)
+	if err != nil {
+		return nil, nil, err
+	}
+	items, err := q.ManyItemsCents(ctx, rest)
+	if err != nil {
+		return nil, nil, err
+	}
+	paid, err := q.ManyVisitPayments(ctx, rest)
+	if err != nil {
+		return nil, nil, err
+	}
+	given, err := q.ManyVisitDiscounts(ctx, rest)
+	if err != nil {
+		return nil, nil, err
+	}
+	printed, err := q.ManyPrintedReceipts(ctx, rest)
+	if err != nil {
+		return nil, nil, err
+	}
+	after, err := q.ManyItemsCentsAfterReceipt(ctx, rest)
+	if err != nil {
+		return nil, nil, err
+	}
+	printedOf := make(map[uuid.UUID]paymentsdb.PrintedReceipt, len(printed))
+	for _, r := range printed {
+		printedOf[r.VisitID] = r
+	}
+	afterOf := make(map[uuid.UUID]int64, len(after))
+	for _, a := range after {
+		afterOf[a.VisitID] = a.Cents
+	}
+	itemsOf := make(map[uuid.UUID]int64, len(items))
+	for _, i := range items {
+		itemsOf[i.VisitID] = i.Cents
+	}
+	paidOf := map[uuid.UUID][]paymentsdb.Payment{}
+	for _, row := range paid {
+		paidOf[*row.VisitID] = append(paidOf[*row.VisitID], row)
+	}
+	givenOf := map[uuid.UUID][]paymentsdb.Discount{}
+	for _, d := range given {
+		givenOf[d.VisitID] = append(givenOf[d.VisitID], d)
+	}
+	for _, row := range vs {
+		b := billOf(visit(row), itemsOf[row.ID], givenOf[row.ID])
+		if r, ok := printedOf[row.ID]; ok {
+			printedOn(&b, r, afterOf[row.ID])
+		}
+		paidOn(&b, rate, paidOf[row.ID])
+		bills[row.ID], groups[row.ID] = b, nil
+	}
+	return bills, groups, nil
+}
+
 // BillAndGroup is a visit's own bill now, read in tx, and the group it pays
 // or paid with: open, settled or closed unpaid, not undone; nil when it
 // pays alone. app gives it to the night report, which shares a group's

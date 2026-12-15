@@ -32,6 +32,9 @@ import (
 // payments.
 type Money interface {
 	Bill(ctx context.Context, tx db.Tx, visit uuid.UUID) (Bill, error)
+	// Bills is Bill of many visits at once, for the lists of days and
+	// weeks; a visit that does not exist is left out.
+	Bills(ctx context.Context, tx db.Tx, visits []uuid.UUID) (map[uuid.UUID]Bill, error)
 }
 
 // Bill is a visit's bill, as paying works it out.

@@ -275,6 +275,18 @@ SELECT p.id, p.kind, p.amount_cents, p.sales_cents, p.rounding_cents, p.tip_cent
        coalesce(m.visit_id, p.visit_id) AS visit_id, p.pay_group_id,
        coalesce(v.state, g.state, '')::text AS bill_state
 FROM payments p
+JOIN (
+    SELECT c.id FROM payments c
+    WHERE c.branch_id = $1::uuid AND c.taken_at >= $2::timestamptz AND c.taken_at < $3::timestamptz
+    UNION
+    SELECT c.id FROM payments c WHERE c.visit_id = ANY($4::uuid[])
+    UNION
+    SELECT c.moved_payment_id FROM payments c
+    WHERE c.visit_id = ANY($4::uuid[]) AND c.moved_payment_id IS NOT NULL
+    UNION
+    SELECT c.id FROM payments c
+    WHERE c.pay_group_id IN (SELECT pay_group_id FROM pay_group_visits WHERE visit_id = ANY($4::uuid[]))
+) asked ON asked.id = p.id
 JOIN staff s ON s.id = p.taken_by
 LEFT JOIN LATERAL (
     SELECT visit_id FROM payments mv
@@ -318,6 +330,8 @@ type DayPaymentsRow struct {
 // The branch's payments taken in a time, or toward these visits: the rows
 // as taken, not those of a move. Where each is now: the visit of its
 // latest move, else its own.
+// Those that may be asked for, each found by an index (a year holds a
+// branch's hundred thousand payments); the WHERE below says which are.
 func (q *Queries) DayPayments(ctx context.Context, arg DayPaymentsParams) ([]DayPaymentsRow, error) {
 	rows, err := q.db.Query(ctx, dayPayments,
 		arg.BranchID,
