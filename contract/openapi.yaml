@@ -6099,8 +6099,10 @@ paths:
       x-access-level: manager
       description: |
         The one menu of the cafe, which every branch follows (`docs/WEB-MENU-STOCK.md`):
-        its categories in order, and its dishes switched on. A read makes nothing: until the
-        owner's first change makes the cafe menu, it has no categories and no dishes.
+        its categories in order, and its dishes switched on. Setup makes it with four empty
+        categories (Breakfast, Lunch, Hot drinks, Cold drinks), which the owner may rename or
+        remove. A cafe set up before that has none until the owner's first change makes it; a
+        read makes nothing.
 
         A dish here has no `sold_out`, `stock`, `short` or branch fields: those are a
         branch's (`source` is `shared`, `changed` empty, `hidden` false, `shared` null).

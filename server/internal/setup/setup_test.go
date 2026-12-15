@@ -75,6 +75,28 @@ func TestRunCreatesTheCafeAndItsOwner(t *testing.T) {
 	if strings.Contains(hash, res.Password) || !passhash.Matches(hash, res.Password) {
 		t.Error("the stored hash is not the hash of the password that was returned")
 	}
+
+	// The cafe menu starts with its four categories, in order, and no dish.
+	rows, err := database.Query(ctx(t), `
+		SELECT c.name, coalesce(c.name_am, '') FROM menu_categories c JOIN menus m ON m.id = c.menu_id
+		WHERE m.cafe_menu AND c.active ORDER BY c.sort_order`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var n, am string
+		if err := rows.Scan(&n, &am); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, n+"/"+am)
+	}
+	if want := "Breakfast/ቁርስ Lunch/ምሳ Hot drinks/ትኩስ መጠጦች Cold drinks/ቀዝቃዛ መጠጦች"; strings.Join(got, " ") != want {
+		t.Errorf("the cafe menu's categories = %v, want %s", got, want)
+	}
+	if n := count(t, database, "menu_items"); n != 0 {
+		t.Errorf("a new cafe has %d dish(es), want none", n)
+	}
 }
 
 func TestEveryMadePasswordIsDifferent(t *testing.T) {
@@ -133,6 +155,9 @@ func TestRunIsAllOrNothing(t *testing.T) {
 	}
 	if n := count(t, database, "cafe"); n != 0 {
 		t.Errorf("the owner was refused, but %d cafe row(s) stayed", n)
+	}
+	if n := count(t, database, "menus"); n != 0 {
+		t.Errorf("the owner was refused, but %d menu(s) stayed", n)
 	}
 }
 

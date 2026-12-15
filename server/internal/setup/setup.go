@@ -119,7 +119,10 @@ func Run(ctx context.Context, database *db.DB, in Input) (Result, error) {
 			Login:      login,
 			SecretHash: hash,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return firstMenu(ctx, q)
 	})
 	switch {
 	case db.IsUnique(err, "cafe_only_one_row"):
@@ -130,6 +133,34 @@ func Run(ctx context.Context, database *db.DB, in Input) (Result, error) {
 		return Result{}, fmt.Errorf("set up the cafe: %w", err)
 	}
 	return res, nil
+}
+
+// FirstCategories are the categories a new cafe's menu starts with, empty:
+// the owner renames or removes them on the staff pages.
+var FirstCategories = []struct{ Name, NameAm string }{
+	{"Breakfast", "ቁርስ"},
+	{"Lunch", "ምሳ"},
+	{"Hot drinks", "ትኩስ መጠጦች"},
+	{"Cold drinks", "ቀዝቃዛ መጠጦች"},
+}
+
+// firstMenu makes the cafe menu with its first categories. Like the cafe
+// and its owner, it is written before anyone signs in, so it has no audit
+// entry.
+func firstMenu(ctx context.Context, q *setupdb.Queries) error {
+	menu, err := q.CreateCafeMenu(ctx)
+	if err != nil {
+		return err
+	}
+	for i, c := range FirstCategories {
+		nameAm := c.NameAm
+		if err := q.CreateFirstCategory(ctx, setupdb.CreateFirstCategoryParams{
+			MenuID: menu, Name: c.Name, NameAm: &nameAm, SortOrder: int32(i),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Letters and digits that cannot be mistaken for each other when read aloud

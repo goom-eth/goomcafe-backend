@@ -1273,11 +1273,20 @@ func TestSettingUpACafe(t *testing.T) {
 		}
 	}
 	summit := api.ok(owner, "POST", "/branches", map[string]any{"name": "Summit"}, 201).id()
+	// The cafe menu starts with the four categories setup gave it.
 	var cafeMenu manageMenu
-	api.ok(owner, "POST", "/manage/menu/categories", map[string]any{"name": "Breakfast", "name_am": "ቁርስ"}, 201)
-	api.ok(owner, "POST", "/manage/menu/categories", map[string]any{"name": "Drinks"}, 201).decode(&cafeMenu)
-	breakfast, cafeDrinks := cafeMenu.Categories[0].ID, cafeMenu.Categories[1].ID
-	api.ok(owner, "PATCH", "/manage/menu/categories/"+cafeDrinks, map[string]any{"name": "Hot drinks"}, 200)
+	api.ok(owner, "GET", "/manage/menu", nil, 200).decode(&cafeMenu)
+	if len(cafeMenu.Categories) != 4 || len(cafeMenu.Items) != 0 {
+		t.Fatalf("a new cafe menu: %+v", cafeMenu)
+	}
+	breakfast, lunch, cafeDrinks, cold := cafeMenu.Categories[0].ID, cafeMenu.Categories[1].ID,
+		cafeMenu.Categories[2].ID, cafeMenu.Categories[3].ID
+	api.ok(owner, "DELETE", "/manage/menu/categories/"+lunch, nil, 200)
+	api.ok(owner, "DELETE", "/manage/menu/categories/"+cold, nil, 200)
+	api.ok(owner, "POST", "/manage/menu/categories", map[string]any{"name": "Juice", "name_am": "ጭማቂ"}, 201).decode(&cafeMenu)
+	juice := cafeMenu.Categories[len(cafeMenu.Categories)-1].ID
+	api.ok(owner, "DELETE", "/manage/menu/categories/"+juice, nil, 200)
+	api.ok(owner, "PATCH", "/manage/menu/categories/"+cafeDrinks, map[string]any{"name": "Drinks"}, 200)
 	api.ok(owner, "PUT", "/manage/menu/category-order", map[string]any{"ids": []string{cafeDrinks, breakfast}}, 200)
 	api.ok(owner, "POST", "/manage/menu/items", manageDish(breakfast, "Firfir", 9000), 201).decode(&cafeMenu)
 	firfir := cafeMenu.AddedID

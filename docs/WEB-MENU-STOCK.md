@@ -23,9 +23,11 @@ Built in stages, each with its contract first:
 ### One cafe menu
 
 - **The cafe menu** is one shared menu (no branch), marked as the cafe's
-  (`menus.cafe_menu`, one at most). The first change through `/manage/` makes it, audited
-  to whoever made that change; a read writes nothing, so before then it reads as empty.
-  It starts with no categories: the owner adds them.
+  (`menus.cafe_menu`, one at most). **Setup makes it with four empty categories**:
+  Breakfast (ቁርስ), Lunch (ምሳ), Hot drinks (ትኩስ መጠጦች), Cold drinks (ቀዝቃዛ መጠጦች), as the staff
+  pages expect; the owner renames or removes them. In a cafe set up before that, the first
+  change through `/manage/` makes it, audited to whoever made that change; a read writes
+  nothing, so before then it reads as empty.
 - **Branches that already had a menu** (given through the older `/menus` endpoints) keep it.
   `/manage/` shows it as the branch's own menu; it does not follow the cafe menu.
 - **Its categories are every branch's categories.** Only the owner adds, renames, orders or
