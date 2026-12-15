@@ -93,6 +93,10 @@ func TestTheAppChecksAReceiptAtATable(t *testing.T) {
 		p.By != "Dawit Bekele" || *p.Bank != "telebirr" || p.IntoBank != nil || *p.Reference != "CK11ROUND1" {
 		t.Errorf("payment = %+v", p)
 	}
+	// Who paid, as the bank gave it: the result's "Paid by" (0.27.2).
+	if p.Payer == nil || *p.Payer != "Abebe Kebede" {
+		t.Errorf("payer = %v", p.Payer)
+	}
 	sent := c.partner.Checks()[0]
 	if sent.ToBank != "" || sent.ScannedAt == nil || !sent.ScannedAt.Equal(body["first_try"].(time.Time)) {
 		t.Errorf("Goom Verify was asked %+v", sent)

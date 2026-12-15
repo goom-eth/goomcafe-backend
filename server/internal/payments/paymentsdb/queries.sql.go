@@ -917,7 +917,7 @@ func (q *Queries) ManyVisits(ctx context.Context, ids []uuid.UUID) ([]ManyVisits
 
 const myPayments = `-- name: MyPayments :many
 
-SELECT p.id, p.kind, p.amount_cents, p.tip_cents, p.bank, p.into_bank, p.reference, p.taken_at,
+SELECT p.id, p.kind, p.amount_cents, p.tip_cents, p.bank, p.into_bank, p.reference, p.payer_name, p.taken_at,
        s.name AS taken_by_name, t.name AS table_name
 FROM payments p
 JOIN staff s ON s.id = p.taken_by
@@ -946,6 +946,7 @@ type MyPaymentsRow struct {
 	Bank        *string
 	IntoBank    *string
 	Reference   *string
+	PayerName   *string
 	TakenAt     time.Time
 	TakenByName string
 	TableName   string
@@ -977,6 +978,7 @@ func (q *Queries) MyPayments(ctx context.Context, arg MyPaymentsParams) ([]MyPay
 			&i.Bank,
 			&i.IntoBank,
 			&i.Reference,
+			&i.PayerName,
 			&i.TakenAt,
 			&i.TakenByName,
 			&i.TableName,

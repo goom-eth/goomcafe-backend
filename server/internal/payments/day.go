@@ -22,15 +22,18 @@ const recentPayments = 5
 
 // DayPayment matches the WaiterDayPayment schema.
 type DayPayment struct {
-	TableName string    `json:"table_name"`
-	Method    string    `json:"method"`
-	Bank      *string   `json:"bank"`
-	IntoBank  *string   `json:"into_bank"`
-	Reference *string   `json:"reference"`
-	Amount    int64     `json:"amount"`
-	Tip       int64     `json:"tip"`
-	At        time.Time `json:"at"`
-	By        *string   `json:"by"`
+	TableName string  `json:"table_name"`
+	Method    string  `json:"method"`
+	Bank      *string `json:"bank"`
+	IntoBank  *string `json:"into_bank"`
+	Reference *string `json:"reference"`
+	// Payer is the payer's name as the bank gives it: the row's title in the
+	// app, as in Goom Verify (0.27.2).
+	Payer  *string   `json:"payer"`
+	Amount int64     `json:"amount"`
+	Tip    int64     `json:"tip"`
+	At     time.Time `json:"at"`
+	By     *string   `json:"by"`
 }
 
 // MyDay matches the WaiterMyDay schema. Its stars are the ones guests gave
@@ -78,7 +81,7 @@ func dayPayments(ctx context.Context, q *paymentsdb.Queries, a actor.Actor, from
 	for i, row := range rows {
 		out[i] = DayPayment{
 			TableName: row.TableName, Method: methods[row.Kind], Bank: row.Bank, IntoBank: row.IntoBank,
-			Reference: row.Reference, Amount: row.AmountCents, Tip: row.TipCents, At: row.TakenAt, By: &row.TakenByName,
+			Reference: row.Reference, Payer: row.PayerName, Amount: row.AmountCents, Tip: row.TipCents, At: row.TakenAt, By: &row.TakenByName,
 		}
 	}
 	return out, nil

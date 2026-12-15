@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.27.1
+  version: 0.27.2
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -10209,6 +10209,13 @@ components:
           type: string
           nullable: true
           description: The receipt's transaction number, for a bank check
+        payer:
+          type: string
+          nullable: true
+          description: |
+            A bank check: the payer's name, as the bank gives it, for the result screen's "Paid by"
+            (0.27.2). `null` when the bank gives none, for cash and not checked, and after 30 days.
+            Sent with a check's answer; a server before 0.27.2 leaves it out
 
     WaiterPrintedReceipt:
       type: object
@@ -11493,6 +11500,13 @@ components:
         reference:
           type: string
           nullable: true
+        payer:
+          type: string
+          nullable: true
+          description: |
+            A bank check: the payer's name, as the bank gives it: the row's title, as in Goom Verify
+            (0.27.2). `null` when the bank gives none, for cash and not checked, and after 30 days.
+            A server before 0.27.2 leaves it out
         amount:
           type: integer
           format: int64

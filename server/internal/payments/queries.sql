@@ -231,7 +231,7 @@ SELECT EXISTS (SELECT 1 FROM payments WHERE moved_payment_id = @id::uuid);
 -- The payments a person took in a branch in a time, newest first, each as
 -- it stands now: a payment moved is shown once, at the table it went to.
 -- A group's payment is shown at its first table.
-SELECT p.id, p.kind, p.amount_cents, p.tip_cents, p.bank, p.into_bank, p.reference, p.taken_at,
+SELECT p.id, p.kind, p.amount_cents, p.tip_cents, p.bank, p.into_bank, p.reference, p.payer_name, p.taken_at,
        s.name AS taken_by_name, t.name AS table_name
 FROM payments p
 JOIN staff s ON s.id = p.taken_by

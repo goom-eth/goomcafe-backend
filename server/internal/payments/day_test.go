@@ -91,6 +91,10 @@ func TestMyDay(t *testing.T) {
 		last.TableName != "T7" || last.Method != "checked" || *last.Bank != "telebirr" || *last.Reference != "CK11DAY001" || last.Tip != 4000 {
 		t.Errorf("first %+v, last %+v", first, last)
 	}
+	// Who paid is the row's title in the app (0.27.2); cash has no payer.
+	if last.Payer == nil || *last.Payer != "Abebe Kebede" || first.Payer != nil {
+		t.Errorf("payers: first %v, last %v", first.Payer, last.Payer)
+	}
 	if got := c.myDay(c.sara, ""); got.CashCount != 1 || got.Sales != 0 || got.TablesSettled != 1 {
 		t.Errorf("Sara's day = %+v", got)
 	}

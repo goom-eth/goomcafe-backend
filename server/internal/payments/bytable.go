@@ -105,6 +105,9 @@ type AppPayment struct {
 	Bank      *string   `json:"bank"`
 	IntoBank  *string   `json:"into_bank"`
 	Reference *string   `json:"reference"`
+	// Payer is the payer's name as the bank gives it: the result screen's
+	// "Paid by" (0.27.2).
+	Payer *string `json:"payer"`
 }
 
 func (p *Payments) registerByTable(api *access.Router) {
@@ -205,6 +208,7 @@ func (p *Payments) appPayment(ctx context.Context, pay Payment) (*AppPayment, er
 	return &AppPayment{
 		ID: pay.ID, Method: methods[pay.Kind], Amount: pay.AmountCents, Applied: pay.SalesCents, Tip: pay.TipCents,
 		Rounding: pay.RoundingCents, At: pay.TakenAt, By: name, Bank: pay.Bank, IntoBank: pay.IntoBank, Reference: pay.Reference,
+		Payer: pay.PayerName,
 	}, nil
 }
 
