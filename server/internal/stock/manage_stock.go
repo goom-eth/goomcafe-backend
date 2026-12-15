@@ -41,7 +41,16 @@ import (
 )
 
 // The error code of a transfer already received or taken back.
-const CodeTransferDone apierr.Code = "transfer_done"
+const (
+	CodeTransferDone apierr.Code = "transfer_done"
+	// CodeNotEnough refuses taking off more than a branch has: what is
+	// there is counted first.
+	CodeNotEnough apierr.Code = "not_enough"
+)
+
+func notEnough() error {
+	return apierr.Conflict(CodeNotEnough, "There is not that much in stock. Count it first.")
+}
 
 const (
 	actionTransferSent     = "stock_transfer.sent"
@@ -442,6 +451,9 @@ func (s *Stock) enter(ctx context.Context, tx db.Tx, branch uuid.UUID, e pageEnt
 		m := move{kind: e.kind, ingredient: rows[i], entry: &entry, amount: l.amount}
 		switch e.kind {
 		case KindWaste, KindUsed:
+			if l.amount > before[rows[i]].Stock {
+				return notEnough()
+			}
 			m.amount = -l.amount
 		case KindCounted:
 			counted := l.amount
@@ -679,9 +691,20 @@ func (s *Stock) sendStock(w http.ResponseWriter, r *http.Request) error {
 			v.Add("to", "not_found", "There is no such branch.")
 			return v.Err()
 		}
+		l := lines[0]
+		row, err := branchRow(ctx, q, branch, l.ingredient)
+		if err != nil {
+			return err
+		}
+		have, err := lock(ctx, q, []uuid.UUID{row})
+		if err != nil {
+			return err
+		}
+		if l.amount > have[row].Stock {
+			return notEnough()
+		}
 		by := actor.Must(ctx).StaffID
 		at := s.clock.Now().Truncate(time.Microsecond)
-		l := lines[0]
 		id, err := q.AddTransfer(ctx, stockdb.AddTransferParams{
 			FromBranch: branch, ToBranch: to, IngredientID: l.ingredient, Amount: l.amount, SentBy: by, SentAt: at,
 		})

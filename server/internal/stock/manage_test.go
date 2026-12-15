@@ -159,6 +159,18 @@ func TestWhatABranchRecorded(t *testing.T) {
 			t.Errorf("%v: %d %s", bad, a.status, a.body)
 		}
 	}
+	// More than there is: count it first. Nothing was taken off.
+	for _, more := range []map[string]any{
+		{"ingredient_id": beef, "kind": "used", "amount": 1},
+		{"ingredient_id": sugar, "kind": "waste", "amount": 501, "reason": "spoiled"},
+	} {
+		if a := c.do(c.asSara, "POST", path+"/moves", more); a.status != 409 || a.code() != "not_enough" {
+			t.Errorf("%v: %d %s", more, a.status, a.body)
+		}
+	}
+	if l := lineOf(c.branchStock("sara", c.bole), sugar); l.Quantity == nil || *l.Quantity != 500 {
+		t.Errorf("sugar after the refusals: %+v", l)
+	}
 	if a := c.do(c.asSara, "POST", path+"/deliveries", map[string]any{"day": "2026-10-01", "lines": []any{map[string]any{"ingredient_id": beef, "amount": 1}}}); a.status != 422 || a.fields()["day"] != "out_of_range" {
 		t.Errorf("a delivery of long ago: %d %s", a.status, a.body)
 	}
@@ -178,6 +190,14 @@ func TestStockSentToAnotherBranch(t *testing.T) {
 	beef := c.cafeIngredient("Beef", "g", "food")
 	bole, piassa := "/manage/branches/"+c.bole.String()+"/stock", "/manage/branches/"+c.piassa.String()+"/stock"
 	c.must(c.asSara, "POST", bole+"/moves", map[string]any{"ingredient_id": beef, "kind": "delivered", "amount": 1000}, 201)
+
+	// Not more than Bole has, and Piassa never recorded any.
+	if a := c.do(c.asSara, "POST", bole+"/transfers", map[string]any{"ingredient_id": beef, "amount": 1001, "to": c.piassa}); a.status != 409 || a.code() != "not_enough" {
+		t.Errorf("sending too much: %d %s", a.status, a.body)
+	}
+	if a := c.do(c.asMeron, "POST", piassa+"/transfers", map[string]any{"ingredient_id": beef, "amount": 1, "to": c.bole}); a.status != 409 || a.code() != "not_enough" {
+		t.Errorf("sending what was never recorded: %d %s", a.status, a.body)
+	}
 
 	var sent stock.ManageBranchStock
 	c.must(c.asSara, "POST", bole+"/transfers", map[string]any{"ingredient_id": beef, "amount": 300, "to": c.piassa}, 201).decode(&sent)

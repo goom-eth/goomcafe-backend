@@ -162,6 +162,7 @@ info:
     | 409 | `menu_not_copied` | The branch serves the cafe menu as it is: saving a dish first gives it its own copy |
     | 409 | `not_a_cafe_dish` | The dish is the branch's own, so it has no cafe recipe to follow |
     | 409 | `transfer_done` | The stock sent was already received or taken back |
+    | 409 | `not_enough` | A use, waste or transfer of more than the branch has; count it first |
 
     The answers of a check, "already used" included, are results, not errors (point 20).
     A missing reason is `validation_failed`, like any missing field.
@@ -7564,7 +7565,8 @@ paths:
         One line (0.26.0). `delivered` adds the amount, `used` and `waste` take it off (waste
         with its `reason`, and a `note` for `other`), `counted` is what is really there: the
         difference is written, "6 missing". The branch's first entry of an ingredient starts
-        its stock. Written to the audit log (`stock.entered`). The answer is the branch's
+        its stock. A use or waste of more than the branch has is refused (409 `not_enough`):
+        count it first. Written to the audit log (`stock.entered`). The answer is the branch's
         stock of today.
       requestBody:
         required: true
@@ -7644,7 +7646,8 @@ paths:
       description: |
         It leaves this branch at once (a `sent` move) and reaches the other when it says it
         arrived (0.26.0, docs/WEB-MENU-STOCK.md, stage 4). Until then this branch may take it
-        back. Written to the audit log (`stock_transfer.sent`).
+        back. More than this branch has is refused (409 `not_enough`). Written to the audit
+        log (`stock_transfer.sent`).
       requestBody:
         required: true
         content:
