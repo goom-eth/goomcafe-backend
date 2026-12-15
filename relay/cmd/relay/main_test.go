@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"goomcafe.et/relay/buzzrelay"
@@ -35,6 +37,22 @@ func TestTheDevelopmentCafe(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("from %s: %v", addr, got)
+		}
+	}
+}
+
+// The stand-in sender drops every buzz: the relay warns at start that
+// none is sent, whatever else is set; Google's sender does not.
+func TestTheLogSenderWarnsThatNoBuzzIsSent(t *testing.T) {
+	cafes := `[{"name":"entoto","key_sha256":"` + buzzrelay.KeySHA256("entoto-key") + `","from":["203.0.113.5/32"]}]`
+	for _, sender := range []string{"", "log"} {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, nil))
+		if _, err := options(settings(map[string]string{"RELAY_SENDER": sender, "RELAY_CAFES": cafes}), log); err != nil {
+			t.Fatal(err)
+		}
+		if out := buf.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "NOT sent") {
+			t.Errorf("RELAY_SENDER=%q: no warning that buzzes are not sent: %s", sender, out)
 		}
 	}
 }

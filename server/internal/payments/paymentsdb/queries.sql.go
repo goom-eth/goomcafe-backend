@@ -779,33 +779,40 @@ func (q *Queries) ManyPrintedReceipts(ctx context.Context, ids []uuid.UUID) ([]P
 }
 
 const manyVisitDiscounts = `-- name: ManyVisitDiscounts :many
-SELECT d.id, d.branch_id, d.visit_id, d.order_item_id, d.amount_cents, d.percent, d.reason, d.given_by, d.asked_by, d.given_at FROM discounts d
+SELECT d.id, d.branch_id, d.visit_id, d.order_item_id, d.amount_cents, d.percent, d.reason, d.given_by, d.asked_by, d.given_at, coalesce(i.quantity * i.unit_price_cents, 0)::bigint AS item_cents
+FROM discounts d
 LEFT JOIN order_items i ON i.id = d.order_item_id
 WHERE d.visit_id = ANY($1::uuid[]) AND (d.order_item_id IS NULL OR i.state = 'confirmed')
 ORDER BY d.visit_id, d.given_at, d.id
 `
 
+type ManyVisitDiscountsRow struct {
+	Discount  Discount
+	ItemCents int64
+}
+
 // As VisitDiscounts, visit by visit.
-func (q *Queries) ManyVisitDiscounts(ctx context.Context, ids []uuid.UUID) ([]Discount, error) {
+func (q *Queries) ManyVisitDiscounts(ctx context.Context, ids []uuid.UUID) ([]ManyVisitDiscountsRow, error) {
 	rows, err := q.db.Query(ctx, manyVisitDiscounts, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Discount{}
+	items := []ManyVisitDiscountsRow{}
 	for rows.Next() {
-		var i Discount
+		var i ManyVisitDiscountsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.BranchID,
-			&i.VisitID,
-			&i.OrderItemID,
-			&i.AmountCents,
-			&i.Percent,
-			&i.Reason,
-			&i.GivenBy,
-			&i.AskedBy,
-			&i.GivenAt,
+			&i.Discount.ID,
+			&i.Discount.BranchID,
+			&i.Discount.VisitID,
+			&i.Discount.OrderItemID,
+			&i.Discount.AmountCents,
+			&i.Discount.Percent,
+			&i.Discount.Reason,
+			&i.Discount.GivenBy,
+			&i.Discount.AskedBy,
+			&i.Discount.GivenAt,
+			&i.ItemCents,
 		); err != nil {
 			return nil, err
 		}
@@ -1270,35 +1277,44 @@ func (q *Queries) VATRate(ctx context.Context) (int32, error) {
 
 const visitDiscounts = `-- name: VisitDiscounts :many
 
-SELECT d.id, d.branch_id, d.visit_id, d.order_item_id, d.amount_cents, d.percent, d.reason, d.given_by, d.asked_by, d.given_at FROM discounts d
+SELECT d.id, d.branch_id, d.visit_id, d.order_item_id, d.amount_cents, d.percent, d.reason, d.given_by, d.asked_by, d.given_at, coalesce(i.quantity * i.unit_price_cents, 0)::bigint AS item_cents
+FROM discounts d
 LEFT JOIN order_items i ON i.id = d.order_item_id
 WHERE d.visit_id = $1 AND (d.order_item_id IS NULL OR i.state = 'confirmed')
 ORDER BY d.given_at, d.id
 `
 
+type VisitDiscountsRow struct {
+	Discount  Discount
+	ItemCents int64
+}
+
 // --- Discounts ---------------------------------------------------------------
 // The discounts that count: on the whole visit, or on an item that is
-// confirmed and not cancelled.
-func (q *Queries) VisitDiscounts(ctx context.Context, visitID uuid.UUID) ([]Discount, error) {
+// confirmed and not cancelled; with what the item costs now, all of it (0
+// for the whole visit). What each takes off is worked out from it
+// (counted, in Go): an item's quantity may have gone down since.
+func (q *Queries) VisitDiscounts(ctx context.Context, visitID uuid.UUID) ([]VisitDiscountsRow, error) {
 	rows, err := q.db.Query(ctx, visitDiscounts, visitID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Discount{}
+	items := []VisitDiscountsRow{}
 	for rows.Next() {
-		var i Discount
+		var i VisitDiscountsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.BranchID,
-			&i.VisitID,
-			&i.OrderItemID,
-			&i.AmountCents,
-			&i.Percent,
-			&i.Reason,
-			&i.GivenBy,
-			&i.AskedBy,
-			&i.GivenAt,
+			&i.Discount.ID,
+			&i.Discount.BranchID,
+			&i.Discount.VisitID,
+			&i.Discount.OrderItemID,
+			&i.Discount.AmountCents,
+			&i.Discount.Percent,
+			&i.Discount.Reason,
+			&i.Discount.GivenBy,
+			&i.Discount.AskedBy,
+			&i.Discount.GivenAt,
+			&i.ItemCents,
 		); err != nil {
 			return nil, err
 		}

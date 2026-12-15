@@ -77,6 +77,12 @@ FROM tables
 WHERE id = $1
 FOR UPDATE;
 
+-- name: HasOpenVisit :one
+-- Whether the table has a visit that is not closed: guests at it, or a bill
+-- not yet paid. The table is locked (GetTableForUpdate), so none opens
+-- meanwhile.
+SELECT EXISTS (SELECT 1 FROM table_visits WHERE table_id = $1 AND state IN ('open', 'bill'));
+
 -- name: UpdateTable :one
 UPDATE tables
 SET area_id = $2,

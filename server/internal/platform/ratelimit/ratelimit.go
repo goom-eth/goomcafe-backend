@@ -8,7 +8,9 @@
 //   - Backoff: after a few failures for one key, every further try must
 //     wait, and the wait doubles with each failure, up to a longest wait. A
 //     success forgets the key. Logins have one per login and one per
-//     address; joining a phone has one per address.
+//     address; joining a phone has one per address. Claim also limits how
+//     many tries of one key run at once, so that tries sent together cannot
+//     all start before the first failure is counted.
 //
 // A client's address is what Proxies.Addr says: the connection's, or the one
 // Caddy names, when the connection comes from Caddy.
@@ -172,6 +174,8 @@ type Backoff struct {
 	mu    sync.Mutex
 	keys  map[string]*failures
 	swept time.Time
+	// busy is how many tries of each key are running now (Claim).
+	busy map[string]int
 }
 
 type failures struct {
@@ -185,7 +189,7 @@ func NewBackoff(clk clock.Clock, rule Rule) *Backoff {
 	if rule.Free < 0 || rule.First <= 0 || rule.Max < rule.First || rule.Forget < rule.Max {
 		panic("ratelimit.NewBackoff: the rule makes no sense")
 	}
-	return &Backoff{clock: clk, rule: rule, keys: map[string]*failures{}}
+	return &Backoff{clock: clk, rule: rule, keys: map[string]*failures{}, busy: map[string]int{}}
 }
 
 // Wait says how long key must still wait before its next try: 0 when it
@@ -203,6 +207,44 @@ func (b *Backoff) Wait(key string) time.Duration {
 		return 0
 	}
 	return max(0, f.last.Add(b.after(f.n)).Sub(now))
+}
+
+// Claim starts one try for key, when key may try now and fewer than
+// inFlight of its tries are running. It returns release, to call once the
+// try's failure is counted (or forgotten), and 0. Otherwise it returns nil
+// and how long to wait: the failures' wait, or rule.First while too many
+// tries run.
+//
+// Checking the wait and starting the try are one step: tries sent at once
+// cannot all pass the check before the first of them fails.
+func (b *Backoff) Claim(key string, inFlight int) (release func(), wait time.Duration) {
+	if inFlight < 1 {
+		panic("ratelimit.Backoff.Claim: at least one try must be able to run")
+	}
+	now := b.clock.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if f, found := b.keys[key]; found {
+		if now.Sub(f.last) >= b.rule.Forget {
+			delete(b.keys, key)
+		} else if wait := f.last.Add(b.after(f.n)).Sub(now); wait > 0 {
+			return nil, wait
+		}
+	}
+	if b.busy[key] >= inFlight {
+		return nil, b.rule.First
+	}
+	b.busy[key]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.busy[key]--; b.busy[key] <= 0 {
+				delete(b.busy, key)
+			}
+		})
+	}, 0
 }
 
 // Fail counts one failure for key.

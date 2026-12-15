@@ -109,9 +109,9 @@ func (p *Payments) OwedMany(ctx context.Context, tx db.Tx, visits []uuid.UUID) (
 	for _, row := range paid {
 		paidOf[*row.VisitID] = append(paidOf[*row.VisitID], row)
 	}
-	givenOf := map[uuid.UUID][]paymentsdb.Discount{}
+	givenOf := map[uuid.UUID][]paymentsdb.VisitDiscountsRow{}
 	for _, d := range given {
-		givenOf[d.VisitID] = append(givenOf[d.VisitID], d)
+		givenOf[d.Discount.VisitID] = append(givenOf[d.Discount.VisitID], paymentsdb.VisitDiscountsRow(d))
 	}
 	for _, row := range vs {
 		b := billOf(visit(row), itemsOf[row.ID], givenOf[row.ID])

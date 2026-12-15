@@ -275,11 +275,13 @@ func Load(lookup LookupFunc) (Config, error) {
 	}
 	cfg.DataDir = r.folder("DATA_DIR", defaultDir)
 
+	// The cafe's keys go to these two with every request: in prod, never in
+	// the clear. Dev and test may use plain http on their own network.
 	if _, ok := r.get("BUZZ_URL"); ok {
-		cfg.BuzzURL = r.siteURL("BUZZ_URL", "", "https://buzz.goomcafe.et")
+		cfg.BuzzURL = r.keyedURL("BUZZ_URL", "https://buzz.goomcafe.et", cfg.Env)
 	}
 	if _, ok := r.get("GOOMVERIFY_URL"); ok {
-		cfg.GoomVerifyURL = r.siteURL("GOOMVERIFY_URL", "", "https://api.goomverify.et")
+		cfg.GoomVerifyURL = r.keyedURL("GOOMVERIFY_URL", "https://api.goomverify.et", cfg.Env)
 	}
 	// The buzz key was a setting until phase 4. Still set, it would be
 	// ignored while buzzes fail for want of a stored key.
@@ -499,6 +501,18 @@ func (r *reader) siteURL(key, def, shape string) string {
 		return def
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+// keyedURL reads the address of a service the cafe sends its key to, as
+// siteURL. In prod it must be https: plain http would send the key in the
+// clear.
+func (r *reader) keyedURL(key, shape string, env Env) string {
+	v := r.siteURL(key, "", shape)
+	if env == EnvProd && strings.HasPrefix(v, "http://") {
+		r.fail(key, fmt.Errorf("%q is plain http: in prod it must be https, or the cafe's key would be sent in the clear", v))
+		return ""
+	}
+	return v
 }
 
 // folder reads the path of a folder. Whether the folder can be used is

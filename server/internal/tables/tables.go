@@ -30,6 +30,8 @@
 //   - A table that is switched on is in an area that is switched on. The
 //     area is locked while a table is put into it, and while it is switched
 //     off.
+//   - A table with a visit that is not closed stays switched on. The table
+//     is locked while it is switched off, as while a visit is opened at it.
 //
 // A manager reaches his own branch only; an area or a table of another
 // branch answers not_found. Every change writes an audit entry in its own
@@ -58,6 +60,9 @@ const (
 	CodeNameTaken   apierr.Code = "name_taken"
 	CodeAreaInUse   apierr.Code = "area_in_use"
 	CodeNumberTaken apierr.Code = "number_taken"
+	// CodeBillOpen: the table has a visit that is not closed, so it is not
+	// switched off.
+	CodeBillOpen apierr.Code = "bill_open"
 )
 
 // The audit actions of this package, as the contract lists them.
@@ -448,7 +453,7 @@ type tableUpdate struct {
 // updateTable moves a table to another area, gives it another number, or
 // switches it off or on. A table that is switched off opens nothing: its
 // sticker answers not_found, and it is taken off every shift that is not
-// closed.
+// closed. A table whose visit is not closed is not switched off: bill_open.
 func (h *handlers) updateTable(w http.ResponseWriter, r *http.Request) error {
 	id, err := access.PathID(r, "table_id")
 	if err != nil {
@@ -488,6 +493,17 @@ func (h *handlers) updateTable(w http.ResponseWriter, r *http.Request) error {
 		}
 		if req.Active.Set {
 			p.Active = req.Active.Value
+		}
+		// A table with guests, or a bill not yet paid, stays on: its visit
+		// is paid, or closed unpaid, first.
+		if old.Active && !p.Active {
+			open, err := q.HasOpenVisit(ctx, old.ID)
+			if err != nil {
+				return err
+			}
+			if open {
+				return apierr.Conflict(CodeBillOpen, "This table has a bill that is not paid yet. Take the payment, or close it unpaid, first.")
+			}
 		}
 		// The area asked for must take tables; so must the table's own area
 		// when the table is switched back on.

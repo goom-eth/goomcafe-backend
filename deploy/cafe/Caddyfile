@@ -12,6 +12,9 @@
 
 {$CAFE_HOST} {
 	encode zstd gzip
+	# Browsers keep to HTTPS for a year. Not includeSubDomains nor preload:
+	# every cafe is a name under a domain the cafes share.
+	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy server:8080 {
 		# The open lines (/events) must reach the client at once.
 		flush_interval -1

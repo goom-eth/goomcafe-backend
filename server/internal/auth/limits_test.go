@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,4 +100,76 @@ func TestOneAddressIsSlowedDown(t *testing.T) {
 	w.addr = "196.188.1.5:40001"
 	w.realIP = "196.188.1.8"
 	refused(t, "the first address, naming another", w.loginStaff("M01", pin), time.Second)
+}
+
+// fireAtOnce sends n logins together and returns their answers.
+func fireAtOnce(n int, login func(i int) answer) []answer {
+	answers := make([]answer, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			answers[i] = login(i)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	return answers
+}
+
+// Wrong PINs sent at once are no way around the limit: one try of a login
+// runs at a time, so each is counted before the next starts. The clock
+// stands still, so no more than the free tries are ever checked.
+func TestWrongPINsSentAtOnceAreCheckedOneAtATime(t *testing.T) {
+	w := newWorld(t)
+	answers := fireAtOnce(50, func(int) answer { return w.loginStaff("M01", "0000") })
+	checked := 0
+	for i, a := range answers {
+		switch {
+		case a.errorCode() == auth.CodeInvalidCredentials:
+			checked++
+		case a.status != http.StatusTooManyRequests || a.errorCode() != apierr.CodeTooMany || a.header.Get("Retry-After") == "":
+			t.Errorf("try %d: status %d body %s; want 400 invalid_credentials or 429 too_many", i+1, a.status, a.body)
+		}
+	}
+	if checked < 1 || checked > 5 {
+		t.Errorf("%d of 50 wrong PINs sent at once were checked; want 1 to 5, the free tries", checked)
+	}
+	// Each one checked was counted: the free tries left are 5 less them,
+	// and then even the right PIN waits.
+	for i := checked; i < 5; i++ {
+		if a := w.loginStaff("M01", "0000"); a.errorCode() != auth.CodeInvalidCredentials {
+			t.Fatalf("free try %d after the burst: status %d body %s", i+1, a.status, a.body)
+		}
+	}
+	refused(t, "the right PIN after them", w.loginStaff("M01", pin), time.Second)
+	// Once nothing else runs and the wait is over, the right PIN works.
+	w.clock.Advance(time.Hour)
+	if a := w.loginStaff("M01", pin); a.status != http.StatusOK {
+		t.Errorf("the right PIN, later: status %d body %s", a.status, a.body)
+	}
+}
+
+// Nor are many codes tried at once from one address: only a few of its
+// tries run together, so its count is never far behind.
+func TestManyCodesTriedAtOnceFromOneAddressAreCounted(t *testing.T) {
+	w := newWorld(t)
+	w.addr = "196.188.1.5:40000"
+	answers := fireAtOnce(80, func(i int) answer { return w.loginStaff(strconv.Itoa(3000+i), pin) })
+	checked := 0
+	for i, a := range answers {
+		switch {
+		case a.errorCode() == auth.CodeInvalidCredentials:
+			checked++
+		case a.status != http.StatusTooManyRequests:
+			t.Errorf("try %d: status %d body %s", i+1, a.status, a.body)
+		}
+	}
+	// 20 are free; at most 3 more were already running when the 20th failed.
+	if checked < 1 || checked > 20+3 {
+		t.Errorf("%d of 80 codes tried at once were checked; want at most 23", checked)
+	}
 }

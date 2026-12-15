@@ -129,3 +129,25 @@ func TestWhatAPrintedReceiptRefuses(t *testing.T) {
 		t.Errorf("another branch's visit: %d", a.status)
 	}
 }
+
+// A printed receipt's total never takes the bill below what is paid
+// already: 409 already_paid, on the staff pages and in the waiter app.
+func TestAPrintedReceiptBelowWhatIsPaidIsRefused(t *testing.T) {
+	c := newCafe(t)
+	v := c.visit(c.bole, 7, 48000, 38000)
+	c.payByHand(c.dawit, v, byHand("cash", 50000, ""), 201)
+	c.clock.Advance(time.Second)
+	if a := c.do(c.dawit, "PUT", "/visits/"+v.String()+"/printed-receipt", printed("004512", 49999, nil)); a.status != 409 ||
+		a.code() != payments.CodeAlreadyPaid {
+		t.Errorf("49999 on 50000 paid: %d %s", a.status, a.body)
+	}
+	c.do(c.dawit, "PUT", "/tables/"+c.tableOf(v)+"/printed-receipt", map[string]any{"number": "FS-1", "total": 100}).
+		refused(409, payments.CodeAlreadyPaid)
+	if n := c.count(`SELECT count(*) FROM printed_receipts`); n != 0 {
+		t.Errorf("%d printed receipts saved", n)
+	}
+	// What is paid exactly is a total it takes, and settles the bill.
+	if b := c.savePrinted(c.dawit, v, printed("004512", 50000, nil), 200); b.DueCents != 0 || b.State != "settled" {
+		t.Errorf("50000 on 50000 paid: %+v", b)
+	}
+}

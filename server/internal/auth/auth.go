@@ -63,6 +63,10 @@ var (
 	perAddress = ratelimit.Rule{Free: 20, First: time.Second, Max: 15 * time.Minute, Forget: time.Hour}
 )
 
+// triesPerAddress is how many logins one address may try at once. A login
+// tries one at a time.
+const triesPerAddress = 4
+
 // Options configures the Service.
 type Options struct {
 	// Key signs the tokens. At least MinKeyLen bytes; config checks it.
@@ -268,12 +272,24 @@ func (s *Service) Approve(r *http.Request, branch uuid.UUID, code, pin string) (
 // try checks a login and its secret, for a person whom allowed lets in; a
 // person who is switched off never is. A wrong try counts against the login
 // and the address, and a right one forgets the login's wrong tries. Every
-// wrong try takes the time of a right one.
+// wrong try takes the time of a right one. While a try of the same login
+// runs, or triesPerAddress of the same address, another answers too_many.
 func (s *Service) try(r *http.Request, a attempt, allowed func(authdb.GetStaffByLoginRow) bool) (authdb.GetStaffByLoginRow, bool, error) {
 	var row authdb.GetStaffByLoginRow
-	if wait := max(s.wrongPerLogin.Wait(a.key()), s.wrongPerAddress.Wait(s.proxies.Addr(r))); wait > 0 {
+	// One try of a login runs at a time, and a few of an address: tries
+	// sent together would otherwise all start before the first wrong one is
+	// counted, and a guesser would beat the limit by sending them at once.
+	addr := s.proxies.Addr(r)
+	releaseLogin, wait := s.wrongPerLogin.Claim(a.key(), 1)
+	if wait > 0 {
+		return row, false, apierr.RateLimited(max(wait, s.wrongPerAddress.Wait(addr)))
+	}
+	defer releaseLogin()
+	releaseAddr, wait := s.wrongPerAddress.Claim(addr, triesPerAddress)
+	if wait > 0 {
 		return row, false, apierr.RateLimited(wait)
 	}
+	defer releaseAddr()
 	found := false
 	if a.login != "" {
 		var err error
@@ -293,7 +309,7 @@ func (s *Service) try(r *http.Request, a attempt, allowed func(authdb.GetStaffBy
 	}
 	if !ok {
 		s.wrongPerLogin.Fail(a.key())
-		s.wrongPerAddress.Fail(s.proxies.Addr(r))
+		s.wrongPerAddress.Fail(addr)
 		return row, false, nil
 	}
 	s.wrongPerLogin.Reset(a.key())

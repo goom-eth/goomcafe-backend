@@ -553,3 +553,45 @@ func asEnviron(values map[string]string) []string {
 	}
 	return out
 }
+
+// In prod the relay and Goom Verify get the cafe's keys, so their addresses
+// must be https; dev and test may use plain http on their own network.
+func TestTheRelayAndGoomVerifyNeedHTTPSInProd(t *testing.T) {
+	prod := func(more map[string]string) map[string]string {
+		m := map[string]string{
+			"GOOMCAFE_ENV":           "prod",
+			"GOOMCAFE_DATABASE_URL":  "postgres://cafe:pw@db:5432/cafe",
+			"GOOMCAFE_AUTH_KEY":      "0123456789abcdef0123456789abcdef",
+			"GOOMCAFE_SECRET_KEY":    "fedcba9876543210fedcba9876543210",
+			"GOOMCAFE_PUBLIC_URL":    "https://entoto.goomcafe.et",
+			"GOOMCAFE_TRUSTED_PROXY": "none",
+			"GOOMCAFE_DATA_DIR":      t.TempDir(),
+		}
+		for k, v := range more {
+			m[k] = v
+		}
+		return m
+	}
+	for _, key := range []string{"BUZZ_URL", "GOOMVERIFY_URL"} {
+		_, err := Load(env(prod(map[string]string{Prefix + key: "http://relay:8091"})))
+		if err == nil || !strings.Contains(err.Error(), Prefix+key) || !strings.Contains(err.Error(), "https") {
+			t.Errorf("%s over plain http in prod: err = %v, want it refused", key, err)
+		}
+		for _, e := range []string{"dev", "test"} {
+			m := map[string]string{Prefix + key: "http://relay:8091"}
+			if e == "test" {
+				m = prod(m)
+				m["GOOMCAFE_ENV"] = "test"
+			}
+			if _, err := Load(env(m)); err != nil {
+				t.Errorf("%s over plain http in %s: %v", key, e, err)
+			}
+		}
+	}
+	cfg, err := Load(env(prod(map[string]string{
+		"GOOMCAFE_BUZZ_URL": "https://buzz.goomcafe.et", "GOOMCAFE_GOOMVERIFY_URL": "https://api.goomverify.et",
+	})))
+	if err != nil || cfg.BuzzURL != "https://buzz.goomcafe.et" || cfg.GoomVerifyURL != "https://api.goomverify.et" {
+		t.Errorf("https in prod: %+v, %v", cfg, err)
+	}
+}

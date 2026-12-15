@@ -225,6 +225,28 @@ func (pe payee) owes(ctx context.Context, q *paymentsdb.Queries) (due int64, pai
 	return g.DueCents, len(g.Payments) > 0 || g.paidBefore, err
 }
 
+// keepsPaid refuses a change that takes less off the bill of the visit
+// whose own bill is own, when that would leave it below what is paid toward
+// it already: its own payments, or its group's. 409 already_paid, as live
+// service refuses a cancel. The caller holds the tables' locks.
+func (pe payee) keepsPaid(ctx context.Context, q *paymentsdb.Queries, own Bill, less int64) error {
+	refused := apierr.Conflict(CodeAlreadyPaid, "The bill would be less than what is paid already.")
+	if len(own.Payments) > 0 && less > own.DueCents {
+		return refused
+	}
+	if pe.group == nil {
+		return nil
+	}
+	g, err := workOutGroup(ctx, q, pe)
+	if err != nil {
+		return err
+	}
+	if len(g.Payments) > 0 && less > g.DueCents {
+		return refused
+	}
+	return nil
+}
+
 // take writes a payment of the payee, whose tables the caller locked: its
 // amount is split against what is due, and at 0 the payee is settled, by
 // the payment's taker. It returns the events, for the caller to record

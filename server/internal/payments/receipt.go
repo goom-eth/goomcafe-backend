@@ -113,7 +113,8 @@ type receiptSave struct {
 
 // saveReceipt saves the visit's printed receipt, or replaces it, with the
 // visit's tables locked. It is audited, and the payee told its bill
-// changed; a bill paid in part that it brings to 0 is settled.
+// changed; a bill paid in part that it brings to 0 is settled. A total that
+// leaves the bill below what is paid already is refused: already_paid.
 func (p *Payments) saveReceipt(ctx context.Context, v visit, save receiptSave) error {
 	by := actor.Must(ctx).StaffID
 	return p.db.InTx(ctx, func(tx db.Tx) error {
@@ -127,6 +128,15 @@ func (p *Payments) saveReceipt(ctx context.Context, v visit, save receiptSave) e
 		case err == nil:
 			before = &r
 		case !db.IsNoRows(err):
+			return err
+		}
+		// The receipt's total is the bill from now on: it may not be less
+		// than what is paid already.
+		own, err := ownBill(ctx, q, v)
+		if err != nil {
+			return err
+		}
+		if err := pe.keepsPaid(ctx, q, own, own.BilledCents-save.total); err != nil {
 			return err
 		}
 		items, err := q.ItemsCents(ctx, v.ID)

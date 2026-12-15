@@ -164,3 +164,56 @@ func TestRulesThatMakeNoSenseStopTheProgram(t *testing.T) {
 		}()
 	}
 }
+
+func TestABackoffLetsOnlySoManyTriesOfAKeyRunAtOnce(t *testing.T) {
+	clk := clock.NewFake(start)
+	b := ratelimit.NewBackoff(clk, ratelimit.Rule{Free: 2, First: time.Second, Max: 4 * time.Second, Forget: time.Hour})
+
+	// One at a time: a second try waits while the first runs.
+	release, wait := b.Claim("1042", 1)
+	if release == nil || wait != 0 {
+		t.Fatalf("the first try: wait %v", wait)
+	}
+	if r, w := b.Claim("1042", 1); r != nil || w != time.Second {
+		t.Errorf("a second try while the first runs: wait %v, want %v", w, time.Second)
+	}
+	if r, w := b.Claim("2077", 1); r == nil || w != 0 {
+		t.Errorf("another key: wait %v, want none", w)
+	} else {
+		r()
+	}
+	b.Fail("1042")
+	release()
+	release() // twice is once
+	r, w := b.Claim("1042", 1)
+	if r == nil || w != 0 {
+		t.Fatalf("after the first ended: wait %v, want none", w)
+	}
+	// The failures still decide: after the free ones, every try waits.
+	b.Fail("1042")
+	r()
+	if r, w := b.Claim("1042", 1); r != nil || w != time.Second {
+		t.Errorf("after 2 failures: wait %v, want %v", w, time.Second)
+	}
+	clk.Advance(time.Second)
+	if r, w := b.Claim("1042", 1); r == nil || w != 0 {
+		t.Errorf("after the wait: wait %v, want none", w)
+	}
+
+	// A few at a time.
+	var releases []func()
+	for i := range 4 {
+		r, w := b.Claim("196.188.1.5", 4)
+		if r == nil || w != 0 {
+			t.Fatalf("try %d of 4: wait %v", i+1, w)
+		}
+		releases = append(releases, r)
+	}
+	if r, w := b.Claim("196.188.1.5", 4); r != nil || w != time.Second {
+		t.Errorf("a fifth at once: wait %v, want %v", w, time.Second)
+	}
+	releases[0]()
+	if r, w := b.Claim("196.188.1.5", 4); r == nil || w != 0 {
+		t.Errorf("once one ended: wait %v, want none", w)
+	}
+}

@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.27.0
+  version: 0.27.1
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -91,6 +91,7 @@ info:
     | 409 | `name_taken` | A branch, an area of the branch, or an ingredient of the branch already has this name |
     | 409 | `number_taken` | A table of the branch already has this number |
     | 409 | `area_in_use` | The area still has tables that are switched on |
+    | 409 | `bill_open` | The table has a visit that is not closed: guests, or a bill not paid yet (0.26.1) |
     | 409 | `branch_has_menu` | The branch already serves from another menu |
     | 409 | `shift_already_open` | Another shift of the branch is open |
     | 409 | `shift_closed` | The shift is closed and no longer changes |
@@ -1543,6 +1544,7 @@ paths:
         | 404 | `no_table` | No such table in the caller's branch |
         | 409 | `nothing_to_pay` | The table has no open bill |
         | 409 | `receipt_used` | Another visit of the branch has a printed bill with this number |
+        | 409 | `already_paid` | The total would take the bill below what is paid already (0.26.1) |
       requestBody:
         required: true
         content:
@@ -2452,11 +2454,15 @@ paths:
         A table that is switched off opens nothing: its sticker answers `not_found`. It is
         taken off every shift that is not closed.
 
+        A table whose visit is not closed (guests at it, or a bill not paid yet) is not
+        switched off (0.26.1): its visit is paid, or closed unpaid, first.
+
         Own error codes:
 
         | Status | Code | Meaning |
         |---|---|---|
         | 409 | `number_taken` | A table of this branch that is switched on has this number |
+        | 409 | `bill_open` | Switching it off: the table has a visit that is not closed |
         | 422 | `validation_failed` | `area_id`: no such area in this branch, or it is switched off |
       requestBody:
         required: true
@@ -4715,6 +4721,7 @@ paths:
         |---|---|---|
         | 409 | `receipt_number_already_used` | Another visit of the branch has a printed receipt with this number |
         | 409 | `visit_already_settled` | The visit is already paid, or closed unpaid |
+        | 409 | `already_paid` | The total would take the bill below what is paid already (0.26.1) |
       requestBody:
         required: true
         content:
@@ -4752,7 +4759,11 @@ paths:
           discount with no approval gets 403 `forbidden`. Wrong approvals are limited like
           logins: 429 `too_many`.
         - `amount_cents` or `percent`: one of the two. A discount is never more than what it
-          applies to.
+          applies to, and never takes the bill below what is paid already (0.26.1): 409
+          `already_paid`.
+        - **A discount on an item follows the item** (0.26.1): when the item's quantity goes
+          down afterwards, the bill counts the discount at most at what the item costs now,
+          and one given as a percent at that percent of the item's price now.
         - A visit with a printed receipt takes no discount: the receipt's total wins. 409
           `conflict`.
 
@@ -4762,6 +4773,7 @@ paths:
         |---|---|---|
         | 403 | `approval_invalid` | The code and PIN are wrong, or not a manager's of this branch |
         | 409 | `visit_already_settled` | The visit is already paid, or closed unpaid |
+        | 409 | `already_paid` | The discount would take the bill below what is paid already |
         | 422 | `validation_failed` | Both or neither of `amount_cents` and `percent`; more than it applies to; an item that is not the visit's, or not confirmed |
       requestBody:
         required: true
@@ -10912,7 +10924,10 @@ components:
           type: integer
           format: int64
           minimum: 0
-          description: What it takes off. Worked out once, when it is given, for a percent
+          description: |
+            What it takes off now. Worked out when it is given, for a percent. On an item, at
+            most what the item costs now, after the discounts on it given before; one given as
+            a percent is that percent of the item's price now (0.26.1)
         percent:
           type: integer
           minimum: 1

@@ -21,7 +21,8 @@ import (
 // A discount is a manager's or the owner's, on a visit or one of its items,
 // with a reason. On a waiter's screen, a manager of the branch approves it
 // there with their code and PIN, and it is the manager's. It never takes
-// off more than what it applies to, and is never changed.
+// off more than what it applies to, never leaves the bill below what is paid
+// already, and is never changed.
 
 // discountCreate matches the DiscountCreate schema.
 type discountCreate struct {
@@ -115,6 +116,13 @@ func (p *Payments) giveDiscount(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		own, err := ownBill(ctx, q, visit)
+		if err != nil {
+			return err
+		}
+		if err := pe.keepsPaid(ctx, q, own, worth); err != nil {
+			return err
+		}
 		var percent *int32
 		if body.Percent != nil {
 			n := int32(*body.Percent)
@@ -155,8 +163,9 @@ func (p *Payments) giveDiscount(w http.ResponseWriter, r *http.Request) error {
 
 // discountWorth works out what a discount takes off: the amount, or the
 // percent of what it applies to (the item, or the visit's items). It is
-// refused when that is more than is left of it, after the discounts given
-// before; an item must be the visit's, and confirmed.
+// refused when that is more than is left of it, after what the discounts
+// given before take off now (counted); an item must be the visit's, and
+// confirmed.
 func discountWorth(ctx context.Context, q *paymentsdb.Queries, visit uuid.UUID, item *uuid.UUID, amount, percent *int64) (int64, error) {
 	items, err := q.ItemsCents(ctx, visit)
 	if err != nil {
@@ -167,10 +176,10 @@ func discountWorth(ctx context.Context, q *paymentsdb.Queries, visit uuid.UUID, 
 		return 0, err
 	}
 	var all, onItem int64
-	for _, d := range given {
-		all += d.AmountCents
-		if item != nil && d.OrderItemID != nil && *d.OrderItemID == *item {
-			onItem += d.AmountCents
+	for i, worth := range counted(given) {
+		all += worth
+		if d := given[i].Discount; item != nil && d.OrderItemID != nil && *d.OrderItemID == *item {
+			onItem += worth
 		}
 	}
 	base, left := items, items-all

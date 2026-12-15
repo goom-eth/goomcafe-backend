@@ -374,6 +374,64 @@ func TestSwitchingAnAreaOff(t *testing.T) {
 	c.area(c.asSara, c.bole, map[string]any{"name": "Terrace"})
 }
 
+// A table with an unpaid bill is not switched off: 409 bill_open, until the
+// visit is paid or closed unpaid. Nor is its area, which keeps it on.
+func TestATableWithAnOpenBillStaysOn(t *testing.T) {
+	c := newCafe(t)
+	inside := c.area(c.asSara, c.bole, map[string]any{"name": "Inside"})
+	seven := c.table(c.asSara, c.bole, inside.ID, 7)
+	path := "/tables/" + seven.ID.String()
+	visit := uuid.New()
+	c.exec(`INSERT INTO table_visits (id, branch_id, table_id, opened_at, opened_by) VALUES ($1, $2, $3, now(), $4)`,
+		visit, c.bole, seven.ID, c.asDawit.StaffID)
+
+	for _, state := range []string{"open", "bill"} {
+		c.exec(`UPDATE table_visits SET state = $2, bill_asked_at = CASE WHEN $2 = 'bill' THEN now() END WHERE id = $1`, visit, state)
+		if a := c.do(c.asSara, "PATCH", path, map[string]any{"active": false}); a.status != 409 || a.code() != tables.CodeBillOpen {
+			t.Errorf("a visit %s: %d %s", state, a.status, a.body)
+		}
+	}
+	if a := c.do(c.asSara, "PATCH", "/areas/"+inside.ID.String(), map[string]any{"active": false}); a.status != 409 || a.code() != tables.CodeAreaInUse {
+		t.Errorf("its area: %d %s", a.status, a.body)
+	}
+	// Anything else about it still changes.
+	c.must(c.asSara, "PATCH", path, map[string]any{"number": 8}, 200)
+	if len(c.shifts.tables) != 0 {
+		t.Errorf("taken off the shifts: %v", c.shifts.tables)
+	}
+
+	// Once it is paid, it is switched off.
+	c.exec(`UPDATE table_visits SET state = 'settled', closed_at = now(), closed_by = $2 WHERE id = $1`, visit, c.asSara.StaffID)
+	var off tables.Table
+	c.must(c.asSara, "PATCH", path, map[string]any{"active": false}, 200).decode(&off)
+	if off.Active {
+		t.Errorf("still on: %+v", off)
+	}
+}
+
+// Guests who left without paying never keep a table on for good: a manager or
+// the owner closes the visit unpaid (its waiter stays in the history), and the
+// table is free to switch off.
+func TestATableClosedUnpaidIsSwitchedOff(t *testing.T) {
+	c := newCafe(t)
+	inside := c.area(c.asSara, c.bole, map[string]any{"name": "Inside"})
+	eight := c.table(c.asSara, c.bole, inside.ID, 8)
+	path := "/tables/" + eight.ID.String()
+	visit := uuid.New()
+	c.exec(`INSERT INTO table_visits (id, branch_id, table_id, opened_at, opened_by, state, bill_asked_at) VALUES ($1, $2, $3, now(), $4, 'bill', now())`,
+		visit, c.bole, eight.ID, c.asDawit.StaffID)
+	if a := c.do(c.asSara, "PATCH", path, map[string]any{"active": false}); a.status != 409 || a.code() != tables.CodeBillOpen {
+		t.Fatalf("with the bill open: %d %s", a.status, a.body)
+	}
+
+	c.exec(`UPDATE table_visits SET state = 'closed_unpaid', closed_at = now(), closed_by = $2 WHERE id = $1`, visit, c.asSara.StaffID)
+	var off tables.Table
+	c.must(c.asSara, "PATCH", path, map[string]any{"active": false}, 200).decode(&off)
+	if off.Active {
+		t.Errorf("still on: %+v", off)
+	}
+}
+
 // --- Stickers -------------------------------------------------------------------
 
 // GOO-123's "done when": an old sticker code stops working once it is

@@ -132,8 +132,11 @@ ORDER BY a.position;
 
 -- name: VisitDiscounts :many
 -- The discounts that count: on the whole visit, or on an item that is
--- confirmed and not cancelled.
-SELECT d.* FROM discounts d
+-- confirmed and not cancelled; with what the item costs now, all of it (0
+-- for the whole visit). What each takes off is worked out from it
+-- (counted, in Go): an item's quantity may have gone down since.
+SELECT sqlc.embed(d), coalesce(i.quantity * i.unit_price_cents, 0)::bigint AS item_cents
+FROM discounts d
 LEFT JOIN order_items i ON i.id = d.order_item_id
 WHERE d.visit_id = $1 AND (d.order_item_id IS NULL OR i.state = 'confirmed')
 ORDER BY d.given_at, d.id;
@@ -303,7 +306,8 @@ ORDER BY visit_id, taken_at, moved_at NULLS FIRST, id;
 
 -- name: ManyVisitDiscounts :many
 -- As VisitDiscounts, visit by visit.
-SELECT d.* FROM discounts d
+SELECT sqlc.embed(d), coalesce(i.quantity * i.unit_price_cents, 0)::bigint AS item_cents
+FROM discounts d
 LEFT JOIN order_items i ON i.id = d.order_item_id
 WHERE d.visit_id = ANY(@ids::uuid[]) AND (d.order_item_id IS NULL OR i.state = 'confirmed')
 ORDER BY d.visit_id, d.given_at, d.id;

@@ -76,7 +76,11 @@ func options(getenv func(string) string, log *slog.Logger) (buzzrelay.Options, e
 	opts := buzzrelay.Options{Log: log}
 	switch sender := getenv("RELAY_SENDER"); sender {
 	case "", "log":
+		// For development: a relay that serves cafes this way drops every
+		// buzz, so it says so at once, loudly.
 		opts.Sender = buzzrelay.LogSender{Log: log}
+		log.Warn("WARNING: RELAY_SENDER is not fcm: buzzes are only logged, NOT sent to any phone. Set RELAY_SENDER=fcm and RELAY_GOOGLE_KEY_FILE to send them.",
+			slog.String("sender", "log"))
 	case "fcm":
 		raw, err := os.ReadFile(getenv("RELAY_GOOGLE_KEY_FILE"))
 		if err != nil {

@@ -180,6 +180,20 @@ func (q *Queries) GetTableForUpdate(ctx context.Context, id uuid.UUID) (GetTable
 	return i, err
 }
 
+const hasOpenVisit = `-- name: HasOpenVisit :one
+SELECT EXISTS (SELECT 1 FROM table_visits WHERE table_id = $1 AND state IN ('open', 'bill'))
+`
+
+// Whether the table has a visit that is not closed: guests at it, or a bill
+// not yet paid. The table is locked (GetTableForUpdate), so none opens
+// meanwhile.
+func (q *Queries) HasOpenVisit(ctx context.Context, tableID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOpenVisit, tableID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listAreas = `-- name: ListAreas :many
 
 SELECT id, branch_id, name, name_am, sort_order, active

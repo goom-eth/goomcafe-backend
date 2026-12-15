@@ -138,19 +138,53 @@ func ownBill(ctx context.Context, q *paymentsdb.Queries, v visit) (Bill, error) 
 	return b, nil
 }
 
-// billOf is a visit's bill from its items and discounts, before a printed
-// receipt and the payments.
-func billOf(v visit, items int64, given []paymentsdb.Discount) Bill {
+// billOf is a visit's bill from its items and the discounts that count,
+// before a printed receipt and the payments. Each discount shows what it
+// takes off now (counted).
+func billOf(v visit, items int64, given []paymentsdb.VisitDiscountsRow) Bill {
 	b := Bill{
 		VisitID: v.ID, TableID: v.TableID, TableNumber: v.TableNumber, State: v.State,
 		ItemsCents: items, Discounts: make([]Discount, len(given)),
 	}
-	for i, d := range given {
-		b.Discounts[i] = discount(d)
-		b.DiscountCents += d.AmountCents
+	for i, worth := range counted(given) {
+		b.Discounts[i] = discount(given[i].Discount)
+		b.Discounts[i].AmountCents = worth
+		b.DiscountCents += worth
 	}
 	b.BilledCents = max(0, items-b.DiscountCents)
 	return b
+}
+
+// counted is what each discount that counts takes off now, in the order
+// they were given. The one rule for the bill, the bills of many visits, and
+// a new discount's room:
+//
+//   - on the whole visit: what it was given as;
+//   - on an item: at most what is left of the item's price now, after the
+//     discounts on it given before. One given as a percent is that percent
+//     of the item's price now, as when it was given (money.PercentOf).
+//
+// An item's quantity may go down after its discount was given (the waiter
+// app's change of a line, a manager's cancel of part of it): its discount
+// then never takes off more than the item still costs.
+func counted(given []paymentsdb.VisitDiscountsRow) []int64 {
+	out := make([]int64, len(given))
+	onItem := map[uuid.UUID]int64{}
+	for i, g := range given {
+		d := g.Discount
+		if d.OrderItemID == nil {
+			out[i] = d.AmountCents
+			continue
+		}
+		worth := d.AmountCents
+		if d.Percent != nil {
+			worth = money.PercentOf(g.ItemCents, int64(*d.Percent))
+		}
+		worth = max(0, min(worth, g.ItemCents-onItem[*d.OrderItemID]))
+		onItem[*d.OrderItemID] += worth
+		out[i] = worth
+	}
+	return out
 }
 
 // printedOn bills a visit by its printed receipt: its total, and what was

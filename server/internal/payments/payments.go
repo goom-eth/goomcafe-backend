@@ -67,6 +67,10 @@ const (
 	// CodeVisitNotOpen answers a guest's phone that sees no visit. Package
 	// service answers it too: the contract has one list of codes.
 	CodeVisitNotOpen apierr.Code = "visit_not_open"
+	// CodeAlreadyPaid answers a discount or a printed receipt that would take
+	// the bill below what is paid already. Package service answers it too,
+	// for a cancel or a line's change.
+	CodeAlreadyPaid apierr.Code = "already_paid"
 )
 
 // The kinds of events of this package, as the contract lists them.

@@ -3,13 +3,16 @@ package payments_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"goomcafe.et/server/internal/payments"
 	"goomcafe.et/server/internal/platform/actor"
 	"goomcafe.et/server/internal/platform/apierr"
+	"goomcafe.et/server/internal/platform/db"
 )
 
 func (c *cafe) discount(who *actor.Actor, visit uuid.UUID, body map[string]any, status int) payments.Bill {
@@ -204,5 +207,134 @@ func TestWhatADiscountRefuses(t *testing.T) {
 	}
 	if a := c.do(c.hana, "POST", path, ten); a.status != 404 {
 		t.Errorf("another branch's visit: %d", a.status)
+	}
+}
+
+// line adds a confirmed order of quantity × price to the visit, and returns
+// its item.
+func (c *cafe) line(visit uuid.UUID, quantity int, price int64) uuid.UUID {
+	c.t.Helper()
+	c.order(visit, "confirmed")
+	var id uuid.UUID
+	err := c.db.QueryRow(context.Background(), `INSERT INTO order_items (order_id, position, item_id, name, quantity, unit_price_cents, state)
+		SELECT o.id, 0, $2, 'Tibs', $3, $4, 'confirmed' FROM orders o
+		WHERE o.visit_id = $1 AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id) RETURNING id`, visit, c.item, quantity, price).Scan(&id)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return id
+}
+
+// less takes an item down to quantity, as the waiter app's change of a
+// line does.
+func (c *cafe) less(item uuid.UUID, quantity int) {
+	c.t.Helper()
+	c.exec(`UPDATE order_items SET quantity = $2 WHERE id = $1`, item, quantity)
+}
+
+// An item's discount never takes off more than the item costs now: when a
+// confirmed line goes down after its discount (the waiter app's change of
+// a line, a manager's cancel of part of it), the guest is not undercharged.
+func TestAnItemsDiscountFollowsItsQuantityDown(t *testing.T) {
+	c := newCafe(t)
+	// The example: X 2 × 500 with 100% off, and Y 2000. The bill is 2000;
+	// once X is 1, still 2000, not 1500.
+	v := c.visit(c.bole, 7, 2000)
+	x := c.line(v, 2, 500)
+	b := c.discount(c.sara, v, map[string]any{"order_item_id": x, "percent": 100, "reason": "Burnt"}, 201)
+	if b.ItemsCents != 3000 || b.DiscountCents != 1000 || b.BilledCents != 2000 {
+		t.Fatalf("with the discount: %+v", b)
+	}
+	c.less(x, 1)
+	b = c.bill(v)
+	if b.ItemsCents != 2500 || b.DiscountCents != 500 || b.BilledCents != 2000 || b.DueCents != 2000 ||
+		len(b.Discounts) != 1 || b.Discounts[0].AmountCents != 500 {
+		t.Errorf("once X is 1: %+v", b)
+	}
+	// Nothing is left of X to take off; the visit has its 2000 left.
+	if a := c.do(c.sara, "POST", "/visits/"+v.String()+"/discounts",
+		map[string]any{"order_item_id": x, "amount_cents": 1, "reason": "x"}); a.status != 422 || a.fields()["amount_cents"] != "too_much" {
+		t.Errorf("more off X: %d %s", a.status, a.body)
+	}
+	if b := c.discount(c.sara, v, map[string]any{"amount_cents": 2000, "reason": "A regular"}, 201); b.BilledCents != 0 {
+		t.Errorf("the rest of the visit: %+v", b)
+	}
+
+	// An amount takes off at most what is left of the item, in the order the
+	// discounts were given: 600 and 400 on 2 × 500, then 1 of it.
+	w := c.visit(c.bole, 8, 2000)
+	z := c.line(w, 2, 500)
+	c.discount(c.sara, w, map[string]any{"order_item_id": z, "amount_cents": 600, "reason": "Cold"}, 201)
+	c.clock.Advance(time.Second)
+	c.discount(c.sara, w, map[string]any{"order_item_id": z, "amount_cents": 400, "reason": "Cold again"}, 201)
+	c.less(z, 1)
+	b = c.bill(w)
+	if b.DiscountCents != 500 || b.BilledCents != 2000 || len(b.Discounts) != 2 ||
+		b.Discounts[0].AmountCents != 500 || b.Discounts[1].AmountCents != 0 {
+		t.Errorf("amounts once Z is 1: %+v", b)
+	}
+	// A percent is of what the item costs now: 50% of 3 × 500, then of 1.
+	u := c.visit(c.bole, 9, 2000)
+	y := c.line(u, 3, 500)
+	if b := c.discount(c.sara, u, map[string]any{"order_item_id": y, "percent": 50, "reason": "Late"}, 201); b.DiscountCents != 750 {
+		t.Errorf("50%% of 1500: %+v", b)
+	}
+	c.less(y, 1)
+	if b := c.bill(u); b.DiscountCents != 250 || b.BilledCents != 2250 || b.Discounts[0].AmountCents != 250 {
+		t.Errorf("50%% once Y is 1: %+v", b)
+	}
+
+	// Many bills at once say the same.
+	ctx := context.Background()
+	err := c.db.InTx(ctx, func(tx db.Tx) error {
+		bills, _, err := c.payments.OwedMany(ctx, tx, []uuid.UUID{v, w, u})
+		if err != nil {
+			return err
+		}
+		for _, id := range []uuid.UUID{v, w, u} {
+			one, _, err := c.payments.Owed(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(bills[id], one) {
+				t.Errorf("visit %s:\n many %+v\n  one %+v", id, bills[id], one)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A discount never takes the bill below what is paid already: 409
+// already_paid, as a cancel is refused.
+func TestADiscountBelowWhatIsPaidIsRefused(t *testing.T) {
+	c := newCafe(t)
+	v := c.visit(c.bole, 7, 86000)
+	c.payByHand(c.dawit, v, byHand("cash", 80000, ""), 201)
+	path := "/visits/" + v.String() + "/discounts"
+	for _, body := range []map[string]any{
+		{"amount_cents": 6001, "reason": "Waited long"},
+		{"percent": 10, "reason": "A regular"},
+	} {
+		if a := c.do(c.sara, "POST", path, body); a.status != 409 || a.code() != payments.CodeAlreadyPaid {
+			t.Errorf("%v: %d %s", body, a.status, a.body)
+		}
+	}
+	if n := c.count(`SELECT count(*) FROM discounts`); n != 0 {
+		t.Errorf("%d discounts saved", n)
+	}
+	if b := c.discount(c.sara, v, map[string]any{"amount_cents": 5000, "reason": "Waited long"}, 201); b.DueCents != 1000 {
+		t.Errorf("what is still due: %+v", b)
+	}
+
+	// Paying together, the group's payments count.
+	one, two := c.visit(c.bole, 8, 54000), c.visit(c.bole, 9, 32000)
+	g := c.group(c.dawit, 201, one, two)
+	c.payGroup(c.dawit, g.ID, byHand("cash", 80000, ""), 201)
+	if a := c.do(c.sara, "POST", "/visits/"+two.String()+"/discounts",
+		map[string]any{"amount_cents": 6001, "reason": "x"}); a.status != 409 || a.code() != payments.CodeAlreadyPaid {
+		t.Errorf("in a paid group: %d %s", a.status, a.body)
 	}
 }
