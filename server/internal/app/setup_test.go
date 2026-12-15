@@ -1319,6 +1319,152 @@ func TestSettingUpACafe(t *testing.T) {
 	api.ok(owner, "DELETE", "/manage/menu/items/"+macchiato, nil, 200)
 	api.ok(sara, "GET", "/manage/branches/"+bole+"/menu", nil, 200)
 
+	// --- The staff pages' stock (/manage/, docs/WEB-MENU-STOCK.md, stages 2 to 4)
+	// One list of ingredients for the cafe; the cafe's Shai takes tea and
+	// sugar, and Summit's copy follows it until Summit sets its own.
+	type manageIngredient struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Unit string `json:"unit"`
+	}
+	var cafeIngredients []manageIngredient
+	api.ok(owner, "POST", "/manage/ingredients", map[string]any{"name": "Tea leaves", "name_am": "ሻይ ቅጠል", "unit": "kg", "kind": "drink"}, 201)
+	api.ok(sara, "POST", "/manage/ingredients", map[string]any{"name": "Sugar", "unit": "g", "kind": "food"}, 201).decode(&cafeIngredients)
+	named := map[string]string{}
+	for _, g := range cafeIngredients {
+		named[g.Name] = g.ID
+	}
+	tea, sugar := named["Tea leaves"], named["Sugar"]
+	if tea == "" || sugar == "" {
+		t.Fatalf("the cafe's ingredients: %+v", cafeIngredients)
+	}
+	api.ok(owner, "PATCH", "/manage/ingredients/"+tea, map[string]any{"name": "Tea leaves", "name_am": "ሻይ ቅጠል", "unit": "g"}, 200)
+	api.ok(sara, "GET", "/manage/ingredients", nil, 200)
+	api.ok(owner, "POST", "/manage/menu/items", manageDish(cafeDrinks, "Shai", 1000), 201).decode(&cafeMenu)
+	shai := cafeMenu.AddedID
+	type manageRecipe struct {
+		Lines []struct {
+			IngredientID string `json:"ingredient_id"`
+			Quantity     int    `json:"quantity"`
+		} `json:"lines"`
+		Own bool `json:"own"`
+	}
+	line := func(id string, q int) map[string]any { return map[string]any{"ingredient_id": id, "quantity": q} }
+	recipeOf := func(lines ...map[string]any) map[string]any {
+		return map[string]any{"lines": lines, "sizes": map[string]any{}, "options": map[string]any{}}
+	}
+	api.ok(owner, "PUT", "/manage/menu/items/"+shai+"/recipe", recipeOf(line(tea, 5), line(sugar, 10)), 200)
+	var shaiRecipe manageRecipe
+	api.ok(sara, "GET", "/manage/menu/items/"+shai+"/recipe", nil, 200).decode(&shaiRecipe)
+	if len(shaiRecipe.Lines) != 2 || shaiRecipe.Own {
+		t.Errorf("the cafe's Shai: %+v", shaiRecipe)
+	}
+	api.ok(sara, "GET", "/manage/menu/ingredient-uses", nil, 200)
+	api.ok(owner, "GET", "/manage/branches/"+summit+"/menu", nil, 200).decode(&summitMenu)
+	var summitShai string
+	for _, i := range summitMenu.Items {
+		if i.Name == "Shai" {
+			summitShai = i.ID
+		}
+	}
+	summitRecipe := "/manage/branches/" + summit + "/menu/items/" + summitShai + "/recipe"
+	api.ok(owner, "GET", summitRecipe, nil, 200).decode(&shaiRecipe)
+	if len(shaiRecipe.Lines) != 2 || shaiRecipe.Own {
+		t.Errorf("Summit's Shai follows the cafe's: %+v", shaiRecipe)
+	}
+	api.ok(owner, "PUT", summitRecipe, recipeOf(line(tea, 7)), 200).decode(&shaiRecipe)
+	if len(shaiRecipe.Lines) != 1 || !shaiRecipe.Own {
+		t.Errorf("Summit's own Shai: %+v", shaiRecipe)
+	}
+	api.ok(owner, "DELETE", summitRecipe, nil, 200).decode(&shaiRecipe)
+	if len(shaiRecipe.Lines) != 2 || shaiRecipe.Own {
+		t.Errorf("Summit's Shai follows the cafe's again: %+v", shaiRecipe)
+	}
+	api.ok(owner, "GET", "/manage/branches/"+summit+"/menu/ingredient-uses", nil, 200)
+
+	// Sara writes down Bole's day: a delivery, a use, waste, a count that
+	// finds 50 g missing, tea sentStock to Summit (received there) and sugar sentStock
+	// and taken back.
+	boleStock := "/manage/branches/" + bole + "/stock"
+	stockDay := time.Now().In(time.FixedZone("EAT", 3*60*60)).Format(time.DateOnly)
+	stockLine := func(id string, amount int) map[string]any {
+		return map[string]any{"ingredient_id": id, "amount": amount}
+	}
+	api.ok(sara, "POST", boleStock+"/deliveries", map[string]any{
+		"day": stockDay, "supplier": "Merkato", "lines": []any{stockLine(tea, 1000), stockLine(sugar, 5000)},
+	}, 201)
+	api.ok(sara, "POST", boleStock+"/moves", map[string]any{"ingredient_id": tea, "kind": "used", "amount": 100}, 201)
+	api.ok(sara, "POST", boleStock+"/moves", map[string]any{"ingredient_id": sugar, "kind": "waste", "amount": 200, "reason": "spoiled"}, 201)
+	api.ok(sara, "POST", boleStock+"/counts", map[string]any{"lines": []any{stockLine(tea, 850)}}, 201)
+	type branchStock struct {
+		Items []struct {
+			IngredientID string  `json:"ingredient_id"`
+			Quantity     *int    `json:"quantity"`
+			Level        *string `json:"level"`
+		} `json:"items"`
+		Moves    []struct{ Kind string } `json:"moves"`
+		Incoming []struct{ ID string }   `json:"incoming"`
+		Outgoing []struct{ ID string }   `json:"outgoing"`
+	}
+	var sentStock branchStock
+	api.ok(sara, "POST", boleStock+"/transfers", map[string]any{"ingredient_id": tea, "amount": 200, "to": summit}, 201).decode(&sentStock)
+	if len(sentStock.Outgoing) != 1 {
+		t.Fatalf("Bole's tea sentStock: %+v", sentStock.Outgoing)
+	}
+	api.ok(owner, "POST", "/manage/branches/"+summit+"/stock/transfers/"+sentStock.Outgoing[0].ID+"/receive", nil, 200)
+	api.ok(sara, "POST", boleStock+"/transfers", map[string]any{"ingredient_id": sugar, "amount": 100, "to": summit}, 201).decode(&sentStock)
+	api.ok(sara, "DELETE", boleStock+"/transfers/"+sentStock.Outgoing[0].ID, nil, 200)
+	var boleNow branchStock
+	api.ok(sara, "GET", boleStock, nil, 200).decode(&boleNow)
+	left := map[string]int{}
+	for _, g := range boleNow.Items {
+		if g.Quantity != nil {
+			left[g.IngredientID] = *g.Quantity
+		}
+	}
+	if left[tea] != 650 || left[sugar] != 4800 || len(boleNow.Outgoing) != 0 {
+		t.Errorf("Bole's stock: tea %d, sugar %d, %d sentStock", left[tea], left[sugar], len(boleNow.Outgoing))
+	}
+	var everyBranch []struct {
+		BranchID string `json:"branch_id"`
+	}
+	api.ok(owner, "GET", "/manage/stock", nil, 200).decode(&everyBranch)
+	if len(everyBranch) < 2 {
+		t.Errorf("every branch's stock: %+v", everyBranch)
+	}
+	// Bole's night report says what went wrong with the stock today.
+	var boleNights []struct {
+		Stock struct {
+			Counted bool `json:"counted"`
+			Missing []struct {
+				IngredientID string `json:"ingredient_id"`
+				Amount       int    `json:"amount"`
+			} `json:"missing"`
+			Waste []struct {
+				Reason string `json:"reason"`
+				Amount int    `json:"amount"`
+			} `json:"waste"`
+		} `json:"stock"`
+	}
+	api.ok(sara, "GET", "/manage/night-reports?branch_id="+bole, nil, 200).decode(&boleNights)
+	// (The waiter app's count earlier found some missing too.)
+	teaMissing, spoiled := 0, 0
+	if len(boleNights) == 1 {
+		for _, m := range boleNights[0].Stock.Missing {
+			if m.IngredientID == tea {
+				teaMissing = m.Amount
+			}
+		}
+		for _, w := range boleNights[0].Stock.Waste {
+			if w.Reason == "spoiled" {
+				spoiled += w.Amount
+			}
+		}
+	}
+	if len(boleNights) != 1 || !boleNights[0].Stock.Counted || teaMissing != 50 || spoiled != 200 {
+		t.Errorf("Bole's night report's stock: %+v", boleNights)
+	}
+
 	// --- The staff pages' shifts (/manage/, docs/WEB-LIVE-REPORTS.md, stage S)
 	// Summit's standing morning: saving it is logged; reading it writes
 	// nothing. The clock that follows it is a job, which tests call directly
@@ -1701,6 +1847,7 @@ func (c *client) nobodyReaches(branch string, intruders map[string]person) {
 		"ingredient_id": `SELECT id::text FROM ingredients WHERE branch_id = $1 LIMIT 1`,
 		"payment_id":    `SELECT id::text FROM payments WHERE branch_id = $1 LIMIT 1`,
 		"pay_group_id":  `SELECT id::text FROM pay_groups WHERE branch_id = $1 LIMIT 1`,
+		"transfer_id":   `SELECT id::text FROM stock_transfers WHERE from_branch = $1 LIMIT 1`,
 	}
 	ids := map[string]string{"date": time.Now().Format(time.DateOnly)}
 	for name, query := range own {

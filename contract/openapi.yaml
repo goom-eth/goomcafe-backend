@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.25.0
+  version: 0.26.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -154,6 +154,14 @@ info:
     | Status | Code | Meaning |
     |---|---|---|
     | 409 | `day_not_ended` | The branch's day has not ended, so it has no night report yet |
+
+    The own codes of the staff pages' stock (0.26.0):
+
+    | Status | Code | Meaning |
+    |---|---|---|
+    | 409 | `menu_not_copied` | The branch serves the cafe menu as it is: saving a dish first gives it its own copy |
+    | 409 | `not_a_cafe_dish` | The dish is the branch's own, so it has no cafe recipe to follow |
+    | 409 | `transfer_done` | The stock sent was already received or taken back |
 
     The answers of a check, "already used" included, are results, not errors (point 20).
     A missing reason is `validation_failed`, like any missing field.
@@ -5496,6 +5504,8 @@ paths:
         | `ingredient.created`, `ingredient.updated` | `ingredient` | |
         | `recipe.set` | `menu_item`, `item_size` or `item_option` | A recipe was set. `details` holds its lines before and after |
         | `stock.entered` | `stock_entry` | A manager entered a delivery, a count or waste. `details` holds the kind, the note, and each line with its movement |
+        | `cafe_ingredient.created`, `cafe_ingredient.updated` | `cafe_ingredient` | The cafe's list of ingredients changed (0.26.0) |
+        | `stock_transfer.sent`, `stock_transfer.received`, `stock_transfer.returned` | `stock_transfer` | Stock sent to another branch, received there, or taken back (0.26.0) |
         | `branch.closing_time_set` | `branch` | A manager set the time the branch's day ends. `details.closing_time` holds it before and after |
         | `cash.handed_in` | `shift` | A manager entered the cash a waiter handed in at the end of a shift. `details` holds the waiter, the amount before and after, what was expected then, and the note |
       parameters:
@@ -7242,6 +7252,464 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /manage/ingredients:
+    get:
+      tags: [manage]
+      operationId: listCafeIngredients
+      summary: The cafe's ingredients
+      x-access-level: manager
+      description: |
+        One list of ingredients for the whole cafe (0.26.0, docs/WEB-MENU-STOCK.md, stage 2),
+        switched on, by name. Each branch keeps its own stock of each (`GET
+        /manage/branches/{branch_id}/stock`). `unit` is what people read and type; amounts
+        everywhere are whole numbers of its base unit: g for `kg`, ml for `l`.
+      responses:
+        "200":
+          description: The ingredients
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ManageIngredient"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [manage]
+      operationId: addCafeIngredient
+      summary: Add an ingredient to the cafe's list
+      x-access-level: manager
+      description: |
+        For every branch at once (0.26.0). Written to the audit log
+        (`cafe_ingredient.created`).
+
+        | Status | Code | When |
+        |---|---|---|
+        | 409 | `name_taken` | The cafe has an ingredient of this name. Capital and small letters are the same |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageIngredientCreate"
+      responses:
+        "201":
+          description: Added; the cafe's ingredients
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ManageIngredient"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/ingredients/{ingredient_id}:
+    parameters:
+      - $ref: "#/components/parameters/IngredientID"
+    patch:
+      tags: [manage]
+      operationId: changeCafeIngredient
+      summary: Rename an ingredient, or change its unit, for every branch
+      x-access-level: manager
+      description: |
+        The names and the unit, all three sent (0.26.0). Every branch's row of it takes the
+        names (the waiter app's lists show them). `g` and `kg`, or `ml` and `l`, swap at any
+        time; another unit only while no branch counted it and no recipe uses it. Written to
+        the audit log (`cafe_ingredient.updated`).
+
+        | Status | Code | When |
+        |---|---|---|
+        | 409 | `name_taken` | Another ingredient has this name |
+        | 409 | `ingredient_in_use` | A branch counted it or a recipe uses it, and the base unit would change |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageIngredientUpdate"
+      responses:
+        "200":
+          description: Changed; the cafe's ingredients
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ManageIngredient"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/menu/ingredient-uses:
+    get:
+      tags: [manage]
+      operationId: listCafeIngredientUses
+      summary: Which dishes of the cafe menu use each ingredient
+      x-access-level: manager
+      description: |
+        By the cafe's recipes (0.26.0). An ingredient no recipe uses is not listed.
+      responses:
+        "200":
+          description: The uses
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ManageIngredientUse"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/menu/ingredient-uses:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: listBranchIngredientUses
+      summary: Which dishes of a branch's menu use each ingredient
+      x-access-level: manager
+      description: |
+        By the recipes the branch's dishes use (0.26.0): its own, or the cafe's it follows. A
+        branch that has no menu of its own yet shows the cafe's. Another manager's branch
+        answers 404 `not_found`.
+      responses:
+        "200":
+          description: The uses
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ManageIngredientUse"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/menu/items/{item_id}/recipe:
+    parameters:
+      - $ref: "#/components/parameters/ItemID"
+    get:
+      tags: [manage]
+      operationId: getCafeRecipe
+      summary: A cafe dish's recipe
+      x-access-level: manager
+      description: |
+        The lines of the dish, of each size (in place of the dish's, when it has any) and of
+        each option (on top), with the cafe's ingredients (0.26.0). `own` is always false.
+      responses:
+        "200":
+          description: The recipe
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageRecipe"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [manage]
+      operationId: setCafeRecipe
+      summary: Set a cafe dish's recipe, for every branch that follows it
+      x-access-level: owner
+      description: |
+        The whole recipe (0.26.0). `sizes` and `options` are keyed by the dish's sizes and
+        options; a list left out, or empty, has no lines. Each branch's copy of the dish that
+        follows the cafe's recipe takes it at once, with the branch's own stock of each
+        ingredient (a size or option the branch does not serve is left out). Orders take
+        stock by it from then on; what orders took before stays. A line is from 1 to 1000000
+        of the ingredient's base unit; only an option's may be below zero ("no onion" gives
+        the onion back). Written to the audit log (`recipe.set`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageRecipeSet"
+      responses:
+        "200":
+          description: Set; the recipe
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageRecipe"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/menu/items/{item_id}/recipe:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/ItemID"
+    get:
+      tags: [manage]
+      operationId: getBranchRecipe
+      summary: A branch dish's recipe
+      x-access-level: manager
+      description: |
+        The recipe the branch's dish uses (0.26.0): the cafe's (`own` false), or the branch's
+        own (`own` true; always for a dish only the branch serves). `item_id` is the dish's ID
+        on the branch's menu, or the cafe dish's it copies; sizes and options are the branch's.
+        A branch that has no menu of its own yet shows the cafe's. Another manager's branch
+        answers 404 `not_found`.
+      responses:
+        "200":
+          description: The recipe
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageRecipe"
+        default:
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [manage]
+      operationId: setBranchRecipe
+      summary: Set the branch's own recipe of a dish
+      x-access-level: manager
+      description: |
+        As `PUT /manage/menu/items/{item_id}/recipe`, for this branch only (0.26.0): the dish
+        no longer follows the cafe's recipe. `sizes` and `options` may be keyed by the branch's
+        sizes and options or by the cafe's they copy. Written to the audit log (`recipe.set`).
+
+        | Status | Code | When |
+        |---|---|---|
+        | 409 | `menu_not_copied` | The branch serves the cafe menu as it is: saving the dish first gives it its own copy |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageRecipeSet"
+      responses:
+        "200":
+          description: Set; the recipe
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageRecipe"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [manage]
+      operationId: followCafeRecipe
+      summary: Follow the cafe's recipe of a dish again
+      x-access-level: manager
+      description: |
+        The branch's own recipe of a cafe dish is dropped and the cafe's taken again (0.26.0).
+        Written to the audit log (`recipe.set`).
+
+        | Status | Code | When |
+        |---|---|---|
+        | 409 | `not_a_cafe_dish` | The dish is the branch's own: it has no cafe recipe |
+      responses:
+        "200":
+          description: The recipe the dish now uses
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageRecipe"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/stock:
+    get:
+      tags: [manage]
+      operationId: listCafeStock
+      summary: Every branch's stock
+      x-access-level: owner
+      description: |
+        Each branch switched on with its lines, as `GET /manage/branches/{branch_id}/stock`
+        gives them (0.26.0), for All branches on the Stock page.
+      parameters:
+        - $ref: "#/components/parameters/StockDay"
+      responses:
+        "200":
+          description: The branches' stock
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ManageBranchStockLines"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/stock:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [manage]
+      operationId: getBranchStock
+      summary: A branch's stock, a day's use and its history
+      x-access-level: manager
+      description: |
+        Quantities only: stock has no money (0.26.0, docs/WEB-MENU-STOCK.md, stage 3). Every
+        ingredient of the cafe, how much the branch has now (null when it never recorded it:
+        unknown, not zero) and its level: `out` at zero or below, `low` at its warning level
+        (set in the waiter app) or when it lasts less than 2 days of the last 7 days' use
+        (orders and uses written down). `used` is what the day's confirmed orders took by
+        their recipes, sold less cancelled; `used_by_dish` the same by dish. `moves` are the
+        branch's movements of the 30 days that end with the day, newest first; `incoming` and
+        `outgoing` the transfers not yet received or taken back. Days are the cafe's, midnight
+        to midnight. Another manager's branch answers 404 `not_found`.
+      parameters:
+        - $ref: "#/components/parameters/StockDay"
+      responses:
+        "200":
+          description: The branch's stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageBranchStock"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/stock/moves:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    post:
+      tags: [manage]
+      operationId: addStockMove
+      summary: Write down a delivery, a count, a use or waste of one ingredient
+      x-access-level: manager
+      description: |
+        One line (0.26.0). `delivered` adds the amount, `used` and `waste` take it off (waste
+        with its `reason`, and a `note` for `other`), `counted` is what is really there: the
+        difference is written, "6 missing". The branch's first entry of an ingredient starts
+        its stock. Written to the audit log (`stock.entered`). The answer is the branch's
+        stock of today.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageStockMoveCreate"
+      responses:
+        "201":
+          description: Written; the branch's stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageBranchStock"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/stock/deliveries:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    post:
+      tags: [manage]
+      operationId: addStockDelivery
+      summary: Write down a delivery of several ingredients
+      x-access-level: manager
+      description: |
+        With the day it came (today or up to 30 days back) and its supplier, which may be
+        left empty (0.26.0). Written to the audit log (`stock.entered`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageStockDelivery"
+      responses:
+        "201":
+          description: Written; the branch's stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageBranchStock"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/stock/counts:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    post:
+      tags: [manage]
+      operationId: addStockCount
+      summary: Write down what is really there, for several ingredients
+      x-access-level: manager
+      description: |
+        Each line is what was counted (0.26.0); the difference from the stock is written.
+        Written to the audit log (`stock.entered`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageStockCount"
+      responses:
+        "201":
+          description: Written; the branch's stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageBranchStock"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/stock/transfers:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    post:
+      tags: [manage]
+      operationId: sendStock
+      summary: Send stock to another branch
+      x-access-level: manager
+      description: |
+        It leaves this branch at once (a `sent` move) and reaches the other when it says it
+        arrived (0.26.0, docs/WEB-MENU-STOCK.md, stage 4). Until then this branch may take it
+        back. Written to the audit log (`stock_transfer.sent`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManageTransferCreate"
+      responses:
+        "201":
+          description: Sent; this branch's stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageBranchStock"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/stock/transfers/{transfer_id}/receive:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/TransferID"
+    post:
+      tags: [manage]
+      operationId: receiveStock
+      summary: Say that stock sent to this branch arrived
+      x-access-level: manager
+      description: |
+        The branch of the address is the receiver (0.26.0): the amount is added to its stock
+        (a `received` move). Written to the audit log (`stock_transfer.received`).
+
+        | Status | Code | When |
+        |---|---|---|
+        | 409 | `transfer_done` | It was already received or taken back |
+      responses:
+        "200":
+          description: Received; this branch's stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageBranchStock"
+        default:
+          $ref: "#/components/responses/Error"
+  /manage/branches/{branch_id}/stock/transfers/{transfer_id}:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+      - $ref: "#/components/parameters/TransferID"
+    delete:
+      tags: [manage]
+      operationId: takeBackStock
+      summary: Take back stock sent and not received
+      x-access-level: manager
+      description: |
+        The branch of the address is the sender (0.26.0): the amount comes back to its stock
+        (a `returned` move). Written to the audit log (`stock_transfer.returned`).
+
+        | Status | Code | When |
+        |---|---|---|
+        | 409 | `transfer_done` | It was already received or taken back |
+      responses:
+        "200":
+          description: Taken back; this branch's stock
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManageBranchStock"
+        default:
+          $ref: "#/components/responses/Error"
 components:
   securitySchemes:
     bearerAuth:
@@ -7352,6 +7820,18 @@ components:
         format: uuid
     OptionID:
       name: option_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    StockDay:
+      name: day
+      in: query
+      description: The day of `used` and `used_by_dish`, and the last of `moves`. Left out, today.
+      schema: {type: string, format: date}
+    TransferID:
+      name: transfer_id
       in: path
       required: true
       schema:
@@ -12777,8 +13257,12 @@ components:
     ManageNightReport:
       type: object
       additionalProperties: false
-      required: [branch_id, date, closed_at, due, rounding, payments, left_unpaid, third_calls, open_tables, orders, ratings]
+      required: [branch_id, date, closed_at, due, rounding, payments, left_unpaid, third_calls, open_tables, orders, ratings, stock]
       properties:
+        stock:
+          description: The day's stock problems (0.26.0)
+          allOf:
+            - $ref: "#/components/schemas/ManageNightStock"
         branch_id: {type: string, format: uuid}
         date: {type: string, format: date}
         closed_at:
@@ -13352,6 +13836,426 @@ components:
                 format: uuid
               left:
                 type: integer
+    ManageIngredient:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am, unit, kind]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        name_am: {type: string, nullable: true}
+        unit:
+          $ref: "#/components/schemas/ManageIngredientUnit"
+        kind:
+          $ref: "#/components/schemas/ManageIngredientKind"
+    ManageIngredientUnit:
+      type: string
+      enum: [g, kg, ml, l, piece, bottle]
+      description: |
+        What people read and type. Amounts are whole numbers of the base unit: g for `kg`, ml
+        for `l`.
+    ManageIngredientKind:
+      type: string
+      enum: [food, drink]
+      description: The list it is in on the Stock page
+    ManageIngredientCreate:
+      type: object
+      additionalProperties: false
+      required: [name, unit, kind]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        name_am: {type: string, maxLength: 100, nullable: true}
+        unit:
+          $ref: "#/components/schemas/ManageIngredientUnit"
+        kind:
+          $ref: "#/components/schemas/ManageIngredientKind"
+    ManageIngredientUpdate:
+      type: object
+      additionalProperties: false
+      required: [name, unit]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        name_am: {type: string, maxLength: 100, nullable: true}
+        unit:
+          $ref: "#/components/schemas/ManageIngredientUnit"
+    ManageIngredientUse:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, items]
+      properties:
+        ingredient_id: {type: string, format: uuid}
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageUsedDish"
+    ManageUsedDish:
+      type: object
+      additionalProperties: false
+      required: [id, name, name_am]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        name_am: {type: string, description: Empty when it has no Amharic name}
+    ManageRecipeLine:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, quantity]
+      properties:
+        ingredient_id:
+          type: string
+          format: uuid
+          description: The cafe's ingredient
+        quantity:
+          type: integer
+          format: int64
+          minimum: -1000000
+          maximum: 1000000
+          description: What one portion uses, in the base unit; below zero only on an option
+    ManageRecipeLines:
+      type: array
+      maxItems: 50
+      items:
+        $ref: "#/components/schemas/ManageRecipeLine"
+    ManageRecipeSet:
+      type: object
+      additionalProperties: false
+      required: [lines, sizes, options]
+      properties:
+        lines:
+          $ref: "#/components/schemas/ManageRecipeLines"
+        sizes:
+          type: object
+          description: By size ID; a size with no lines uses the dish's
+          additionalProperties:
+            $ref: "#/components/schemas/ManageRecipeLines"
+        options:
+          type: object
+          description: By option ID; added on top
+          additionalProperties:
+            $ref: "#/components/schemas/ManageRecipeLines"
+    ManageRecipe:
+      type: object
+      additionalProperties: false
+      required: [lines, sizes, options, own]
+      properties:
+        lines:
+          $ref: "#/components/schemas/ManageRecipeLines"
+        sizes:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ManageRecipeLines"
+        options:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ManageRecipeLines"
+        own:
+          type: boolean
+          description: The branch's own, not the cafe's. Always false on the cafe menu
+    ManageStockLine:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, quantity, level, used]
+      properties:
+        ingredient_id: {type: string, format: uuid}
+        quantity:
+          type: integer
+          format: int64
+          nullable: true
+          description: What is there now, in the base unit; null when the branch never recorded it
+        level:
+          type: string
+          nullable: true
+          enum: [ok, low, out]
+          description: Null when the branch never recorded it
+        used:
+          type: integer
+          format: int64
+          description: What the day's confirmed orders took, sold less cancelled
+    ManageBranchStockLines:
+      type: object
+      additionalProperties: false
+      required: [branch_id, items]
+      properties:
+        branch_id: {type: string, format: uuid}
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageStockLine"
+    ManageDishUse:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, dish_id, name, name_am, portions, amount, order_codes]
+      properties:
+        ingredient_id: {type: string, format: uuid}
+        dish_id:
+          type: string
+          format: uuid
+          description: The dish on the branch's menu
+        name: {type: string, description: The dish's name when it was ordered}
+        name_am: {type: string}
+        portions:
+          type: integer
+          format: int64
+          description: Ordered, less cancelled
+        amount:
+          type: integer
+          format: int64
+          description: What they took, in the base unit
+        order_codes:
+          type: array
+          items: {type: string}
+    ManageStockMoveKind:
+      type: string
+      enum: [delivered, counted, used, waste, sold, cancelled, sent, received, returned]
+    ManageWasteReason:
+      type: string
+      enum: [spoiled, expired, dropped, other]
+    ManageStockMove:
+      type: object
+      additionalProperties: false
+      required: [id, ingredient_id, kind, amount, first, at, by, other_branch, supplier, day, reason, note, order, dish]
+      properties:
+        id: {type: string, format: uuid}
+        ingredient_id: {type: string, format: uuid}
+        kind:
+          $ref: "#/components/schemas/ManageStockMoveKind"
+        amount:
+          type: integer
+          format: int64
+          description: What it changed in the branch's stock, in the base unit; below zero took some away
+        first:
+          type: boolean
+          description: A count of an ingredient the branch never recorded before, so nothing was missing
+        at: {type: string, format: date-time}
+        by: {type: string, description: "Who wrote it, or confirmed the order"}
+        other_branch:
+          type: string
+          format: uuid
+          nullable: true
+          description: The other branch of a transfer
+        supplier: {type: string, nullable: true}
+        day:
+          type: string
+          format: date
+          nullable: true
+          description: The day a delivery came
+        reason:
+          type: string
+          nullable: true
+          enum: [spoiled, expired, dropped, other]
+          description: Waste only; `other` for waste entered in the waiter app, whose words are the note
+        note: {type: string, nullable: true}
+        order:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [id, code]
+          description: sold and cancelled
+          properties:
+            id: {type: string, format: uuid}
+            code: {type: string}
+        dish:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [id, name, name_am, portions]
+          description: sold and cancelled
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: string}
+            name_am: {type: string}
+            portions: {type: integer}
+    ManageTransfer:
+      type: object
+      additionalProperties: false
+      required: [id, from, to, ingredient_id, amount, at]
+      properties:
+        id: {type: string, format: uuid}
+        from: {type: string, format: uuid}
+        to: {type: string, format: uuid}
+        ingredient_id: {type: string, format: uuid}
+        amount: {type: integer, format: int64}
+        at: {type: string, format: date-time}
+    ManageBranchStock:
+      type: object
+      additionalProperties: false
+      required: [day, items, used_by_dish, moves, incoming, outgoing]
+      properties:
+        day: {type: string, format: date}
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageStockLine"
+        used_by_dish:
+          type: array
+          description: The most first
+          items:
+            $ref: "#/components/schemas/ManageDishUse"
+        moves:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageStockMove"
+        incoming:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageTransfer"
+        outgoing:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageTransfer"
+    ManageStockMoveCreate:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, kind, amount]
+      properties:
+        ingredient_id: {type: string, format: uuid}
+        kind:
+          type: string
+          enum: [delivered, counted, used, waste]
+        amount:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+          description: In the base unit; 0 only for a count
+        reason:
+          $ref: "#/components/schemas/ManageWasteReason"
+        note: {type: string, maxLength: 140, nullable: true}
+    ManageStockLineSet:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, amount]
+      properties:
+        ingredient_id: {type: string, format: uuid}
+        amount:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 100000000
+    ManageStockDelivery:
+      type: object
+      additionalProperties: false
+      required: [day, lines]
+      properties:
+        day: {type: string, format: date}
+        supplier: {type: string, maxLength: 100, nullable: true}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ManageStockLineSet"
+    ManageStockCount:
+      type: object
+      additionalProperties: false
+      required: [lines]
+      properties:
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ManageStockLineSet"
+    ManageTransferCreate:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, amount, to]
+      properties:
+        ingredient_id: {type: string, format: uuid}
+        amount: {type: integer, format: int64, minimum: 1, maximum: 100000000}
+        to: {type: string, format: uuid, description: The receiving branch}
+    ManageNightStockItem:
+      type: object
+      additionalProperties: false
+      required: [ingredient_id, name, name_am, unit, kind]
+      properties:
+        ingredient_id: {type: string, format: uuid}
+        name: {type: string}
+        name_am: {type: string}
+        unit:
+          $ref: "#/components/schemas/ManageIngredientUnit"
+        kind:
+          $ref: "#/components/schemas/ManageIngredientKind"
+    ManageNightStock:
+      type: object
+      additionalProperties: false
+      required: [counted, missing, waste, sold_out, buy]
+      description: |
+        Only what went wrong in the day, from what people entered and the stock levels
+        (0.26.0). Amounts in the base unit.
+      properties:
+        counted: {type: boolean, description: Someone counted stock this day}
+        missing:
+          type: array
+          description: Counts that found less than there should have been
+          items:
+            type: object
+            additionalProperties: false
+            required: [ingredient_id, name, name_am, unit, kind, amount]
+            properties:
+              ingredient_id: {type: string, format: uuid}
+              name: {type: string}
+              name_am: {type: string}
+              unit: {$ref: "#/components/schemas/ManageIngredientUnit"}
+              kind: {$ref: "#/components/schemas/ManageIngredientKind"}
+              amount: {type: integer, format: int64}
+        waste:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [ingredient_id, name, name_am, unit, kind, amount, reason, note]
+            properties:
+              ingredient_id: {type: string, format: uuid}
+              name: {type: string}
+              name_am: {type: string}
+              unit: {$ref: "#/components/schemas/ManageIngredientUnit"}
+              kind: {$ref: "#/components/schemas/ManageIngredientKind"}
+              amount: {type: integer, format: int64}
+              reason: {$ref: "#/components/schemas/ManageWasteReason"}
+              note: {type: string, nullable: true}
+        sold_out:
+          type: array
+          description: A dish a person marked sold out while an ingredient it takes was low or out
+          items:
+            type: object
+            additionalProperties: false
+            required: [at, item, ingredient, level]
+            properties:
+              at: {type: string, format: date-time}
+              item:
+                type: object
+                additionalProperties: false
+                required: [name, name_am]
+                properties:
+                  name: {type: string}
+                  name_am: {type: string}
+              ingredient:
+                $ref: "#/components/schemas/ManageNightStockItem"
+              level:
+                type: string
+                enum: [low, out]
+        buy:
+          type: array
+          description: Low or out when the day ended (now, for today), out first
+          items:
+            type: object
+            additionalProperties: false
+            required: [ingredient_id, name, name_am, unit, kind, level, left, days_left]
+            properties:
+              ingredient_id: {type: string, format: uuid}
+              name: {type: string}
+              name_am: {type: string}
+              unit: {$ref: "#/components/schemas/ManageIngredientUnit"}
+              kind: {$ref: "#/components/schemas/ManageIngredientKind"}
+              level:
+                type: string
+                enum: [low, out]
+              left: {type: integer, format: int64}
+              days_left:
+                type: number
+                nullable: true
+                description: How long it lasts at the last 7 days' use, to a tenth; null with no use
     ManageShortIngredient:
       type: object
       additionalProperties: false

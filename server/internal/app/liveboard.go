@@ -16,6 +16,7 @@ import (
 	"goomcafe.et/server/internal/platform/apierr"
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/reports"
+	"goomcafe.et/server/internal/stock"
 	"goomcafe.et/server/internal/system"
 )
 
@@ -148,4 +149,12 @@ func (a *App) presence(ctx context.Context, staff, branch uuid.UUID, online bool
 	if err != nil && ctx.Err() == nil {
 		a.log.Warn("live board: a waiter's presence was not recorded", "err", err)
 	}
+}
+
+// liveStock gives the night reports the day's stock problems, as package
+// stock works them out.
+type liveStock struct{ s *stock.Stock }
+
+func (l liveStock) NightStock(ctx context.Context, tx db.Tx, branch uuid.UUID, from, until time.Time) (any, error) {
+	return l.s.NightStockOf(ctx, tx, branch, from, until)
 }

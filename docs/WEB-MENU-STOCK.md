@@ -13,10 +13,10 @@ Built in stages, each with its contract first:
 | Stage | What | Status |
 |---|---|---|
 | 1 | One cafe menu, each branch's changes to it; the dish's description, fasting, diet tags, Popular, one or many options | contract written |
-| 2 | One list of ingredients for the cafe; the cafe's recipe of a dish, and a branch's own | to write |
-| 3 | The stock as the pages show it: deliveries (day, supplier), counts, use and waste with a reason, Low from the last 7 days' use, what each dish used | to write |
-| 4 | Sending stock to another branch: it leaves at once, arrives when the other branch says so | to write |
-| 5 | The pages switched to these endpoints and tried against a test server | — |
+| 2 | One list of ingredients for the cafe; the cafe's recipe of a dish, and a branch's own | built (0.26.0) |
+| 3 | The stock as the pages show it: deliveries (day, supplier), counts, use and waste with a reason, Low from the last 7 days' use, what each dish used | built (0.26.0) |
+| 4 | Sending stock to another branch: it leaves at once, arrives when the other branch says so | built (0.26.0) |
+| 5 | The pages switched to these endpoints and tried against a test server | done |
 
 ## Stage 1: the menu
 
@@ -67,3 +67,38 @@ Built in stages, each with its contract first:
 | Read the cafe menu | the owner and every manager |
 | Change the cafe menu and its categories | the owner |
 | Read and change a branch's menu | the owner, and that branch's manager |
+
+## Stages 2 to 4: the stock (contract 0.26.0, as built)
+
+Migration 00039, package `stock` (`manage_*.go`).
+
+- **One list of ingredients for the cafe** (`cafe_ingredients`): name, Amharic name, the unit
+  people read and type (`g`, `kg`, `ml`, `l`, `piece`, `bottle`) and food or drink. Each
+  branch keeps its own row (`ingredients`), with its stock, its movements and the waiter app's
+  warning level, linked to the cafe's. Amounts are whole numbers of the base unit (g for kg,
+  ml for l), so g and kg, or ml and l, swap at any time; another unit only while nothing
+  counts or uses it. Renaming renames every branch's row. Every row that existed became a
+  cafe ingredient (one per name and unit), and the waiter app's `POST
+  /branches/{branch_id}/ingredients` links the row it makes to the cafe's of its name.
+- **Unknown is not zero.** A row the pages make, for a branch that never recorded the
+  ingredient (a recipe or a transfer needs one), is not counted (`recorded` false) until its
+  first movement: the pages show no quantity, and the waiter app's levels and warnings skip
+  it. Every row that existed stays counted, as before.
+- **Recipes.** The cafe dish has its own (`cafe_recipe_lines`). A branch's copy follows it:
+  the lines are written into the copy's `recipe_lines`, with the branch's rows, sizes and
+  options (matched by `source_id`), after every change of the cafe's recipe and of the menu
+  (package menus calls `FollowRecipes` through package app). A branch that sets its own
+  (`menu_items.own_recipe`) stops following until it asks to follow again. Orders take stock
+  by the copy's lines, as they always did.
+- **Levels.** Out at zero or below; low at the waiter app's warning level, or when what is
+  left lasts less than 2 days of the last 7 days' use (orders and uses written down). The
+  staff pages' menu warns by the same rule, by cafe ingredient.
+- **Moves.** New kinds: `used` (written down), `sent`, `received`, `returned`. A delivery
+  keeps its day and supplier, waste its reason (waste entered in the waiter app reads as
+  `other`, its words the note). Sold and cancelled moves keep how many portions, for "Tibs ×
+  3"; older ones read the order line's quantity.
+- **Transfers** (`stock_transfers`): sent leaves the sender at once; the receiver says it
+  arrived, or the sender takes it back. Each step is a move and an audit entry.
+- **The night report's stock** (`ManageNightStock`): counts that found some missing, waste
+  with its reason, dishes marked sold out while an ingredient they take was low or out (from
+  the audit log), and what is low or out when the day ended.

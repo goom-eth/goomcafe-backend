@@ -89,6 +89,7 @@ type Board struct {
 	forward Forward
 	recheck Recheck
 	days    Calendar
+	stock   NightStocks
 }
 
 // New returns the board. A nil clock means the real one.
@@ -97,6 +98,12 @@ func New(database *db.DB, hub *events.Hub, c clock.Clock, money Money, orders Or
 		c = clock.System()
 	}
 	return &Board{db: database, hub: hub, clock: c, money: money, orders: orders, rota: rota, forward: forward, recheck: recheck, days: days}
+}
+
+// WithStock gives the night reports their stock part.
+func (b *Board) WithStock(s NightStocks) *Board {
+	b.stock = s
+	return b
 }
 
 // Register adds the board's routes. stream is the group with no time limit,

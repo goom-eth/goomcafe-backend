@@ -395,6 +395,16 @@ func (fakeStock) MenuFacts(_ context.Context, _ db.Tx, _ uuid.UUID, dishes []men
 	return out, nil
 }
 
+func (fakeStock) CafeRecipes(_ context.Context, _ db.Tx, items []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	for _, id := range items {
+		out[id] = true
+	}
+	return out, nil
+}
+
+func (fakeStock) FollowRecipes(context.Context, db.Tx, *uuid.UUID) error { return nil }
+
 func TestManageShowsTheStock(t *testing.T) {
 	c := newCafe(t)
 	c.stock = fakeStock{}

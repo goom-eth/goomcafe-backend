@@ -143,9 +143,9 @@ the orders and payments as Live and Orders do. A branch's days come from package
 (`Reports.Days`, through `app`), so a report's day is the one the kept night report has.
 `from` and `to` default to today and span at most 92 days; the owner's list is every branch
 switched on. The audit log is paged by the log's own order (`before` is an entry's number), and
-`count` and `all` cover the whole period. **Not built yet: the stock part of a report**
-(`stock`, from `stock_movements`); the reports are sent without it, and the pages show no stock
-problems until it is.
+`count` and `all` cover the whole period. **The stock part of a report** (`stock`,
+`ManageNightStock`) came with the staff pages' stock (contract 0.26.0, `docs/WEB-MENU-STOCK.md`):
+package stock works it out for the day, through package app.
 
 ## Decisions (approved)
 

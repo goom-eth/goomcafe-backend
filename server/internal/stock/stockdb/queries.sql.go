@@ -10,7 +10,67 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const activeBranch = `-- name: ActiveBranch :one
+SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND active) AS active
+`
+
+func (q *Queries) ActiveBranch(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, activeBranch, id)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}
+
+const activeBranches = `-- name: ActiveBranches :many
+SELECT id FROM branches WHERE active ORDER BY name, id
+`
+
+func (q *Queries) ActiveBranches(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, activeBranches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const addCafeRecipeLine = `-- name: AddCafeRecipeLine :exec
+INSERT INTO cafe_recipe_lines (item_id, size_id, option_id, ingredient_id, amount)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type AddCafeRecipeLineParams struct {
+	ItemID       uuid.UUID
+	SizeID       *uuid.UUID
+	OptionID     *uuid.UUID
+	IngredientID uuid.UUID
+	Amount       int64
+}
+
+func (q *Queries) AddCafeRecipeLine(ctx context.Context, arg AddCafeRecipeLineParams) error {
+	_, err := q.db.Exec(ctx, addCafeRecipeLine,
+		arg.ItemID,
+		arg.SizeID,
+		arg.OptionID,
+		arg.IngredientID,
+		arg.Amount,
+	)
+	return err
+}
 
 const addEntry = `-- name: AddEntry :one
 INSERT INTO stock_entries (branch_id, kind, note, staff_id, at)
@@ -82,12 +142,47 @@ func (q *Queries) AddLines(ctx context.Context, arg AddLinesParams) error {
 	return err
 }
 
+const addManageEntry = `-- name: AddManageEntry :one
+INSERT INTO stock_entries (branch_id, kind, note, staff_id, at, reason, supplier, day)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id
+`
+
+type AddManageEntryParams struct {
+	BranchID uuid.UUID
+	Kind     string
+	Note     *string
+	StaffID  uuid.UUID
+	At       time.Time
+	Reason   *string
+	Supplier *string
+	Day      pgtype.Date
+}
+
+func (q *Queries) AddManageEntry(ctx context.Context, arg AddManageEntryParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, addManageEntry,
+		arg.BranchID,
+		arg.Kind,
+		arg.Note,
+		arg.StaffID,
+		arg.At,
+		arg.Reason,
+		arg.Supplier,
+		arg.Day,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const addMovement = `-- name: AddMovement :one
-INSERT INTO stock_movements (branch_id, ingredient_id, kind, amount, counted, order_item_id, entry_id, note, staff_id, at)
+INSERT INTO stock_movements (branch_id, ingredient_id, kind, amount, counted, order_item_id, entry_id, note, staff_id, at,
+                             transfer_id, portions)
 SELECT g.branch_id, g.id, $1::text, $2::bigint, $3::bigint, $4::uuid,
-       $5::uuid, $6::text, $7::uuid, $8::timestamptz
+       $5::uuid, $6::text, $7::uuid, $8::timestamptz,
+       $9::uuid, $10::integer
 FROM ingredients g
-WHERE g.id = $9::uuid
+WHERE g.id = $11::uuid
 RETURNING id, ingredient_id, kind, amount, counted, order_item_id, entry_id, note, staff_id, at
 `
 
@@ -100,6 +195,8 @@ type AddMovementParams struct {
 	Note         *string
 	StaffID      uuid.UUID
 	At           time.Time
+	TransferID   *uuid.UUID
+	Portions     *int32
 	IngredientID uuid.UUID
 }
 
@@ -128,6 +225,8 @@ func (q *Queries) AddMovement(ctx context.Context, arg AddMovementParams) (AddMo
 		arg.Note,
 		arg.StaffID,
 		arg.At,
+		arg.TransferID,
+		arg.Portions,
 		arg.IngredientID,
 	)
 	var i AddMovementRow
@@ -146,6 +245,109 @@ func (q *Queries) AddMovement(ctx context.Context, arg AddMovementParams) (AddMo
 	return i, err
 }
 
+const addRecipeLine = `-- name: AddRecipeLine :exec
+INSERT INTO recipe_lines (branch_id, menu_id, item_id, size_id, option_id, ingredient_id, amount)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+`
+
+type AddRecipeLineParams struct {
+	BranchID     uuid.UUID
+	MenuID       uuid.UUID
+	ItemID       uuid.UUID
+	SizeID       *uuid.UUID
+	OptionID     *uuid.UUID
+	IngredientID uuid.UUID
+	Amount       int64
+}
+
+func (q *Queries) AddRecipeLine(ctx context.Context, arg AddRecipeLineParams) error {
+	_, err := q.db.Exec(ctx, addRecipeLine,
+		arg.BranchID,
+		arg.MenuID,
+		arg.ItemID,
+		arg.SizeID,
+		arg.OptionID,
+		arg.IngredientID,
+		arg.Amount,
+	)
+	return err
+}
+
+const addTransfer = `-- name: AddTransfer :one
+INSERT INTO stock_transfers (from_branch, to_branch, ingredient_id, amount, sent_by, sent_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id
+`
+
+type AddTransferParams struct {
+	FromBranch   uuid.UUID
+	ToBranch     uuid.UUID
+	IngredientID uuid.UUID
+	Amount       int64
+	SentBy       uuid.UUID
+	SentAt       time.Time
+}
+
+func (q *Queries) AddTransfer(ctx context.Context, arg AddTransferParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, addTransfer,
+		arg.FromBranch,
+		arg.ToBranch,
+		arg.IngredientID,
+		arg.Amount,
+		arg.SentBy,
+		arg.SentAt,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const branchAnyMenu = `-- name: BranchAnyMenu :one
+SELECT EXISTS (SELECT 1 FROM menus WHERE branch_id = $1 AND active) AS has
+`
+
+// Whether the branch serves a menu switched on, a copy of the cafe menu or not.
+func (q *Queries) BranchAnyMenu(ctx context.Context, branchID *uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, branchAnyMenu, branchID)
+	var has bool
+	err := row.Scan(&has)
+	return has, err
+}
+
+const branchDish = `-- name: BranchDish :one
+SELECT i.id, i.source_id, i.own_recipe, i.menu_id
+FROM menu_items i JOIN menus m ON m.id = i.menu_id
+WHERE m.branch_id = $1 AND m.active AND i.active AND (i.id = $2 OR i.source_id = $2)
+ORDER BY (i.id = $2) DESC
+LIMIT 1
+`
+
+type BranchDishParams struct {
+	BranchID *uuid.UUID
+	ID       uuid.UUID
+}
+
+type BranchDishRow struct {
+	ID        uuid.UUID
+	SourceID  *uuid.UUID
+	OwnRecipe bool
+	MenuID    uuid.UUID
+}
+
+// A dish of the branch's menu switched on, by its own ID or, for a copy, by
+// the cafe dish's it copies.
+func (q *Queries) BranchDish(ctx context.Context, arg BranchDishParams) (BranchDishRow, error) {
+	row := q.db.QueryRow(ctx, branchDish, arg.BranchID, arg.ID)
+	var i BranchDishRow
+	err := row.Scan(
+		&i.ID,
+		&i.SourceID,
+		&i.OwnRecipe,
+		&i.MenuID,
+	)
+	return i, err
+}
+
 const branchExists = `-- name: BranchExists :one
 
 SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1)
@@ -159,6 +361,382 @@ func (q *Queries) BranchExists(ctx context.Context, id uuid.UUID) (bool, error) 
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const branchMenu = `-- name: BranchMenu :one
+SELECT m.id
+FROM menus m JOIN menus c ON c.id = m.source_menu_id AND c.cafe_menu
+WHERE m.branch_id = $1 AND m.active
+`
+
+// The branch's copy of the cafe menu, switched on.
+func (q *Queries) BranchMenu(ctx context.Context, branchID *uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, branchMenu, branchID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const branchName = `-- name: BranchName :one
+SELECT name FROM branches WHERE id = $1
+`
+
+func (q *Queries) BranchName(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, branchName, id)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
+const branchRecipe = `-- name: BranchRecipe :many
+SELECT l.id, l.size_id, l.option_id, l.ingredient_id, i.cafe_ingredient_id, l.amount
+FROM recipe_lines l JOIN ingredients i ON i.id = l.ingredient_id
+WHERE l.item_id = $1
+`
+
+type BranchRecipeRow struct {
+	ID               uuid.UUID
+	SizeID           *uuid.UUID
+	OptionID         *uuid.UUID
+	IngredientID     uuid.UUID
+	CafeIngredientID uuid.UUID
+	Amount           int64
+}
+
+// A branch item's recipe lines, with the cafe ingredient of each.
+func (q *Queries) BranchRecipe(ctx context.Context, itemID uuid.UUID) ([]BranchRecipeRow, error) {
+	rows, err := q.db.Query(ctx, branchRecipe, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BranchRecipeRow{}
+	for rows.Next() {
+		var i BranchRecipeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SizeID,
+			&i.OptionID,
+			&i.IngredientID,
+			&i.CafeIngredientID,
+			&i.Amount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const branchRow = `-- name: BranchRow :one
+SELECT id FROM ingredients
+WHERE branch_id = $1 AND cafe_ingredient_id = $2 AND active
+`
+
+type BranchRowParams struct {
+	BranchID         uuid.UUID
+	CafeIngredientID uuid.UUID
+}
+
+// A branch's row of a cafe ingredient, switched on.
+func (q *Queries) BranchRow(ctx context.Context, arg BranchRowParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, branchRow, arg.BranchID, arg.CafeIngredientID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const branchUses = `-- name: BranchUses :many
+SELECT DISTINCT g.cafe_ingredient_id AS ingredient_id, i.id, i.name, coalesce(i.name_am, '')::text AS name_am
+FROM recipe_lines l JOIN menu_items i ON i.id = l.item_id JOIN ingredients g ON g.id = l.ingredient_id
+JOIN menus m ON m.id = i.menu_id
+WHERE l.branch_id = $1 AND m.active AND i.active AND l.amount > 0
+ORDER BY g.cafe_ingredient_id, i.name, i.id
+`
+
+type BranchUsesRow struct {
+	IngredientID uuid.UUID
+	ID           uuid.UUID
+	Name         string
+	NameAm       string
+}
+
+// Which dishes of a branch's menu use each cafe ingredient.
+func (q *Queries) BranchUses(ctx context.Context, branchID uuid.UUID) ([]BranchUsesRow, error) {
+	rows, err := q.db.Query(ctx, branchUses, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BranchUsesRow{}
+	for rows.Next() {
+		var i BranchUsesRow
+		if err := rows.Scan(
+			&i.IngredientID,
+			&i.ID,
+			&i.Name,
+			&i.NameAm,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const cafeDish = `-- name: CafeDish :one
+
+SELECT i.id
+FROM menu_items i JOIN menus m ON m.id = i.menu_id
+WHERE i.id = $1 AND m.cafe_menu AND i.active
+`
+
+// ---- Recipes
+// A dish of the cafe menu, switched on.
+func (q *Queries) CafeDish(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, cafeDish, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const cafeHasRecipe = `-- name: CafeHasRecipe :many
+SELECT DISTINCT item_id FROM cafe_recipe_lines WHERE item_id = ANY($1::uuid[])
+`
+
+// The cafe dishes that have a recipe.
+func (q *Queries) CafeHasRecipe(ctx context.Context, itemIds []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, cafeHasRecipe, itemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var item_id uuid.UUID
+		if err := rows.Scan(&item_id); err != nil {
+			return nil, err
+		}
+		items = append(items, item_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const cafeIngredientForUpdate = `-- name: CafeIngredientForUpdate :one
+SELECT id, name, name_am, unit, kind, active
+FROM cafe_ingredients
+WHERE id = $1
+FOR UPDATE
+`
+
+type CafeIngredientForUpdateRow struct {
+	ID     uuid.UUID
+	Name   string
+	NameAm *string
+	Unit   string
+	Kind   string
+	Active bool
+}
+
+func (q *Queries) CafeIngredientForUpdate(ctx context.Context, id uuid.UUID) (CafeIngredientForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, cafeIngredientForUpdate, id)
+	var i CafeIngredientForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.NameAm,
+		&i.Unit,
+		&i.Kind,
+		&i.Active,
+	)
+	return i, err
+}
+
+const cafeIngredientNamed = `-- name: CafeIngredientNamed :one
+SELECT id, name, name_am, unit, kind
+FROM cafe_ingredients
+WHERE active AND lower(name) = lower($1::text)
+`
+
+type CafeIngredientNamedRow struct {
+	ID     uuid.UUID
+	Name   string
+	NameAm *string
+	Unit   string
+	Kind   string
+}
+
+// The cafe's ingredient of a name, switched on.
+func (q *Queries) CafeIngredientNamed(ctx context.Context, name string) (CafeIngredientNamedRow, error) {
+	row := q.db.QueryRow(ctx, cafeIngredientNamed, name)
+	var i CafeIngredientNamedRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.NameAm,
+		&i.Unit,
+		&i.Kind,
+	)
+	return i, err
+}
+
+const cafeIngredientUsed = `-- name: CafeIngredientUsed :one
+SELECT EXISTS (SELECT 1 FROM ingredients i WHERE i.cafe_ingredient_id = $1::uuid
+                 AND (EXISTS (SELECT 1 FROM stock_movements m WHERE m.ingredient_id = i.id)
+                      OR EXISTS (SELECT 1 FROM recipe_lines l WHERE l.ingredient_id = i.id)))
+    OR EXISTS (SELECT 1 FROM cafe_recipe_lines c WHERE c.ingredient_id = $1::uuid)
+    OR EXISTS (SELECT 1 FROM stock_transfers t WHERE t.ingredient_id = $1::uuid) AS used
+`
+
+// Whether stock was ever counted of the ingredient in a branch, or a recipe
+// uses it: then its unit only changes within its base (g and kg, ml and l).
+func (q *Queries) CafeIngredientUsed(ctx context.Context, id uuid.UUID) (*bool, error) {
+	row := q.db.QueryRow(ctx, cafeIngredientUsed, id)
+	var used *bool
+	err := row.Scan(&used)
+	return used, err
+}
+
+const cafeIngredients = `-- name: CafeIngredients :many
+
+SELECT id, name, name_am, unit, kind
+FROM cafe_ingredients
+WHERE active
+ORDER BY lower(name), id
+`
+
+type CafeIngredientsRow struct {
+	ID     uuid.UUID
+	Name   string
+	NameAm *string
+	Unit   string
+	Kind   string
+}
+
+// ---- The staff pages' stock (/manage/, migration 00039) ----------------------------
+// The cafe's ingredients switched on, by name.
+func (q *Queries) CafeIngredients(ctx context.Context) ([]CafeIngredientsRow, error) {
+	rows, err := q.db.Query(ctx, cafeIngredients)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CafeIngredientsRow{}
+	for rows.Next() {
+		var i CafeIngredientsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.NameAm,
+			&i.Unit,
+			&i.Kind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const cafeRecipe = `-- name: CafeRecipe :many
+SELECT item_id, size_id, option_id, ingredient_id, amount
+FROM cafe_recipe_lines
+WHERE item_id = ANY($1::uuid[])
+`
+
+type CafeRecipeRow struct {
+	ItemID       uuid.UUID
+	SizeID       *uuid.UUID
+	OptionID     *uuid.UUID
+	IngredientID uuid.UUID
+	Amount       int64
+}
+
+func (q *Queries) CafeRecipe(ctx context.Context, itemIds []uuid.UUID) ([]CafeRecipeRow, error) {
+	rows, err := q.db.Query(ctx, cafeRecipe, itemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CafeRecipeRow{}
+	for rows.Next() {
+		var i CafeRecipeRow
+		if err := rows.Scan(
+			&i.ItemID,
+			&i.SizeID,
+			&i.OptionID,
+			&i.IngredientID,
+			&i.Amount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const cafeUses = `-- name: CafeUses :many
+SELECT DISTINCT l.ingredient_id, i.id, i.name, coalesce(i.name_am, '')::text AS name_am
+FROM cafe_recipe_lines l JOIN menu_items i ON i.id = l.item_id
+WHERE i.active AND l.amount > 0
+ORDER BY l.ingredient_id, i.name, i.id
+`
+
+type CafeUsesRow struct {
+	IngredientID uuid.UUID
+	ID           uuid.UUID
+	Name         string
+	NameAm       string
+}
+
+// Which dishes of the cafe menu use each cafe ingredient.
+func (q *Queries) CafeUses(ctx context.Context) ([]CafeUsesRow, error) {
+	rows, err := q.db.Query(ctx, cafeUses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CafeUsesRow{}
+	for rows.Next() {
+		var i CafeUsesRow
+		if err := rows.Scan(
+			&i.IngredientID,
+			&i.ID,
+			&i.Name,
+			&i.NameAm,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const clearCafeRecipe = `-- name: ClearCafeRecipe :exec
+DELETE FROM cafe_recipe_lines WHERE item_id = $1
+`
+
+func (q *Queries) ClearCafeRecipe(ctx context.Context, itemID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearCafeRecipe, itemID)
+	return err
 }
 
 const clearLines = `-- name: ClearLines :exec
@@ -232,7 +810,7 @@ func (q *Queries) ConfirmedLines(ctx context.Context, ids []uuid.UUID) ([]Confir
 const countedIngredients = `-- name: CountedIngredients :many
 SELECT id, stock, warn_at
 FROM ingredients
-WHERE branch_id = $1 AND active
+WHERE branch_id = $1 AND active AND recorded
 `
 
 type CountedIngredientsRow struct {
@@ -241,7 +819,8 @@ type CountedIngredientsRow struct {
 	WarnAt int64
 }
 
-// The branch's ingredients that are switched on: the ones the stock counts.
+// The branch's ingredients that are switched on and recorded: the ones the
+// stock counts.
 func (q *Queries) CountedIngredients(ctx context.Context, branchID uuid.UUID) ([]CountedIngredientsRow, error) {
 	rows, err := q.db.Query(ctx, countedIngredients, branchID)
 	if err != nil {
@@ -262,18 +841,44 @@ func (q *Queries) CountedIngredients(ctx context.Context, branchID uuid.UUID) ([
 	return items, nil
 }
 
+const createCafeIngredient = `-- name: CreateCafeIngredient :one
+INSERT INTO cafe_ingredients (name, name_am, unit, kind)
+VALUES ($1, $2, $3, $4)
+RETURNING id
+`
+
+type CreateCafeIngredientParams struct {
+	Name   string
+	NameAm *string
+	Unit   string
+	Kind   string
+}
+
+func (q *Queries) CreateCafeIngredient(ctx context.Context, arg CreateCafeIngredientParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, createCafeIngredient,
+		arg.Name,
+		arg.NameAm,
+		arg.Unit,
+		arg.Kind,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const createIngredient = `-- name: CreateIngredient :one
-INSERT INTO ingredients (branch_id, name, name_am, unit, warn_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO ingredients (branch_id, name, name_am, unit, warn_at, cafe_ingredient_id)
+VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id, branch_id, name, name_am, unit, warn_at, stock, active
 `
 
 type CreateIngredientParams struct {
-	BranchID uuid.UUID
-	Name     string
-	NameAm   *string
-	Unit     string
-	WarnAt   int64
+	BranchID         uuid.UUID
+	Name             string
+	NameAm           *string
+	Unit             string
+	WarnAt           int64
+	CafeIngredientID uuid.UUID
 }
 
 type CreateIngredientRow struct {
@@ -287,6 +892,7 @@ type CreateIngredientRow struct {
 	Active   bool
 }
 
+// Linked to the cafe's ingredient of its name and unit (migration 00039).
 func (q *Queries) CreateIngredient(ctx context.Context, arg CreateIngredientParams) (CreateIngredientRow, error) {
 	row := q.db.QueryRow(ctx, createIngredient,
 		arg.BranchID,
@@ -294,6 +900,7 @@ func (q *Queries) CreateIngredient(ctx context.Context, arg CreateIngredientPara
 		arg.NameAm,
 		arg.Unit,
 		arg.WarnAt,
+		arg.CafeIngredientID,
 	)
 	var i CreateIngredientRow
 	err := row.Scan(
@@ -307,6 +914,79 @@ func (q *Queries) CreateIngredient(ctx context.Context, arg CreateIngredientPara
 		&i.Active,
 	)
 	return i, err
+}
+
+const deleteRecipeLine = `-- name: DeleteRecipeLine :exec
+DELETE FROM recipe_lines WHERE id = $1
+`
+
+func (q *Queries) DeleteRecipeLine(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteRecipeLine, id)
+	return err
+}
+
+const endTransfer = `-- name: EndTransfer :exec
+UPDATE stock_transfers SET state = $1, done_by = $2, done_at = $3
+WHERE id = $4
+`
+
+type EndTransferParams struct {
+	State  string
+	DoneBy *uuid.UUID
+	DoneAt *time.Time
+	ID     uuid.UUID
+}
+
+func (q *Queries) EndTransfer(ctx context.Context, arg EndTransferParams) error {
+	_, err := q.db.Exec(ctx, endTransfer,
+		arg.State,
+		arg.DoneBy,
+		arg.DoneAt,
+		arg.ID,
+	)
+	return err
+}
+
+const followingCopies = `-- name: FollowingCopies :many
+SELECT i.id, i.source_id, i.menu_id, m.branch_id
+FROM menu_items i JOIN menus m ON m.id = i.menu_id JOIN menus c ON c.id = m.source_menu_id AND c.cafe_menu
+WHERE m.active AND i.source_id IS NOT NULL AND NOT i.own_recipe
+  AND ($1::uuid IS NULL OR m.branch_id = $1::uuid)
+ORDER BY m.branch_id, i.id
+`
+
+type FollowingCopiesRow struct {
+	ID       uuid.UUID
+	SourceID *uuid.UUID
+	MenuID   uuid.UUID
+	BranchID *uuid.UUID
+}
+
+// The dishes of branches' copies of the cafe menu that follow the cafe's
+// recipe: all of them, or of one branch.
+func (q *Queries) FollowingCopies(ctx context.Context, branchID *uuid.UUID) ([]FollowingCopiesRow, error) {
+	rows, err := q.db.Query(ctx, followingCopies, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FollowingCopiesRow{}
+	for rows.Next() {
+		var i FollowingCopiesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceID,
+			&i.MenuID,
+			&i.BranchID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getIngredient = `-- name: GetIngredient :one
@@ -546,6 +1226,39 @@ func (q *Queries) ItemOptions(ctx context.Context, itemID uuid.UUID) ([]ItemOpti
 	for rows.Next() {
 		var i ItemOptionsRow
 		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const itemParts = `-- name: ItemParts :many
+SELECT z.id, z.source_id, true AS is_size FROM item_sizes z WHERE z.item_id = $1::uuid AND z.active
+UNION ALL
+SELECT o.id, o.source_id, false AS is_size FROM item_options o WHERE o.item_id = $1::uuid AND o.active
+`
+
+type ItemPartsRow struct {
+	ID       uuid.UUID
+	SourceID *uuid.UUID
+	IsSize   bool
+}
+
+// The sizes and options of an item switched on, and the cafe's each copies.
+func (q *Queries) ItemParts(ctx context.Context, itemID uuid.UUID) ([]ItemPartsRow, error) {
+	rows, err := q.db.Query(ctx, itemParts, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ItemPartsRow{}
+	for rows.Next() {
+		var i ItemPartsRow
+		if err := rows.Scan(&i.ID, &i.SourceID, &i.IsSize); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -851,7 +1564,7 @@ const lowIngredients = `-- name: LowIngredients :many
 
 SELECT id, branch_id, name, name_am, unit, warn_at, stock, active
 FROM ingredients
-WHERE branch_id = $1 AND active AND stock <= warn_at
+WHERE branch_id = $1 AND active AND recorded AND stock <= warn_at
 ORDER BY lower(name), id
 `
 
@@ -868,7 +1581,7 @@ type LowIngredientsRow struct {
 
 // --- Warnings --------------------------------------------------------------------
 // The branch's switched-on ingredients at their warning level or below, by
-// name.
+// name. One never recorded is unknown, not low (migration 00039).
 func (q *Queries) LowIngredients(ctx context.Context, branchID uuid.UUID) ([]LowIngredientsRow, error) {
 	rows, err := q.db.Query(ctx, lowIngredients, branchID)
 	if err != nil {
@@ -887,6 +1600,196 @@ func (q *Queries) LowIngredients(ctx context.Context, branchID uuid.UUID) ([]Low
 			&i.WarnAt,
 			&i.Stock,
 			&i.Active,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const makeBranchRow = `-- name: MakeBranchRow :one
+INSERT INTO ingredients (branch_id, name, name_am, unit, cafe_ingredient_id, recorded)
+SELECT $1, c.name, c.name_am,
+       CASE c.unit WHEN 'kg' THEN 'g' WHEN 'l' THEN 'ml' ELSE c.unit END, c.id, false
+FROM cafe_ingredients c
+WHERE c.id = $2
+RETURNING id
+`
+
+type MakeBranchRowParams struct {
+	BranchID         uuid.UUID
+	CafeIngredientID uuid.UUID
+}
+
+// A branch's row of a cafe ingredient it never had: not counted until its
+// first movement.
+func (q *Queries) MakeBranchRow(ctx context.Context, arg MakeBranchRowParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, makeBranchRow, arg.BranchID, arg.CafeIngredientID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const nightCounted = `-- name: NightCounted :one
+SELECT EXISTS (SELECT 1 FROM stock_movements
+               WHERE branch_id = $1 AND kind = 'counted'
+                 AND at >= $2::timestamptz AND at < $3::timestamptz) AS counted
+`
+
+type NightCountedParams struct {
+	BranchID uuid.UUID
+	FromAt   time.Time
+	ToAt     time.Time
+}
+
+func (q *Queries) NightCounted(ctx context.Context, arg NightCountedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, nightCounted, arg.BranchID, arg.FromAt, arg.ToAt)
+	var counted bool
+	err := row.Scan(&counted)
+	return counted, err
+}
+
+const nightMissing = `-- name: NightMissing :many
+
+SELECT g.cafe_ingredient_id AS ingredient_id, (-sum(m.amount))::bigint AS amount
+FROM stock_movements m JOIN ingredients g ON g.id = m.ingredient_id
+WHERE m.branch_id = $1 AND m.kind = 'counted' AND m.amount < 0
+  AND m.at >= $2::timestamptz AND m.at < $3::timestamptz
+  AND EXISTS (SELECT 1 FROM stock_movements p WHERE p.ingredient_id = m.ingredient_id AND p.seq < m.seq)
+GROUP BY g.cafe_ingredient_id
+`
+
+type NightMissingParams struct {
+	BranchID uuid.UUID
+	FromAt   time.Time
+	ToAt     time.Time
+}
+
+type NightMissingRow struct {
+	IngredientID uuid.UUID
+	Amount       int64
+}
+
+// ---- The night report's stock
+// Counts of [from, to) that found less than there should have been, by an
+// ingredient that was counted before.
+func (q *Queries) NightMissing(ctx context.Context, arg NightMissingParams) ([]NightMissingRow, error) {
+	rows, err := q.db.Query(ctx, nightMissing, arg.BranchID, arg.FromAt, arg.ToAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []NightMissingRow{}
+	for rows.Next() {
+		var i NightMissingRow
+		if err := rows.Scan(&i.IngredientID, &i.Amount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nightSoldOut = `-- name: NightSoldOut :many
+SELECT a.at, i.id AS item_id, i.name, coalesce(i.name_am, '')::text AS name_am,
+       array_remove(array_agg(DISTINCT g.cafe_ingredient_id), NULL)::uuid[] AS ingredients
+FROM audit_log a
+JOIN menu_items i ON i.id = a.thing_id
+LEFT JOIN recipe_lines l ON l.item_id = i.id AND l.amount > 0
+LEFT JOIN ingredients g ON g.id = l.ingredient_id
+WHERE a.branch_id = $1 AND a.thing_type = 'menu_item'
+  AND a.details -> 'sold_out' ->> 'to' = 'true'
+  AND a.at >= $2::timestamptz AND a.at < $3::timestamptz
+GROUP BY a.seq, a.at, i.id, i.name, i.name_am
+ORDER BY a.seq
+`
+
+type NightSoldOutParams struct {
+	BranchID *uuid.UUID
+	FromAt   time.Time
+	ToAt     time.Time
+}
+
+type NightSoldOutRow struct {
+	At          time.Time
+	ItemID      uuid.UUID
+	Name        string
+	NameAm      string
+	Ingredients []uuid.UUID
+}
+
+// The branch's dishes a person marked sold out in [from, to), from the audit
+// log, with the cafe ingredients their recipe takes.
+func (q *Queries) NightSoldOut(ctx context.Context, arg NightSoldOutParams) ([]NightSoldOutRow, error) {
+	rows, err := q.db.Query(ctx, nightSoldOut, arg.BranchID, arg.FromAt, arg.ToAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []NightSoldOutRow{}
+	for rows.Next() {
+		var i NightSoldOutRow
+		if err := rows.Scan(
+			&i.At,
+			&i.ItemID,
+			&i.Name,
+			&i.NameAm,
+			&i.Ingredients,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nightWaste = `-- name: NightWaste :many
+SELECT g.cafe_ingredient_id AS ingredient_id, (-m.amount)::bigint AS amount, e.reason, coalesce(e.note, m.note) AS note
+FROM stock_movements m JOIN ingredients g ON g.id = m.ingredient_id
+LEFT JOIN stock_entries e ON e.id = m.entry_id
+WHERE m.branch_id = $1 AND m.kind = 'waste'
+  AND m.at >= $2::timestamptz AND m.at < $3::timestamptz
+ORDER BY m.seq
+`
+
+type NightWasteParams struct {
+	BranchID uuid.UUID
+	FromAt   time.Time
+	ToAt     time.Time
+}
+
+type NightWasteRow struct {
+	IngredientID uuid.UUID
+	Amount       int64
+	Reason       *string
+	Note         *string
+}
+
+// What was thrown away in [from, to), each line with its reason.
+func (q *Queries) NightWaste(ctx context.Context, arg NightWasteParams) ([]NightWasteRow, error) {
+	rows, err := q.db.Query(ctx, nightWaste, arg.BranchID, arg.FromAt, arg.ToAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []NightWasteRow{}
+	for rows.Next() {
+		var i NightWasteRow
+		if err := rows.Scan(
+			&i.IngredientID,
+			&i.Amount,
+			&i.Reason,
+			&i.Note,
 		); err != nil {
 			return nil, err
 		}
@@ -956,6 +1859,50 @@ func (q *Queries) OneItemUses(ctx context.Context, arg OneItemUsesParams) ([]One
 	return items, nil
 }
 
+const openTransfers = `-- name: OpenTransfers :many
+SELECT id, from_branch, to_branch, ingredient_id, amount, sent_at
+FROM stock_transfers
+WHERE state = 'sent' AND (from_branch = $1 OR to_branch = $1)
+ORDER BY sent_at DESC, id
+`
+
+type OpenTransfersRow struct {
+	ID           uuid.UUID
+	FromBranch   uuid.UUID
+	ToBranch     uuid.UUID
+	IngredientID uuid.UUID
+	Amount       int64
+	SentAt       time.Time
+}
+
+// Transfers sent and not yet received or taken back, to or from a branch.
+func (q *Queries) OpenTransfers(ctx context.Context, fromBranch uuid.UUID) ([]OpenTransfersRow, error) {
+	rows, err := q.db.Query(ctx, openTransfers, fromBranch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OpenTransfersRow{}
+	for rows.Next() {
+		var i OpenTransfersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FromBranch,
+			&i.ToBranch,
+			&i.IngredientID,
+			&i.Amount,
+			&i.SentAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recipeLinesOf = `-- name: RecipeLinesOf :many
 
 SELECT item_id, size_id, option_id, ingredient_id, amount
@@ -1002,6 +1949,45 @@ func (q *Queries) RecipeLinesOf(ctx context.Context, arg RecipeLinesOfParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const renameBranchRows = `-- name: RenameBranchRows :exec
+UPDATE ingredients SET name = $1, name_am = $2, unit = $3
+WHERE cafe_ingredient_id = $4
+  AND (name <> $1 OR name_am IS DISTINCT FROM $2 OR unit <> $3)
+`
+
+type RenameBranchRowsParams struct {
+	Name             string
+	NameAm           *string
+	Unit             string
+	CafeIngredientID uuid.UUID
+}
+
+// Every branch's row of a cafe ingredient takes its names, and its unit when
+// the base unit changed (allowed only while nothing counts or uses it).
+func (q *Queries) RenameBranchRows(ctx context.Context, arg RenameBranchRowsParams) error {
+	_, err := q.db.Exec(ctx, renameBranchRows,
+		arg.Name,
+		arg.NameAm,
+		arg.Unit,
+		arg.CafeIngredientID,
+	)
+	return err
+}
+
+const setOwnRecipe = `-- name: SetOwnRecipe :exec
+UPDATE menu_items SET own_recipe = $1 WHERE id = $2 AND own_recipe <> $1
+`
+
+type SetOwnRecipeParams struct {
+	Own bool
+	ID  uuid.UUID
+}
+
+func (q *Queries) SetOwnRecipe(ctx context.Context, arg SetOwnRecipeParams) error {
+	_, err := q.db.Exec(ctx, setOwnRecipe, arg.Own, arg.ID)
+	return err
 }
 
 const shareIngredients = `-- name: ShareIngredients :many
@@ -1052,6 +2038,329 @@ func (q *Queries) ShareIngredients(ctx context.Context, arg ShareIngredientsPara
 	return items, nil
 }
 
+const shortRows = `-- name: ShortRows :many
+SELECT g.id, g.cafe_ingredient_id, g.name, g.name_am, g.stock, g.warn_at,
+       coalesce((SELECT -sum(m.amount) FROM stock_movements m
+                 WHERE m.ingredient_id = g.id AND m.kind IN ('sold', 'cancelled', 'used')
+                   AND m.at >= $1::timestamptz AND m.at <= $2::timestamptz), 0)::bigint AS use7
+FROM ingredients g
+WHERE g.branch_id = $3 AND g.active AND g.recorded
+ORDER BY lower(g.name), g.id
+`
+
+type ShortRowsParams struct {
+	UseFrom  time.Time
+	UseTo    time.Time
+	BranchID uuid.UUID
+}
+
+type ShortRowsRow struct {
+	ID               uuid.UUID
+	CafeIngredientID uuid.UUID
+	Name             string
+	NameAm           *string
+	Stock            int64
+	WarnAt           int64
+	Use7             int64
+}
+
+// The branch's rows switched on and recorded, with their cafe ingredient,
+// their warning level and what was used (orders and by hand) in
+// [use_from, use_to]: what the staff pages' menu warns of.
+func (q *Queries) ShortRows(ctx context.Context, arg ShortRowsParams) ([]ShortRowsRow, error) {
+	rows, err := q.db.Query(ctx, shortRows, arg.UseFrom, arg.UseTo, arg.BranchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ShortRowsRow{}
+	for rows.Next() {
+		var i ShortRowsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CafeIngredientID,
+			&i.Name,
+			&i.NameAm,
+			&i.Stock,
+			&i.WarnAt,
+			&i.Use7,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const stockAfter = `-- name: StockAfter :many
+SELECT g.cafe_ingredient_id, sum(m.amount)::bigint AS amount
+FROM stock_movements m JOIN ingredients g ON g.id = m.ingredient_id
+WHERE m.branch_id = $1 AND m.at > $2::timestamptz
+GROUP BY g.cafe_ingredient_id
+`
+
+type StockAfterParams struct {
+	BranchID uuid.UUID
+	After    time.Time
+}
+
+type StockAfterRow struct {
+	CafeIngredientID uuid.UUID
+	Amount           int64
+}
+
+// What the branch's movements after a time added to each cafe ingredient:
+// the stock then (with what happened at that instant) is the stock now less
+// this.
+func (q *Queries) StockAfter(ctx context.Context, arg StockAfterParams) ([]StockAfterRow, error) {
+	rows, err := q.db.Query(ctx, stockAfter, arg.BranchID, arg.After)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StockAfterRow{}
+	for rows.Next() {
+		var i StockAfterRow
+		if err := rows.Scan(&i.CafeIngredientID, &i.Amount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const stockLines = `-- name: StockLines :many
+
+SELECT c.id, c.name, coalesce(c.name_am, '')::text AS name_am, c.unit, c.kind,
+       coalesce(g.stock, 0)::bigint AS stock, coalesce(g.recorded, false)::boolean AS recorded,
+       coalesce(g.warn_at, 0)::bigint AS warn_at,
+       coalesce((SELECT -sum(m.amount) FROM stock_movements m
+                 WHERE m.ingredient_id = g.id AND m.kind IN ('sold', 'cancelled')
+                   AND m.at >= $1::timestamptz AND m.at < $2::timestamptz), 0)::bigint AS used,
+       coalesce((SELECT -sum(m.amount) FROM stock_movements m
+                 WHERE m.ingredient_id = g.id AND m.kind IN ('sold', 'cancelled', 'used')
+                   AND m.at >= $3::timestamptz AND m.at <= $4::timestamptz), 0)::bigint AS use7,
+       coalesce((SELECT m.at FROM stock_movements m WHERE m.ingredient_id = g.id ORDER BY m.seq LIMIT 1),
+                '9999-12-31T00:00:00Z'::timestamptz)::timestamptz AS first_at
+FROM cafe_ingredients c
+LEFT JOIN ingredients g ON g.cafe_ingredient_id = c.id AND g.branch_id = $5::uuid AND g.active
+WHERE c.active
+ORDER BY lower(c.name), c.id
+`
+
+type StockLinesParams struct {
+	DayFrom  time.Time
+	DayTo    time.Time
+	UseFrom  time.Time
+	UseTo    time.Time
+	BranchID uuid.UUID
+}
+
+type StockLinesRow struct {
+	ID       uuid.UUID
+	Name     string
+	NameAm   string
+	Unit     string
+	Kind     string
+	Stock    int64
+	Recorded bool
+	WarnAt   int64
+	Used     int64
+	Use7     int64
+	FirstAt  time.Time
+}
+
+// ---- The stock as the pages show it
+// Every cafe ingredient switched on, with the branch's row: its stock, whether
+// it was ever recorded, what orders took of it in [day_from, day_to), what
+// was used (orders and by hand) in [use_from, use_to], and when its first
+// movement was.
+func (q *Queries) StockLines(ctx context.Context, arg StockLinesParams) ([]StockLinesRow, error) {
+	rows, err := q.db.Query(ctx, stockLines,
+		arg.DayFrom,
+		arg.DayTo,
+		arg.UseFrom,
+		arg.UseTo,
+		arg.BranchID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StockLinesRow{}
+	for rows.Next() {
+		var i StockLinesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.NameAm,
+			&i.Unit,
+			&i.Kind,
+			&i.Stock,
+			&i.Recorded,
+			&i.WarnAt,
+			&i.Used,
+			&i.Use7,
+			&i.FirstAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const stockMoves = `-- name: StockMoves :many
+SELECT m.id, g.cafe_ingredient_id AS ingredient_id, m.kind, m.amount, m.at,
+       coalesce(s.name, '')::text AS by_name,
+       (m.kind = 'counted' AND NOT EXISTS (
+           SELECT 1 FROM stock_movements p WHERE p.ingredient_id = m.ingredient_id AND p.seq < m.seq))::boolean AS first,
+       t.from_branch AS transfer_from, t.to_branch AS transfer_to,
+       e.supplier, e.day, e.reason, coalesce(e.note, m.note) AS note,
+       o.id AS order_id, o.code AS order_code,
+       oi.item_id AS dish_id, oi.name AS dish_name, oi.name_am AS dish_name_am,
+       coalesce(m.portions, oi.quantity, 0)::integer AS portions
+FROM stock_movements m
+JOIN ingredients g ON g.id = m.ingredient_id
+LEFT JOIN staff s ON s.id = m.staff_id
+LEFT JOIN stock_entries e ON e.id = m.entry_id
+LEFT JOIN stock_transfers t ON t.id = m.transfer_id
+LEFT JOIN order_items oi ON oi.id = m.order_item_id
+LEFT JOIN orders o ON o.id = oi.order_id
+WHERE m.branch_id = $1 AND m.at >= $2::timestamptz AND m.at < $3::timestamptz
+ORDER BY m.seq DESC
+`
+
+type StockMovesParams struct {
+	BranchID uuid.UUID
+	FromAt   time.Time
+	ToAt     time.Time
+}
+
+type StockMovesRow struct {
+	ID           uuid.UUID
+	IngredientID uuid.UUID
+	Kind         string
+	Amount       int64
+	At           time.Time
+	ByName       string
+	First        bool
+	TransferFrom *uuid.UUID
+	TransferTo   *uuid.UUID
+	Supplier     *string
+	Day          pgtype.Date
+	Reason       *string
+	Note         *string
+	OrderID      *uuid.UUID
+	OrderCode    *string
+	DishID       *uuid.UUID
+	DishName     *string
+	DishNameAm   *string
+	Portions     int32
+}
+
+// The branch's movements of [from, to), newest first, as the pages show them.
+func (q *Queries) StockMoves(ctx context.Context, arg StockMovesParams) ([]StockMovesRow, error) {
+	rows, err := q.db.Query(ctx, stockMoves, arg.BranchID, arg.FromAt, arg.ToAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StockMovesRow{}
+	for rows.Next() {
+		var i StockMovesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.IngredientID,
+			&i.Kind,
+			&i.Amount,
+			&i.At,
+			&i.ByName,
+			&i.First,
+			&i.TransferFrom,
+			&i.TransferTo,
+			&i.Supplier,
+			&i.Day,
+			&i.Reason,
+			&i.Note,
+			&i.OrderID,
+			&i.OrderCode,
+			&i.DishID,
+			&i.DishName,
+			&i.DishNameAm,
+			&i.Portions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const transferForUpdate = `-- name: TransferForUpdate :one
+SELECT id, from_branch, to_branch, ingredient_id, amount, state
+FROM stock_transfers
+WHERE id = $1
+FOR UPDATE
+`
+
+type TransferForUpdateRow struct {
+	ID           uuid.UUID
+	FromBranch   uuid.UUID
+	ToBranch     uuid.UUID
+	IngredientID uuid.UUID
+	Amount       int64
+	State        string
+}
+
+func (q *Queries) TransferForUpdate(ctx context.Context, id uuid.UUID) (TransferForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, transferForUpdate, id)
+	var i TransferForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.FromBranch,
+		&i.ToBranch,
+		&i.IngredientID,
+		&i.Amount,
+		&i.State,
+	)
+	return i, err
+}
+
+const updateCafeIngredient = `-- name: UpdateCafeIngredient :exec
+UPDATE cafe_ingredients SET name = $1, name_am = $2, unit = $3
+WHERE id = $4
+`
+
+type UpdateCafeIngredientParams struct {
+	Name   string
+	NameAm *string
+	Unit   string
+	ID     uuid.UUID
+}
+
+func (q *Queries) UpdateCafeIngredient(ctx context.Context, arg UpdateCafeIngredientParams) error {
+	_, err := q.db.Exec(ctx, updateCafeIngredient,
+		arg.Name,
+		arg.NameAm,
+		arg.Unit,
+		arg.ID,
+	)
+	return err
+}
+
 const updateIngredient = `-- name: UpdateIngredient :one
 UPDATE ingredients
 SET name = $2, name_am = $3, warn_at = $4, active = $5
@@ -1098,4 +2407,81 @@ func (q *Queries) UpdateIngredient(ctx context.Context, arg UpdateIngredientPara
 		&i.Active,
 	)
 	return i, err
+}
+
+const updateRecipeLine = `-- name: UpdateRecipeLine :exec
+UPDATE recipe_lines SET amount = $1 WHERE id = $2
+`
+
+type UpdateRecipeLineParams struct {
+	Amount int64
+	ID     uuid.UUID
+}
+
+func (q *Queries) UpdateRecipeLine(ctx context.Context, arg UpdateRecipeLineParams) error {
+	_, err := q.db.Exec(ctx, updateRecipeLine, arg.Amount, arg.ID)
+	return err
+}
+
+const usedByDish = `-- name: UsedByDish :many
+SELECT g.cafe_ingredient_id AS ingredient_id, oi.item_id,
+       max(oi.name)::text AS name, coalesce(max(oi.name_am), '')::text AS name_am,
+       sum(CASE m.kind WHEN 'sold' THEN 1 ELSE -1 END * coalesce(m.portions, oi.quantity))::bigint AS portions,
+       (-sum(m.amount))::bigint AS amount,
+       array_remove(array_agg(DISTINCT o.code), NULL)::text[] AS codes
+FROM stock_movements m
+JOIN ingredients g ON g.id = m.ingredient_id
+JOIN order_items oi ON oi.id = m.order_item_id
+JOIN orders o ON o.id = oi.order_id
+WHERE m.branch_id = $1 AND m.kind IN ('sold', 'cancelled')
+  AND m.at >= $2::timestamptz AND m.at < $3::timestamptz
+GROUP BY g.cafe_ingredient_id, oi.item_id
+HAVING sum(m.amount) <> 0
+ORDER BY -sum(m.amount) DESC, max(oi.name), oi.item_id
+`
+
+type UsedByDishParams struct {
+	BranchID uuid.UUID
+	FromAt   time.Time
+	ToAt     time.Time
+}
+
+type UsedByDishRow struct {
+	IngredientID uuid.UUID
+	ItemID       uuid.UUID
+	Name         string
+	NameAm       string
+	Portions     int64
+	Amount       int64
+	Codes        []string
+}
+
+// What the orders of [from, to) took, by cafe ingredient and dish: the
+// portions (sold less cancelled) and the amount, with the orders' codes.
+func (q *Queries) UsedByDish(ctx context.Context, arg UsedByDishParams) ([]UsedByDishRow, error) {
+	rows, err := q.db.Query(ctx, usedByDish, arg.BranchID, arg.FromAt, arg.ToAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UsedByDishRow{}
+	for rows.Next() {
+		var i UsedByDishRow
+		if err := rows.Scan(
+			&i.IngredientID,
+			&i.ItemID,
+			&i.Name,
+			&i.NameAm,
+			&i.Portions,
+			&i.Amount,
+			&i.Codes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

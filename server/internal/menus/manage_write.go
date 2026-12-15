@@ -547,6 +547,11 @@ func (m *manage) cafeWrite(w http.ResponseWriter, r *http.Request, status int, c
 		if added, err = change(ctx, tx, cafe); err != nil {
 			return err
 		}
+		if m.stock != nil {
+			if err := m.stock.FollowRecipes(ctx, tx, nil); err != nil {
+				return err
+			}
+		}
 		out, err = m.readCafe(ctx, tx, cafe)
 		return err
 	})
@@ -1021,6 +1026,11 @@ func (m *manage) branchWrite(w http.ResponseWriter, r *http.Request, status int,
 		}
 		if added, err = change(ctx, tx, cafe, branch, menu.ID); err != nil {
 			return err
+		}
+		if m.stock != nil {
+			if err := m.stock.FollowRecipes(ctx, tx, &branch); err != nil {
+				return err
+			}
 		}
 		out, err = m.readBranch(ctx, tx, cafe, branch, menu.ID)
 		return err

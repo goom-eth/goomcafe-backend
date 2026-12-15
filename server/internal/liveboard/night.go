@@ -24,6 +24,13 @@ type Calendar interface {
 	Days(ctx context.Context, branch uuid.UUID, first, last time.Time) ([]Day, error)
 }
 
+// NightStocks gives the stock part of a branch's night report for the day
+// [from, until): app gives it package stock, whose answer is the
+// ManageNightStock schema.
+type NightStocks interface {
+	NightStock(ctx context.Context, tx db.Tx, branch uuid.UUID, from, until time.Time) (any, error)
+}
+
 // Day is a branch's day: its date, at midnight UTC, and its time, from the
 // closing time before to its own.
 type Day struct {
@@ -47,6 +54,9 @@ type NightReport struct {
 	OpenTables []string       `json:"open_tables"`
 	Orders     []NightOrder   `json:"orders"`
 	Ratings    []NightRating  `json:"ratings"`
+	// Stock is the day's stock problems (ManageNightStock); null with no
+	// stock to ask.
+	Stock any `json:"stock"`
 }
 
 // NightPayment is a payment taken in the day.
@@ -159,7 +169,10 @@ func (b *Board) nightReports(w http.ResponseWriter, r *http.Request) error {
 			err := b.db.InTx(ctx, func(tx db.Tx) error {
 				rd := &reader{b: b, tx: tx, q: liveboarddb.New(tx), branch: branch, from: d.Start, to: until, bills: map[uuid.UUID]Bill{}}
 				var err error
-				rep, err = rd.night(ctx, d)
+				if rep, err = rd.night(ctx, d); err != nil || b.stock == nil {
+					return err
+				}
+				rep.Stock, err = b.stock.NightStock(ctx, tx, branch, d.Start, until)
 				return err
 			})
 			if err != nil {

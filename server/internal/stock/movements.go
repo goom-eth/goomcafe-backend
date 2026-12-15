@@ -34,6 +34,12 @@ const (
 	KindDelivered = "delivered"
 	KindCounted   = "counted"
 	KindWaste     = "waste"
+	// The staff pages' (migration 00039): a use written down by hand, and
+	// the three steps of a transfer to another branch.
+	KindUsed     = "used"
+	KindSent     = "sent"
+	KindReceived = "received"
+	KindReturned = "returned"
 )
 
 // eventLow is the event when a movement brings an ingredient to its warning
@@ -46,7 +52,9 @@ type move struct {
 	ingredient uuid.UUID
 	amount     int64
 	line       *uuid.UUID // sold and cancelled
-	entry      *uuid.UUID // delivered, counted and waste
+	entry      *uuid.UUID // delivered, counted, waste and used
+	transfer   *uuid.UUID // sent, received and returned
+	portions   *int32     // sold and cancelled: how many of the item
 	counted    *int64
 	note       *string
 }
@@ -94,7 +102,7 @@ func (s *Stock) write(ctx context.Context, tx db.Tx, before locked, moves []move
 	for _, m := range moves {
 		row, err := q.AddMovement(ctx, stockdb.AddMovementParams{
 			Kind: m.kind, Amount: m.amount, Counted: m.counted, OrderItemID: m.line, EntryID: m.entry, Note: m.note,
-			StaffID: by, At: at, IngredientID: m.ingredient,
+			StaffID: by, At: at, IngredientID: m.ingredient, TransferID: m.transfer, Portions: m.portions,
 		})
 		if err != nil {
 			return nil, err
@@ -159,8 +167,10 @@ func (s *Stock) Sell(ctx context.Context, tx db.Tx, lines []uuid.UUID, by uuid.U
 		if err != nil {
 			return err
 		}
+		portions := l.Quantity
 		for _, u := range uses {
-			moves = append(moves, move{kind: KindSold, ingredient: u.IngredientID, line: &l.ID, amount: -u.Amount * int64(l.Quantity)})
+			moves = append(moves, move{kind: KindSold, ingredient: u.IngredientID, line: &l.ID, amount: -u.Amount * int64(l.Quantity),
+				portions: &portions})
 		}
 	}
 	return s.lines(ctx, tx, moves, by, at)
@@ -198,12 +208,13 @@ func (s *Stock) PutBack(ctx context.Context, tx db.Tx, line uuid.UUID, from, to 
 		return err
 	}
 	moves := make([]move, 0, len(took))
+	portions := from - to
 	for _, t := range took {
 		// t.Amount is what `from` of the line took: a whole multiple of
 		// from, since each part put back was the same share of it.
 		back := -t.Amount * int64(from-to) / int64(from)
 		if back > 0 {
-			moves = append(moves, move{kind: KindCancelled, ingredient: t.IngredientID, line: &line, amount: back})
+			moves = append(moves, move{kind: KindCancelled, ingredient: t.IngredientID, line: &line, amount: back, portions: &portions})
 		}
 	}
 	return s.lines(ctx, tx, moves, by, at)

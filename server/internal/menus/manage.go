@@ -81,6 +81,13 @@ const (
 // app passes stock in.
 type Stock interface {
 	MenuFacts(ctx context.Context, tx db.Tx, branch uuid.UUID, dishes []Dish) ([]DishFacts, error)
+	// CafeRecipes says which cafe dishes have a recipe.
+	CafeRecipes(ctx context.Context, tx db.Tx, items []uuid.UUID) (map[uuid.UUID]bool, error)
+	// FollowRecipes writes the cafe's recipes into the branches' copies
+	// that follow them (all branches when branch is nil): called after every
+	// change of the cafe menu or of a copy, whose sizes and options may have
+	// changed.
+	FollowRecipes(ctx context.Context, tx db.Tx, branch *uuid.UUID) error
 }
 
 // Dish is one dish of a branch's menu, with its sizes switched on.
@@ -457,12 +464,23 @@ func (m *manage) readCafe(ctx context.Context, tx db.Tx, cafe uuid.UUID) (Manage
 	if err != nil {
 		return out, err
 	}
+	ids := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	recipes := map[uuid.UUID]bool{}
+	if m.stock != nil {
+		if recipes, err = m.stock.CafeRecipes(ctx, tx, ids); err != nil {
+			return out, err
+		}
+	}
 	for _, r := range rows {
 		if !r.Active {
 			continue
 		}
 		d := dishOfList(r)
 		out.Items = append(out.Items, ManageItem{
+			HasRecipe:         recipes[d.ID],
 			ManageItemContent: content(d, p.sizes[d.ID], p.options[d.ID]),
 			ID:                d.ID,
 			Short:             []ManageShortIngredient{},

@@ -25,7 +25,8 @@ type SizeLeft struct {
 	Left int64
 }
 
-// Short is an ingredient a dish takes that is at its warning level or below.
+// Short is an ingredient a dish takes that is low or out, as the staff pages
+// say it (pageLevel). ID is the cafe ingredient's.
 type Short struct {
 	ID     uuid.UUID
 	Name   string
@@ -65,9 +66,16 @@ func (s *Stock) DishFacts(ctx context.Context, tx db.Tx, branch uuid.UUID, dishe
 	if err != nil {
 		return nil, err
 	}
-	low, err := q.LowIngredients(ctx, branch)
+	now := s.clock.Now()
+	rows, err := q.ShortRows(ctx, stockdb.ShortRowsParams{BranchID: branch, UseFrom: now.AddDate(0, 0, -useDays), UseTo: now})
 	if err != nil {
 		return nil, err
+	}
+	var low []stockdb.ShortRowsRow
+	for _, g := range rows {
+		if l := pageLevel(g.Stock, true, g.Use7, g.WarnAt); *l != "ok" {
+			low = append(low, g)
+		}
 	}
 	byItem := map[uuid.UUID][]stockdb.RecipeLinesOfRow{}
 	for _, l := range lines {
@@ -83,7 +91,7 @@ func (s *Stock) DishFacts(ctx context.Context, tx db.Tx, branch uuid.UUID, dishe
 	return out, nil
 }
 
-func factsOf(d Dish, lines []stockdb.RecipeLinesOfRow, ingredients map[uuid.UUID]stockdb.CountedIngredientsRow, low []stockdb.LowIngredientsRow) Facts {
+func factsOf(d Dish, lines []stockdb.RecipeLinesOfRow, ingredients map[uuid.UUID]stockdb.CountedIngredientsRow, low []stockdb.ShortRowsRow) Facts {
 	f := Facts{HasRecipe: len(lines) > 0, Sizes: []SizeLeft{}, Short: []Short{}}
 	used := map[uuid.UUID]bool{}
 	for _, l := range lines {
@@ -93,7 +101,7 @@ func factsOf(d Dish, lines []stockdb.RecipeLinesOfRow, ingredients map[uuid.UUID
 	}
 	for _, g := range low {
 		if used[g.ID] {
-			f.Short = append(f.Short, Short{ID: g.ID, Name: g.Name, NameAm: g.NameAm, Out: g.Stock <= 0})
+			f.Short = append(f.Short, Short{ID: g.CafeIngredientID, Name: g.Name, NameAm: g.NameAm, Out: g.Stock <= 0})
 		}
 	}
 	if len(d.Sizes) == 0 {

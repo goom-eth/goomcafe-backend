@@ -44,3 +44,11 @@ func (m menuStock) MenuFacts(ctx context.Context, tx db.Tx, branch uuid.UUID, di
 	}
 	return out, nil
 }
+
+func (m menuStock) CafeRecipes(ctx context.Context, tx db.Tx, items []uuid.UUID) (map[uuid.UUID]bool, error) {
+	return m.s.CafeDishesWithRecipe(ctx, tx, items)
+}
+
+func (m menuStock) FollowRecipes(ctx context.Context, tx db.Tx, branch *uuid.UUID) error {
+	return m.s.FollowCafeRecipes(ctx, tx, branch)
+}

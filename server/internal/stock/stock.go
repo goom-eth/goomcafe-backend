@@ -112,6 +112,7 @@ func (s *Stock) Register(api *access.Router) {
 	api.Put(access.Manager, "/menu-items/{item_id}/recipe", s.setItemRecipe)
 	api.Put(access.Manager, "/item-sizes/{size_id}/recipe", s.setSizeRecipe)
 	api.Put(access.Manager, "/item-options/{option_id}/recipe", s.setOptionRecipe)
+	s.registerManage(api)
 }
 
 // branchFromPath reads the branch of the address, and answers not_found for
@@ -222,8 +223,12 @@ func (s *Stock) createIngredient(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var g ingredientRow
 	err = s.db.InTx(ctx, func(tx db.Tx) error {
+		cafe, err := cafeIngredientFor(ctx, stockdb.New(tx), name, nameAm, req.Unit)
+		if err != nil {
+			return err
+		}
 		created, err := stockdb.New(tx).CreateIngredient(ctx, stockdb.CreateIngredientParams{
-			BranchID: branch, Name: name, NameAm: nameAm, Unit: req.Unit, WarnAt: warnAt,
+			BranchID: branch, Name: name, NameAm: nameAm, Unit: req.Unit, WarnAt: warnAt, CafeIngredientID: cafe,
 		})
 		if err != nil {
 			return ingredientWriteError(err)

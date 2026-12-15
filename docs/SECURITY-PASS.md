@@ -160,6 +160,24 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | DELETE | `/api/v1/manage/menu/items/{item_id}` | owner | The owner only | level | ✓ |
 | PUT | `/api/v1/manage/menu/items/{item_id}/photo` | owner | The owner only | level | ✓ |
 | DELETE | `/api/v1/manage/menu/items/{item_id}/photo` | owner | The owner only | level | ✓ |
+| GET | `/api/v1/manage/ingredients` | manager | The cafe's list of ingredients, which every branch shares: names and units, no stock | reads | ✓ |
+| POST | `/api/v1/manage/ingredients` | manager | Adds to the cafe's list, on purpose: a branch's recipe may need a new ingredient; no stock | by design | ✓ |
+| PATCH | `/api/v1/manage/ingredients/{ingredient_id}` | manager | Renames for every branch, on purpose (the pages' Ingredients list); a branch's row ID answers 404 | by design | ✓ |
+| GET | `/api/v1/manage/menu/ingredient-uses` | manager | The cafe menu's recipes, which every branch shares | reads | ✓ |
+| GET | `/api/v1/manage/menu/items/{item_id}/recipe` | manager | The cafe menu's recipes; a branch's dish answers 404 | reads | ✓ |
+| PUT | `/api/v1/manage/menu/items/{item_id}/recipe` | owner | The owner only | level | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/menu/ingredient-uses` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/recipe` | manager | Refused: 403 or 404 | walk | ✓ |
+| PUT | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/recipe` | manager | Refused: 403 or 404 | walk | ✓ |
+| DELETE | `/api/v1/manage/branches/{branch_id}/menu/items/{item_id}/recipe` | manager | Refused: 403 or 404 | walk | ✓ |
+| GET | `/api/v1/manage/stock` | owner | The owner only | level | ✓ |
+| GET | `/api/v1/manage/branches/{branch_id}/stock` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/stock/moves` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/stock/deliveries` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/stock/counts` | manager | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/stock/transfers` | manager | Refused: 403 or 404. Sends only from the branch of the address; the receiver may be any branch switched on, on purpose | walk | ✓ |
+| POST | `/api/v1/manage/branches/{branch_id}/stock/transfers/{transfer_id}/receive` | manager | Refused: 403 or 404. Only a transfer to the branch of the address | walk | ✓ |
+| DELETE | `/api/v1/manage/branches/{branch_id}/stock/transfers/{transfer_id}` | manager | Refused: 403 or 404. Only a transfer from the branch of the address | walk | ✓ |
 | GET | `/api/v1/me/day` | staff | From the login (rule 2) | reads | ✓ |
 | PUT | `/api/v1/me/password` | owner | The owner only | level | ✓ |
 | GET | `/api/v1/me/payments` | staff | From the login (rule 2) | reads | ✓ |
