@@ -107,6 +107,10 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | DELETE | `/api/v1/devices/{device_id}` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/events` | staff | From the login; each event to its audience | events | ✓ |
 | GET | `/api/v1/guest/bill` | guest | The phone's own visit, from its cookie (point 15) | guest | ✓ |
+| POST | `/api/v1/guest/basket/lines` | guest | The phone's own table, from its code (rule 2) | reads | ✓ |
+| PUT | `/api/v1/guest/basket/lines/{line_id}` | guest | A line of another table answers 404: the query takes the phone's table | basket tests | ✓ |
+| DELETE | `/api/v1/guest/basket/lines/{line_id}` | guest | A line of another table answers 404: the query takes the phone's table | basket tests | ✓ |
+| POST | `/api/v1/guest/basket/send` | guest | The phone's own table, from its code (rule 2) | reads | ✓ |
 | POST | `/api/v1/guest/calls` | guest | The phone's own visit, from its cookie (point 15) | guest | ✓ |
 | GET | `/api/v1/guest/events` | guest | The phone's own visit, from its cookie (point 15) | guest | ✓ |
 | POST | `/api/v1/guest/orders` | guest | The phone's own visit, from its cookie (point 15) | guest | ✓ |

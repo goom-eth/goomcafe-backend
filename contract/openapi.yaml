@@ -5961,6 +5961,10 @@ paths:
                     resting_until: "2026-12-08T15:22:02Z"
                 total_cents: 12000
                 together_orders: []
+                basket:
+                  version: 2
+                  lines: []
+                  total_cents: 0
         default:
           $ref: "#/components/responses/Error"
 
@@ -6214,6 +6218,167 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GuestRequest"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/basket/lines:
+    post:
+      tags: [guest]
+      operationId: pickForBasket
+      summary: Put a dish in the table's shared basket
+      x-access-level: guest
+      description: |
+        The table's shared basket (0.28.0): what the guests at a table picked and have not
+        sent. Every phone at the table sees the same basket, in `GET /guest/visit`, and is
+        told of each change (`basket.changed` on its line). The waiters never see it: only
+        what is sent is an order.
+
+        The same dish, size, options and note as a line already there adds to that line (at
+        most 99). The dish is checked against the menu now, as an order is. A basket holds at
+        most 50 lines. A basket nobody changed for an hour is empty, and so are the lines
+        picked before the table's visit closed.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `item_sold_out` | The dish is sold out |
+        | 422 | `validation_failed` | Not on the branch's menu, a size missing, too many lines. `field` names it: `size_id` |
+      security:
+        - guestCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrderLineCreate"
+            example:
+              item_id: f6a7b8c9-d0e1-4f2a-b3c4-d5e6f7a8b9c0
+              size_id: b8c9d0e1-f2a3-4b4c-9d5e-6f7a8b9c0d1e
+              quantity: 1
+      responses:
+        "200":
+          description: The basket, as every phone at the table now sees it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestBasket"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/basket/lines/{line_id}:
+    parameters:
+      - name: line_id
+        in: path
+        required: true
+        description: A line of the table's basket
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags: [guest]
+      operationId: setBasketLine
+      summary: How many of a line the basket holds
+      x-access-level: guest
+      description: |
+        Any phone at the table changes any line (0.28.0).
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `not_found` | The basket has no such line: another phone took it out, or it was sent |
+      security:
+        - guestCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GuestBasketQuantity"
+            example:
+              quantity: 2
+      responses:
+        "200":
+          description: The basket, as every phone at the table now sees it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestBasket"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [guest]
+      operationId: removeBasketLine
+      summary: Take a line out of the basket
+      x-access-level: guest
+      description: |
+        Any phone at the table takes out any line (0.28.0).
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 404 | `not_found` | The basket has no such line: another phone took it out, or it was sent |
+      security:
+        - guestCookie: []
+      responses:
+        "200":
+          description: The basket, as every phone at the table now sees it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestBasket"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/basket/send:
+    post:
+      tags: [guest]
+      operationId: sendBasket
+      summary: Send the table's basket as an order
+      x-access-level: guest
+      description: |
+        The whole basket becomes one order of this phone's, which waits for a waiter as any
+        guest order (`POST /guest/orders`), and the basket is empty for every phone (0.28.0).
+
+        The phone sends the basket's `version` it saw: if another phone changed or sent the
+        basket since, it is refused (`basket_changed`, with the `version` now), so the
+        basket is ordered once. The same `client_id` again answers the order it made, with
+        200.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `basket_changed` | Another phone changed or sent the basket. `details.version` is the version now; the page shows the basket again |
+        | 409 | `basket_empty` | Nothing to send |
+        | 409 | `item_sold_out` | A dish of the basket is sold out. `details.item_ids` names them |
+        | 409 | `visit_not_open` | The phone's visit is over |
+      security:
+        - guestCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GuestBasketSend"
+            example:
+              client_id: ce6f7a8b-9c0d-4e1f-8a2b-4c5d6e7f8a9b
+              version: 4
+      responses:
+        "201":
+          description: The order, waiting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestOrder"
+        "200":
+          description: The order this client ID made before
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestOrder"
         default:
           $ref: "#/components/responses/Error"
 
@@ -10092,6 +10257,7 @@ components:
         - visit.moved
         - stock.low
         - bank_accounts.changed
+        - basket.changed
       description: |
         | Kind | What happened |
         |---|---|
@@ -10117,6 +10283,7 @@ components:
         | `visit.reopened` | A moved payment left a settled visit owing again |
         | `visit.moved` | The guests moved to another table, with everything of theirs: on the table they left, and the one they went to |
         | `stock.low` | An ingredient of the branch went to its warning level or below. To the managers and the owner, who read the stock warnings again |
+        | `basket.changed` | A table's shared basket changed, or was sent (0.28.0). To the phones at the table only: never to a waiter, a manager or the owner |
         | `bank_accounts.changed` | The owner changed the bank accounts (0.28.0). To every guest phone of every branch, and the managers and the owner |
 
         A change to a pay group writes one event for each of its visits.
@@ -10794,8 +10961,10 @@ components:
     GuestVisit:
       type: object
       additionalProperties: false
-      required: [table, waiter_name, visit, orders, requests, total_cents, together_orders]
+      required: [table, waiter_name, visit, orders, requests, total_cents, together_orders, basket]
       properties:
+        basket:
+          $ref: "#/components/schemas/GuestBasket"
         table:
           $ref: "#/components/schemas/GuestTableInfo"
         waiter_name:
@@ -10832,6 +11001,106 @@ components:
             it pays alone (0.27.0). Not in `total_cents`
           items:
             $ref: "#/components/schemas/GuestOrder"
+
+    GuestBasket:
+      type: object
+      additionalProperties: false
+      required: [version, lines, total_cents]
+      description: The table's shared basket (0.28.0), the same for every phone at the table
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Goes up with every change and every send. `POST /guest/basket/send` takes it back
+        lines:
+          type: array
+          description: Oldest first
+          items:
+            $ref: "#/components/schemas/GuestBasketLine"
+        total_cents:
+          type: integer
+          format: int64
+          minimum: 0
+
+    GuestBasketLine:
+      type: object
+      additionalProperties: false
+      required: [id, item_id, size_id, option_ids, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, line_cents, note, mine]
+      description: A dish picked and not sent. Its names and price are as when it was picked; sending prices it again
+      properties:
+        id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+        size_id:
+          type: string
+          format: uuid
+          nullable: true
+        option_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        name:
+          type: string
+        name_am:
+          type: string
+          nullable: true
+        size_name:
+          type: string
+          nullable: true
+        size_name_am:
+          type: string
+          nullable: true
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/GuestOrderItemOption"
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 99
+        unit_price_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        line_cents:
+          type: integer
+          format: int64
+          minimum: 0
+        note:
+          type: string
+          nullable: true
+        mine:
+          type: boolean
+          description: This phone picked it first
+
+    GuestBasketQuantity:
+      type: object
+      additionalProperties: false
+      required: [quantity]
+      properties:
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 99
+
+    GuestBasketSend:
+      type: object
+      additionalProperties: false
+      required: [client_id, version]
+      properties:
+        client_id:
+          type: string
+          format: uuid
+          description: Made by the phone, once per order. The same one again answers the first order
+        version:
+          type: integer
+          format: int64
+          description: The basket's version the phone saw
 
     GuestVisitInfo:
       type: object

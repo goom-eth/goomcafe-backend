@@ -219,71 +219,88 @@ func (s *Service) sendOrder(w http.ResponseWriter, r *http.Request) error {
 		if _, err := q.LockTable(ctx, g.TableID); err != nil {
 			return err
 		}
-		// The same order again answers the first, as it is now. Two sent
-		// at the same moment follow each other on the table's lock.
-		existing, err := q.GuestOrderByClient(ctx, servicedb.GuestOrderByClientParams{GuestDeviceID: g.PhoneID, ClientID: client})
-		if err == nil {
-			status = http.StatusOK
-			return s.answerGuest(ctx, q, existing, g.PhoneID, &out)
-		}
-		if !db.IsNoRows(err) {
-			return err
-		}
-		if err := s.limit(g.PhoneID, g.TableID); err != nil {
-			return err
-		}
-
-		var visit *uuid.UUID
-		if v, err := phoneVisit(ctx, q, g, s.now()); err != nil {
-			return err
-		} else if v != nil {
-			visit = &v.ID
-		}
-
-		items, err := price(ctx, q, g.BranchID, lines)
-		if err != nil {
-			return err
-		}
-		now := s.now()
-		order, err := q.AddGuestOrder(ctx, servicedb.AddGuestOrderParams{
-			BranchID: g.BranchID, TableID: g.TableID, VisitID: visit, ClientID: client,
-			GuestDeviceID: g.PhoneID, Now: now,
-		})
-		if err != nil {
-			return err
-		}
-		if _, err := addItems(ctx, q, order.ID, stateWaiting, items); err != nil {
-			return err
-		}
-		waiter, to, err := s.audience(ctx, q, g.TableID, visit, g.PhoneID)
-		if err != nil {
-			return err
-		}
-		req, err := q.AddRequest(ctx, servicedb.AddRequestParams{
-			BranchID: g.BranchID, TableID: g.TableID, VisitID: visit, Kind: kindOrder,
-			OrderID: &order.ID, WaiterID: waiter, Now: now,
-		})
-		if err != nil {
-			return err
-		}
-		if err := s.answerGuest(ctx, q, order, g.PhoneID, &out); err != nil {
-			return err
-		}
-		// The waiter confirms a first order at the table, and a later one
-		// from the phone.
-		told := events.NewOrder
-		if visit != nil {
-			told = events.ExtraOrder
-		}
-		return s.record(ctx, tx,
-			events.Event{Kind: eventOrderSent, BranchID: g.BranchID, TableID: g.TableID, VisitID: deref(visit), OrderID: order.ID, RequestID: req.ID, To: to, WaiterKind: told},
-			events.Event{Kind: eventRequestOpened, BranchID: g.BranchID, TableID: g.TableID, VisitID: deref(visit), OrderID: order.ID, RequestID: req.ID, To: to},
-		)
+		var err error
+		status, err = s.placeGuestOrder(ctx, tx, q, g, client, lines, &out)
+		return err
 	})
 	if err != nil {
 		return err
 	}
 	return httpx.JSON(w, status, out)
+}
+
+// placeGuestOrder takes a guest's order, in the transaction that holds the
+// table's lock: the phone's sendOrder, and its table's basket sent. The same
+// client ID again answers the order it made, with 200.
+func (s *Service) placeGuestOrder(ctx context.Context, tx db.Tx, q *servicedb.Queries, g actor.Guest, client uuid.UUID, lines []line, out *GuestOrder) (int, error) {
+	// The same order again answers the first, as it is now. Two sent
+	// at the same moment follow each other on the table's lock.
+	if found, err := s.sentBefore(ctx, q, g, client, out); found || err != nil {
+		return http.StatusOK, err
+	}
+	if err := s.limit(g.PhoneID, g.TableID); err != nil {
+		return 0, err
+	}
+
+	var visit *uuid.UUID
+	if v, err := phoneVisit(ctx, q, g, s.now()); err != nil {
+		return 0, err
+	} else if v != nil {
+		visit = &v.ID
+	}
+
+	items, err := price(ctx, q, g.BranchID, lines)
+	if err != nil {
+		return 0, err
+	}
+	now := s.now()
+	order, err := q.AddGuestOrder(ctx, servicedb.AddGuestOrderParams{
+		BranchID: g.BranchID, TableID: g.TableID, VisitID: visit, ClientID: client,
+		GuestDeviceID: g.PhoneID, Now: now,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if _, err := addItems(ctx, q, order.ID, stateWaiting, items); err != nil {
+		return 0, err
+	}
+	waiter, to, err := s.audience(ctx, q, g.TableID, visit, g.PhoneID)
+	if err != nil {
+		return 0, err
+	}
+	req, err := q.AddRequest(ctx, servicedb.AddRequestParams{
+		BranchID: g.BranchID, TableID: g.TableID, VisitID: visit, Kind: kindOrder,
+		OrderID: &order.ID, WaiterID: waiter, Now: now,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := s.answerGuest(ctx, q, order, g.PhoneID, out); err != nil {
+		return 0, err
+	}
+	// The waiter confirms a first order at the table, and a later one
+	// from the phone.
+	told := events.NewOrder
+	if visit != nil {
+		told = events.ExtraOrder
+	}
+	return http.StatusCreated, s.record(ctx, tx,
+		events.Event{Kind: eventOrderSent, BranchID: g.BranchID, TableID: g.TableID, VisitID: deref(visit), OrderID: order.ID, RequestID: req.ID, To: to, WaiterKind: told},
+		events.Event{Kind: eventRequestOpened, BranchID: g.BranchID, TableID: g.TableID, VisitID: deref(visit), OrderID: order.ID, RequestID: req.ID, To: to},
+	)
+}
+
+// sentBefore answers the order the phone already sent with this client ID,
+// if it did.
+func (s *Service) sentBefore(ctx context.Context, q *servicedb.Queries, g actor.Guest, client uuid.UUID, out *GuestOrder) (bool, error) {
+	existing, err := q.GuestOrderByClient(ctx, servicedb.GuestOrderByClientParams{GuestDeviceID: g.PhoneID, ClientID: client})
+	if db.IsNoRows(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, s.answerGuest(ctx, q, existing, g.PhoneID, out)
 }
 
 func (s *Service) answerGuest(ctx context.Context, q *servicedb.Queries, row servicedb.Order, phone uuid.UUID, out *GuestOrder) error {

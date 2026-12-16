@@ -10,6 +10,25 @@ import (
 	"github.com/google/uuid"
 )
 
+type BasketLine struct {
+	ID             uuid.UUID
+	Seq            *int64
+	TableID        uuid.UUID
+	ItemID         uuid.UUID
+	SizeID         *uuid.UUID
+	OptionIds      []uuid.UUID
+	Note           *string
+	Quantity       int32
+	Name           string
+	NameAm         *string
+	SizeName       *string
+	SizeNameAm     *string
+	Options        []byte
+	UnitPriceCents int64
+	AddedBy        uuid.UUID
+	AddedAt        time.Time
+}
+
 type Order struct {
 	ID             uuid.UUID
 	BranchID       uuid.UUID
