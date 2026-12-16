@@ -89,6 +89,31 @@ func (q *Queries) AccountsSent(ctx context.Context, arg AccountsSentParams) erro
 	return err
 }
 
+const activeBranchIDs = `-- name: ActiveBranchIDs :many
+SELECT id FROM branches WHERE active ORDER BY id
+`
+
+// The branches switched on: their guests are told when the accounts change.
+func (q *Queries) ActiveBranchIDs(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, activeBranchIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const addAccount = `-- name: AddAccount :exec
 INSERT INTO bank_accounts (position, branch_id, bank, number) VALUES ($1, $2, $3, $4)
 `

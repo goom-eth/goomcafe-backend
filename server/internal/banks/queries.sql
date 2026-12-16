@@ -57,3 +57,7 @@ UPDATE bank_account_list SET version = version + 1, changed_at = @at, changed_by
 -- name: AccountsSent :exec
 -- Goom Verify holds this version. An older one, sent late, changes nothing.
 UPDATE bank_account_list SET sent_version = @version, sent_at = @at WHERE sent_version < @version;
+
+-- name: ActiveBranchIDs :many
+-- The branches switched on: their guests are told when the accounts change.
+SELECT id FROM branches WHERE active ORDER BY id;

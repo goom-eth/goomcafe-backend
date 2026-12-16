@@ -213,6 +213,12 @@ func TestBillPlease(t *testing.T) {
 		t.Errorf("the bill was asked at %v", asked)
 	}
 
+	// "Bill please" rests four minutes, not two.
+	c.clock.Advance(2 * time.Minute)
+	if left, _ := secondsLeft(c.call(p, "bill", 409)); left != 120 {
+		t.Errorf("bill please two minutes on rests %d seconds more, want 120", left)
+	}
+
 	// Tapping again, or the waiter asking, changes the visit no more.
 	c.clock.Advance(2 * time.Minute)
 	if again := c.tap(p, "bill"); again.ID != bill.ID || again.Taps != 2 {
@@ -590,22 +596,27 @@ func TestTheQuietEnd(t *testing.T) {
 		t.Fatalf("four minutes on: %v", kinds(got))
 	}
 
-	// Five minutes after its tap, the bill ends; the visit stays at the bill.
+	// Five minutes after its tap, the bill still waits: it rests four
+	// minutes, so it ends three minutes after that.
 	c.clock.Advance(time.Minute)
 	c.endQuiet()
-	if got := c.ending(bill.ID); got != "ended quiet" {
-		t.Errorf("the bill: %s", got)
+	if got := c.ending(bill.ID); got != "open" {
+		t.Errorf("the bill, five minutes on: %s", got)
 	}
 	if got := c.ending(call.ID); got != "called_again" {
 		t.Errorf("the call, tapped again later: %s", got)
 	}
+
+	// Seven minutes after its tap, the bill ends; the visit stays at the
+	// bill. The call ends too, five minutes after its second tap.
+	c.clock.Advance(2 * time.Minute)
+	c.endQuiet()
+	if got := c.ending(bill.ID); got != "ended quiet" {
+		t.Errorf("the bill: %s", got)
+	}
 	if v := c.visitOf(r); v.Visit.State != "bill" || len(v.Requests) != 0 {
 		t.Errorf("table 3's phone: %+v", v)
 	}
-
-	// The call, five minutes after its second tap.
-	c.clock.Advance(2 * time.Minute)
-	c.endQuiet()
 	if got := c.ending(call.ID); got != "ended quiet" {
 		t.Errorf("the call: %s", got)
 	}
@@ -647,8 +658,8 @@ func TestTheQuietEnd(t *testing.T) {
 	}
 }
 
-// Before a table has a visit, its phones share its calls, and each keeps
-// its own orders. A phone in no visit that acts while the table has one
+// Before a table has a visit, its phones share its calls, its orders and
+// their requests (the website's handoff, C5). A phone in no visit that acts while the table has one
 // joins it.
 func TestPhonesShareATablesCalls(t *testing.T) {
 	c := newCafe(t)
@@ -670,8 +681,9 @@ func TestPhonesShareATablesCalls(t *testing.T) {
 	}
 
 	o := c.sendOrder(p, order(line(c.tibs, 1, nil)))
-	if v := c.visitOf(q); len(v.Requests) != 1 || v.Requests[0].ID != call.ID {
-		t.Errorf("the other phone shows %+v", v.Requests)
+	if v := c.visitOf(q); len(v.Requests) != 2 || v.Requests[0].ID != call.ID || *v.Requests[1].OrderID != o.ID ||
+		len(v.Orders) != 1 || v.Orders[0].ID != o.ID || v.Orders[0].Mine {
+		t.Errorf("the other phone shows %+v and %+v", v.Orders, v.Requests)
 	}
 	if v := c.visitOf(p); len(v.Requests) != 2 || *v.Requests[1].OrderID != o.ID {
 		t.Errorf("the sender shows %+v", v.Requests)

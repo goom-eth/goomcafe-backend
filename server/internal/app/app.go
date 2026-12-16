@@ -141,6 +141,7 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 		partner = goomverify.New(cfg.GoomVerifyURL, a.keys.Func(keys.GoomVerify))
 	}
 	a.banks = banks.New(a.db, a.audit, partner, a.log, a.clock)
+	a.banks.UseEvents(a.events)
 	a.payments = payments.New(a.db, a.audit, a.events, a.service, a.auth, partner, a.log, a.clock)
 	a.service.UseBills(bills{a.payments})
 	a.jobs.Add(jobs.Job{Name: "payments.forget_names", Every: payments.ForgetNamesEvery, Run: a.payments.ForgetNames})

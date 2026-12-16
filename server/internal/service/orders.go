@@ -234,7 +234,7 @@ func (s *Service) sendOrder(w http.ResponseWriter, r *http.Request) error {
 		}
 
 		var visit *uuid.UUID
-		if v, err := phoneVisit(ctx, q, g); err != nil {
+		if v, err := phoneVisit(ctx, q, g, s.now()); err != nil {
 			return err
 		} else if v != nil {
 			visit = &v.ID
@@ -980,6 +980,14 @@ func (s *Service) audience(ctx context.Context, q *servicedb.Queries, table uuid
 	}
 	if visit != nil {
 		phones, err := q.VisitPhones(ctx, *visit)
+		if err != nil {
+			return nil, to, err
+		}
+		to.Guests = phones
+	} else {
+		// Before the table has a visit, every phone there sees its orders
+		// (the website's handoff, C5).
+		phones, err := q.WaitingPhones(ctx, servicedb.WaitingPhonesParams{TableID: table, Since: s.now().Add(-codeLasts)})
 		if err != nil {
 			return nil, to, err
 		}

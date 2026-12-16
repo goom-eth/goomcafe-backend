@@ -3,8 +3,11 @@
 -- branch are switched on. A code that was replaced is in no row.
 SELECT c.name      AS cafe_name,
        c.languages AS cafe_languages,
+       c.logo      AS cafe_logo,
        b.id        AS branch_id,
        b.name      AS branch_name,
+       b.name_am   AS branch_name_am,
+       b.cover     AS branch_cover,
        t.number,
        a.name      AS area_name,
        a.name_am   AS area_name_am

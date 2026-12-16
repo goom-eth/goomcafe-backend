@@ -77,7 +77,7 @@ func (a *App) routes() http.Handler {
 	a.auth.Register(api)
 	a.banks.Register(api)
 	a.buzz.Register(api)
-	cafe.RegisterWith(api, a.db, a.audit, a.newBranch)
+	cafe.RegisterWith(api, a.db, a.audit, a.newBranch, a.photos)
 	devices.Register(api, a.db, a.audit, a.clock)
 	a.hub.Register(stream, a.auth.Recheck)
 	guest.Register(api, a.db)

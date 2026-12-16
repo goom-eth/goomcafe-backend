@@ -17,10 +17,12 @@ type Cafe struct {
 	Languages []string `json:"languages"`
 	Calendar  string   `json:"calendar"`
 	VATRateBP int32    `json:"vat_rate_bp"`
+	// LogoURL is the cafe's one logo, shown in every branch; null for none.
+	LogoURL *string `json:"logo_url"`
 }
 
 func cafeOf(c cafedb.Cafe) Cafe {
-	return Cafe{Name: c.Name, Address: c.Address, Languages: c.Languages, Calendar: c.Calendar, VATRateBP: c.VatRateBp}
+	return Cafe{Name: c.Name, Address: c.Address, Languages: c.Languages, Calendar: c.Calendar, VATRateBP: c.VatRateBp, LogoURL: PhotoURL(c.Logo)}
 }
 
 // The values the contract allows. The database checks them too.

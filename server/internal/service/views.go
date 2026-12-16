@@ -26,6 +26,9 @@ type Order struct {
 	HandledAt  *time.Time  `json:"handled_at"`
 	TotalCents int64       `json:"total_cents"`
 	Items      []OrderItem `json:"items"`
+	// code is the order's short code, which guests see once it is
+	// confirmed.
+	code string
 }
 
 // OrderItem is one line of an order. Its names and prices are as they were
@@ -106,7 +109,7 @@ func request(r servicedb.Request) Request {
 	return Request{
 		ID: r.ID, Kind: r.Kind, TableID: r.TableID, VisitID: r.VisitID, OrderID: r.OrderID,
 		WaiterID: r.WaiterID, Taps: r.Taps, State: r.State, OpenedAt: r.OpenedAt,
-		LastTapAt: r.LastTapAt, RestingUntil: r.LastTapAt.Add(rest), AlertAt: r.AlertAt,
+		LastTapAt: r.LastTapAt, RestingUntil: r.LastTapAt.Add(restOf(r.Kind)), AlertAt: r.AlertAt,
 		EndedAt: r.EndedAt, EndReason: r.EndReason, EndedBy: r.EndedBy,
 	}
 }
@@ -152,7 +155,7 @@ func withItems(ctx context.Context, q *servicedb.Queries, rows []servicedb.Order
 		order := Order{
 			ID: o.ID, TableID: o.TableID, VisitID: o.VisitID, Source: o.Source, State: o.State,
 			SentAt: o.SentAt, SentBy: o.SentBy, HandledBy: o.HandledBy, HandledAt: o.HandledAt,
-			Items: byOrder[o.ID],
+			Items: byOrder[o.ID], code: o.Code,
 		}
 		if order.Items == nil {
 			order.Items = []OrderItem{}
@@ -257,7 +260,10 @@ type GuestVisitAt struct {
 // GuestOrder is an order, as a guest's phone sees it: no person, no ID of
 // the table or the visit.
 type GuestOrder struct {
-	ID         uuid.UUID        `json:"id"`
+	ID uuid.UUID `json:"id"`
+	// Code is the order's short code, for the receipt: null until a waiter
+	// confirms the order (the guest page shows no code before).
+	Code       *string          `json:"code"`
 	Mine       bool             `json:"mine"`
 	Source     string           `json:"source"`
 	State      string           `json:"state"`
@@ -268,7 +274,10 @@ type GuestOrder struct {
 
 // GuestOrderItem is a line of an order, as a guest's phone sees it.
 type GuestOrderItem struct {
-	ID             uuid.UUID          `json:"id"`
+	ID uuid.UUID `json:"id"`
+	// ItemID is the dish of the menu, so that a sold-out line can offer
+	// another.
+	ItemID         uuid.UUID          `json:"item_id"`
 	Name           string             `json:"name"`
 	NameAm         *string            `json:"name_am"`
 	SizeName       *string            `json:"size_name"`
@@ -305,13 +314,17 @@ func guestOrder(o Order, phone uuid.UUID, sender *uuid.UUID) GuestOrder {
 		ID: o.ID, Mine: sender != nil && *sender == phone, Source: o.Source, State: o.State,
 		SentAt: o.SentAt, TotalCents: o.TotalCents, Items: make([]GuestOrderItem, len(o.Items)),
 	}
+	if o.State == stateConfirmed && o.code != "" {
+		code := o.code
+		out.Code = &code
+	}
 	for i, it := range o.Items {
 		options := make([]GuestOrderOption, len(it.Options))
 		for j, op := range it.Options {
 			options[j] = GuestOrderOption{Name: op.Name, NameAm: op.NameAm, ExtraPriceCents: op.ExtraPriceCents}
 		}
 		out.Items[i] = GuestOrderItem{
-			ID: it.ID, Name: it.Name, NameAm: it.NameAm, SizeName: it.SizeName, SizeNameAm: it.SizeNameAm,
+			ID: it.ID, ItemID: it.ItemID, Name: it.Name, NameAm: it.NameAm, SizeName: it.SizeName, SizeNameAm: it.SizeNameAm,
 			Options: options, Quantity: it.Quantity, UnitPriceCents: it.UnitPriceCents,
 			LineCents: it.LineCents, Note: it.Note, State: it.State, RefusedReason: it.RefusedReason,
 		}
@@ -322,7 +335,7 @@ func guestOrder(o Order, phone uuid.UUID, sender *uuid.UUID) GuestOrder {
 func guestRequest(r servicedb.Request) GuestRequest {
 	return GuestRequest{
 		ID: r.ID, Kind: r.Kind, OrderID: r.OrderID, Taps: r.Taps, State: r.State,
-		RestingUntil: r.LastTapAt.Add(rest),
+		RestingUntil: r.LastTapAt.Add(restOf(r.Kind)),
 	}
 }
 
@@ -333,7 +346,7 @@ func firstName(name string) string {
 }
 
 // readPhone reads what a guest's phone shows.
-func readPhone(ctx context.Context, q *servicedb.Queries, phoneID uuid.UUID) (GuestVisit, error) {
+func readPhone(ctx context.Context, q *servicedb.Queries, phoneID uuid.UUID, now time.Time) (GuestVisit, error) {
 	phone, err := q.GetPhone(ctx, phoneID)
 	if err != nil {
 		return GuestVisit{}, err
@@ -355,7 +368,9 @@ func readPhone(ctx context.Context, q *servicedb.Queries, phoneID uuid.UUID) (Gu
 		out.Visit = &GuestVisitAt{State: v.State, OpenedAt: v.OpenedAt}
 	}
 
-	rows, err := q.PhoneOrders(ctx, servicedb.PhoneOrdersParams{VisitID: phone.VisitID, GuestDeviceID: phone.ID})
+	rows, err := q.PhoneOrders(ctx, servicedb.PhoneOrdersParams{
+		VisitID: phone.VisitID, GuestDeviceID: phone.ID, TableID: phone.TableID, Since: now.Add(-idleEnds),
+	})
 	if err != nil {
 		return GuestVisit{}, err
 	}
@@ -386,7 +401,7 @@ func readPhone(ctx context.Context, q *servicedb.Queries, phoneID uuid.UUID) (Gu
 		}
 	}
 
-	requests, err := q.PhoneRequests(ctx, servicedb.PhoneRequestsParams{TableID: phone.TableID, VisitID: phone.VisitID, GuestDeviceID: phoneID})
+	requests, err := q.PhoneRequests(ctx, servicedb.PhoneRequestsParams{TableID: phone.TableID, VisitID: phone.VisitID})
 	if err != nil {
 		return GuestVisit{}, err
 	}

@@ -59,11 +59,16 @@ type Table struct {
 type Cafe struct {
 	Name      string   `json:"name"`
 	Languages []string `json:"languages"`
+	// LogoURL is the cafe's one logo; null for none.
+	LogoURL *string `json:"logo_url"`
 }
 
 // Branch matches the GuestBranch schema.
 type Branch struct {
-	Name string `json:"name"`
+	Name   string  `json:"name"`
+	NameAm *string `json:"name_am"`
+	// CoverURL is the branch's own cover; null for none.
+	CoverURL *string `json:"cover_url"`
 }
 
 // TableInfo matches the GuestTableInfo schema.
@@ -147,8 +152,8 @@ func (h *handlers) table(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		answer = Table{
-			Cafe:   Cafe{Name: row.CafeName, Languages: row.CafeLanguages},
-			Branch: Branch{Name: row.BranchName},
+			Cafe:   Cafe{Name: row.CafeName, Languages: row.CafeLanguages, LogoURL: photoURL(row.CafeLogo)},
+			Branch: Branch{Name: row.BranchName, NameAm: row.BranchNameAm, CoverURL: photoURL(row.BranchCover)},
 			Table:  TableInfo{Number: row.Number, AreaName: row.AreaName, AreaNameAm: row.AreaNameAm},
 			Menu:   menu,
 		}
@@ -210,4 +215,13 @@ func readMenu(ctx context.Context, q *guestdb.Queries, branch uuid.UUID) (Menu, 
 		menu.Items = append(menu.Items, item)
 	}
 	return menu, nil
+}
+
+// photoURL is where a stored photo is served, or nil for none.
+func photoURL(stored *string) *string {
+	if stored == nil {
+		return nil
+	}
+	u := photoPath + *stored
+	return &u
 }

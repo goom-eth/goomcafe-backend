@@ -38,6 +38,7 @@ import (
 
 	"goomcafe.et/server/internal/audit"
 	"goomcafe.et/server/internal/banks/banksdb"
+	"goomcafe.et/server/internal/events"
 	"goomcafe.et/server/internal/goomverify"
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/actor"
@@ -61,6 +62,14 @@ const maxAccounts = 100
 // The audit action of this package, as the contract lists it.
 const actionAccountsReplaced = "bank_accounts.replaced"
 
+// eventAccountsChanged tells every guest phone that the accounts on its
+// pay screen changed (the website's handoff of 16 December 2026, D1).
+const eventAccountsChanged = "bank_accounts.changed"
+
+// CodeAccountsChanged answers a save made from a list that has changed
+// since it was read. It is in the API contract.
+const CodeAccountsChanged apierr.Code = "accounts_changed"
+
 // number is an account number, or a wallet's phone number: digits only.
 var number = regexp.MustCompile(`^[0-9]{1,64}$`)
 
@@ -73,7 +82,13 @@ type Banks struct {
 	clock clock.Clock
 	// sending lets one send of the accounts run at a time.
 	sending sync.Mutex
+	// events tells the guests' phones of a change (UseEvents).
+	events *events.Log
 }
+
+// UseEvents lets the banks tell the guests' phones when the accounts
+// change. Until it is given, nobody is told (the banks' own tests).
+func (b *Banks) UseEvents(ev *events.Log) { b.events = ev }
 
 // New returns the banks. gv is Goom Verify, or nil when the server has no
 // address for it. c may be nil for the system clock.
@@ -259,6 +274,10 @@ func accountsOf(rows []banksdb.AccountsRow) []BankAccount {
 
 type accountsUpdate struct {
 	Accounts []BankAccount `json:"accounts"`
+	// ChangedAt is the changed_at of the list the page read. When it is
+	// sent, the save is refused if the list changed since (null: it had
+	// never changed).
+	ChangedAt httpx.Nullable[time.Time] `json:"changed_at"`
 }
 
 func (b *Banks) replaceAccounts(w http.ResponseWriter, r *http.Request) error {
@@ -273,8 +292,12 @@ func (b *Banks) replaceAccounts(w http.ResponseWriter, r *http.Request) error {
 
 	err := b.db.InTx(ctx, func(tx db.Tx) error {
 		q := banksdb.New(tx)
-		if _, err := q.LockAccountList(ctx); err != nil {
+		list, err := q.LockAccountList(ctx)
+		if err != nil {
 			return err
+		}
+		if req.ChangedAt.Set && !sameTime(req.ChangedAt.Ptr(), list.ChangedAt) {
+			return apierr.Conflict(CodeAccountsChanged, "The accounts changed since this page read them. Read them again.")
 		}
 		before, err := q.Accounts(ctx)
 		if err != nil {
@@ -292,11 +315,27 @@ func (b *Banks) replaceAccounts(w http.ResponseWriter, r *http.Request) error {
 		if err := q.AccountsChanged(ctx, banksdb.AccountsChangedParams{At: &now, By: &by}); err != nil {
 			return err
 		}
-		return b.audit.Record(ctx, tx, audit.Entry{
+		err = b.audit.Record(ctx, tx, audit.Entry{
 			Action:    actionAccountsReplaced,
 			ThingType: audit.ThingCafe,
 			Details:   audit.Details{}.Change("accounts", accountsOf(before), req.Accounts),
 		})
+		if err != nil || b.events == nil {
+			return err
+		}
+		// Every guest phone of every branch, last in the transaction: the
+		// cafe's accounts are shown in each branch.
+		branches, err := q.ActiveBranchIDs(ctx)
+		if err != nil {
+			return err
+		}
+		for _, branch := range branches {
+			e := events.Event{Kind: eventAccountsChanged, BranchID: branch, To: events.Audience{AllGuests: true}}
+			if err := b.events.Record(ctx, tx, e); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -411,4 +450,13 @@ func (b *Banks) SendAccounts(ctx context.Context) error {
 	}
 	now := b.clock.Now()
 	return banksdb.New(b.db).AccountsSent(ctx, banksdb.AccountsSentParams{Version: list.Version, At: &now})
+}
+
+// sameTime reports whether two times of the list are the same, to the
+// microsecond the database keeps.
+func sameTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Truncate(time.Microsecond).Equal(b.Truncate(time.Microsecond))
 }

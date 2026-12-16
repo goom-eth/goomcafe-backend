@@ -67,6 +67,11 @@ type Line struct {
 	NameAm    string `json:"name_am"`
 	Qty       int32  `json:"qty"`
 	UnitPrice int64  `json:"unit_price"`
+	// The dish of the menu, and its own names without the size: the night
+	// report adds the dishes up by them.
+	item   uuid.UUID
+	dish   string
+	dishAm string
 }
 
 // Printed is the cafe's printed receipt, when the waiter scanned one: a
@@ -326,7 +331,10 @@ func (r *reader) orders(ctx context.Context, today bool, visits, ids []uuid.UUID
 					nameAm += " (" + firstOf(l.SizeNameAm, l.SizeName) + ")"
 				}
 			}
-			order.Lines = append(order.Lines, Line{Name: name, NameAm: nameAm, Qty: l.Quantity, UnitPrice: l.UnitPriceCents})
+			order.Lines = append(order.Lines, Line{
+				Name: name, NameAm: nameAm, Qty: l.Quantity, UnitPrice: l.UnitPriceCents,
+				item: l.ItemID, dish: l.Name, dishAm: l.NameAm,
+			})
 			order.Total += int64(l.Quantity) * l.UnitPriceCents
 		}
 		if o.VisitID != nil {

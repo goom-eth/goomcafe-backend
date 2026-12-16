@@ -45,6 +45,27 @@ type OrdersPage struct {
 	Total int64 `json:"total"`
 	Paid  int64 `json:"paid"`
 	Owed  int64 `json:"owed"`
+	// Choices are what the filters offer: the waiters, the ways of paying
+	// and the tables of every order of the days, whatever the filters (the
+	// website's handoff, B3).
+	Choices OrderChoices `json:"choices"`
+}
+
+// OrderChoices are the filters' choices of a list of orders.
+type OrderChoices struct {
+	// Waiters are the waiters' names, as the waiter filter takes them.
+	Waiters []string `json:"waiters"`
+	// PaidWith are the banks the orders were paid with, as paid_with says.
+	PaidWith []string `json:"paid_with"`
+	// Tables are the tables, by their ID, as the table filter takes them.
+	Tables []ChoiceTable `json:"tables"`
+}
+
+// ChoiceTable is a table the table filter offers.
+type ChoiceTable struct {
+	ID      uuid.UUID `json:"id"`
+	Name    string    `json:"name"`
+	Removed bool      `json:"removed"`
 }
 
 const (
@@ -149,7 +170,7 @@ func (b *Board) listOrders(w http.ResponseWriter, r *http.Request) error {
 	if raw := query.Get("codes"); raw != "" {
 		codes = strings.Split(raw, ",")
 	}
-	out := OrdersPage{Items: []ListedOrder{}, All: len(all)}
+	out := OrdersPage{Items: []ListedOrder{}, All: len(all), Choices: choicesOf(all)}
 	var fits []ListedOrder
 	for _, o := range all {
 		if paid != "" && !fitsPaid(o.Order, paid) ||
@@ -248,4 +269,46 @@ func fitsPaid(o Order, paid string) bool {
 		return o.Payment == "not_checked" && o.PaidWith != nil && *o.PaidWith == bank
 	}
 	return o.Payment == "verified" && o.PaidWith != nil && *o.PaidWith == paid
+}
+
+// choicesOf is what the filters offer for the orders: each waiter, bank and
+// table once, sorted by name.
+func choicesOf(orders []ListedOrder) OrderChoices {
+	out := OrderChoices{Waiters: []string{}, PaidWith: []string{}, Tables: []ChoiceTable{}}
+	seen := map[string]bool{}
+	tables := map[uuid.UUID]bool{}
+	for _, o := range orders {
+		if o.WaiterName != nil && !seen["w "+*o.WaiterName] {
+			seen["w "+*o.WaiterName] = true
+			out.Waiters = append(out.Waiters, *o.WaiterName)
+		}
+		if o.PaidWith != nil && !seen["p "+*o.PaidWith] {
+			seen["p "+*o.PaidWith] = true
+			out.PaidWith = append(out.PaidWith, *o.PaidWith)
+		}
+		if !tables[o.TableID] {
+			tables[o.TableID] = true
+			out.Tables = append(out.Tables, ChoiceTable{ID: o.TableID, Name: o.TableName, Removed: o.TableRemoved})
+		}
+	}
+	slices.Sort(out.Waiters)
+	slices.Sort(out.PaidWith)
+	slices.SortFunc(out.Tables, func(a, b ChoiceTable) int { return byTableName(a.Name, b.Name) })
+	return out
+}
+
+// byTableName puts table names in the pages' order: numbers by their value
+// (1, 2, … 10), then other names.
+func byTableName(a, b string) int {
+	na, errA := strconv.Atoi(a)
+	nb, errB := strconv.Atoi(b)
+	switch {
+	case errA == nil && errB == nil:
+		return na - nb
+	case errA == nil:
+		return -1
+	case errB == nil:
+		return 1
+	}
+	return strings.Compare(a, b)
 }

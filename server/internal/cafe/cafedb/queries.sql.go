@@ -14,7 +14,7 @@ import (
 const createBranch = `-- name: CreateBranch :one
 INSERT INTO branches (name, address)
 VALUES ($1, $2)
-RETURNING id, name, address, active, created_at, updated_at, closing_minute
+RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
 `
 
 type CreateBranchParams struct {
@@ -34,12 +34,14 @@ func (q *Queries) CreateBranch(ctx context.Context, arg CreateBranchParams) (Bra
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ClosingMinute,
+		&i.NameAm,
+		&i.Cover,
 	)
 	return i, err
 }
 
 const getBranch = `-- name: GetBranch :one
-SELECT id, name, address, active, created_at, updated_at, closing_minute
+SELECT id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
 FROM branches
 WHERE id = $1
 `
@@ -55,12 +57,14 @@ func (q *Queries) GetBranch(ctx context.Context, id uuid.UUID) (Branch, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ClosingMinute,
+		&i.NameAm,
+		&i.Cover,
 	)
 	return i, err
 }
 
 const getBranchForUpdate = `-- name: GetBranchForUpdate :one
-SELECT id, name, address, active, created_at, updated_at, closing_minute
+SELECT id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
 FROM branches
 WHERE id = $1
 FOR UPDATE
@@ -77,12 +81,14 @@ func (q *Queries) GetBranchForUpdate(ctx context.Context, id uuid.UUID) (Branch,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ClosingMinute,
+		&i.NameAm,
+		&i.Cover,
 	)
 	return i, err
 }
 
 const getCafe = `-- name: GetCafe :one
-SELECT id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at
+SELECT id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at, logo
 FROM cafe
 `
 
@@ -99,12 +105,13 @@ func (q *Queries) GetCafe(ctx context.Context) (Cafe, error) {
 		&i.VatRateBp,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Logo,
 	)
 	return i, err
 }
 
 const getCafeForUpdate = `-- name: GetCafeForUpdate :one
-SELECT id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at
+SELECT id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at, logo
 FROM cafe
 FOR UPDATE
 `
@@ -123,6 +130,7 @@ func (q *Queries) GetCafeForUpdate(ctx context.Context) (Cafe, error) {
 		&i.VatRateBp,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Logo,
 	)
 	return i, err
 }
@@ -161,7 +169,7 @@ func (q *Queries) ListActiveBranchNames(ctx context.Context) ([]ListActiveBranch
 }
 
 const listBranches = `-- name: ListBranches :many
-SELECT id, name, address, active, created_at, updated_at, closing_minute
+SELECT id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
 FROM branches
 ORDER BY lower(name)
 `
@@ -184,6 +192,8 @@ func (q *Queries) ListBranches(ctx context.Context) ([]Branch, error) {
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.ClosingMinute,
+			&i.NameAm,
+			&i.Cover,
 		); err != nil {
 			return nil, err
 		}
@@ -195,11 +205,65 @@ func (q *Queries) ListBranches(ctx context.Context) ([]Branch, error) {
 	return items, nil
 }
 
+const setBranchCover = `-- name: SetBranchCover :one
+UPDATE branches
+SET cover = $1
+WHERE id = $2
+RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
+`
+
+type SetBranchCoverParams struct {
+	Cover *string
+	ID    uuid.UUID
+}
+
+// A branch's own cover: a photo's name, or NULL for none.
+func (q *Queries) SetBranchCover(ctx context.Context, arg SetBranchCoverParams) (Branch, error) {
+	row := q.db.QueryRow(ctx, setBranchCover, arg.Cover, arg.ID)
+	var i Branch
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Address,
+		&i.Active,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ClosingMinute,
+		&i.NameAm,
+		&i.Cover,
+	)
+	return i, err
+}
+
+const setCafeLogo = `-- name: SetCafeLogo :one
+UPDATE cafe
+SET logo = $1
+RETURNING id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at, logo
+`
+
+// The cafe's one logo: a photo's name, or NULL for none.
+func (q *Queries) SetCafeLogo(ctx context.Context, logo *string) (Cafe, error) {
+	row := q.db.QueryRow(ctx, setCafeLogo, logo)
+	var i Cafe
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Address,
+		&i.Languages,
+		&i.Calendar,
+		&i.VatRateBp,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Logo,
+	)
+	return i, err
+}
+
 const setClosingMinute = `-- name: SetClosingMinute :one
 UPDATE branches
 SET closing_minute = $1
 WHERE id = $2
-RETURNING id, name, address, active, created_at, updated_at, closing_minute
+RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
 `
 
 type SetClosingMinuteParams struct {
@@ -219,6 +283,8 @@ func (q *Queries) SetClosingMinute(ctx context.Context, arg SetClosingMinutePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ClosingMinute,
+		&i.NameAm,
+		&i.Cover,
 	)
 	return i, err
 }
@@ -226,14 +292,16 @@ func (q *Queries) SetClosingMinute(ctx context.Context, arg SetClosingMinutePara
 const updateBranch = `-- name: UpdateBranch :one
 UPDATE branches
 SET name    = $1,
-    address = $2,
-    active  = $3
-WHERE id = $4
-RETURNING id, name, address, active, created_at, updated_at, closing_minute
+    name_am = $2,
+    address = $3,
+    active  = $4
+WHERE id = $5
+RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
 `
 
 type UpdateBranchParams struct {
 	Name    string
+	NameAm  *string
 	Address string
 	Active  bool
 	ID      uuid.UUID
@@ -243,6 +311,7 @@ type UpdateBranchParams struct {
 func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Branch, error) {
 	row := q.db.QueryRow(ctx, updateBranch,
 		arg.Name,
+		arg.NameAm,
 		arg.Address,
 		arg.Active,
 		arg.ID,
@@ -256,6 +325,8 @@ func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Bra
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ClosingMinute,
+		&i.NameAm,
+		&i.Cover,
 	)
 	return i, err
 }
@@ -267,7 +338,7 @@ SET name        = $1,
     languages   = $3,
     calendar    = $4,
     vat_rate_bp = $5
-RETURNING id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at
+RETURNING id, name, address, languages, calendar, vat_rate_bp, created_at, updated_at, logo
 `
 
 type UpdateCafeParams struct {
@@ -296,6 +367,7 @@ func (q *Queries) UpdateCafe(ctx context.Context, arg UpdateCafeParams) (Cafe, e
 		&i.VatRateBp,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Logo,
 	)
 	return i, err
 }

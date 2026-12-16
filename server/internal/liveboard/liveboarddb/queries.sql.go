@@ -723,7 +723,7 @@ func (q *Queries) OrderCodes(ctx context.Context, visits []uuid.UUID) ([]OrderCo
 }
 
 const orderLines = `-- name: OrderLines :many
-SELECT order_id, name, coalesce(name_am, '')::text AS name_am,
+SELECT order_id, item_id, name, coalesce(name_am, '')::text AS name_am,
        coalesce(size_name, '')::text AS size_name, coalesce(size_name_am, '')::text AS size_name_am,
        quantity, unit_price_cents, state
 FROM order_items
@@ -733,6 +733,7 @@ ORDER BY order_id, position
 
 type OrderLinesRow struct {
 	OrderID        uuid.UUID
+	ItemID         uuid.UUID
 	Name           string
 	NameAm         string
 	SizeName       string
@@ -754,6 +755,7 @@ func (q *Queries) OrderLines(ctx context.Context, orderIds []uuid.UUID) ([]Order
 		var i OrderLinesRow
 		if err := rows.Scan(
 			&i.OrderID,
+			&i.ItemID,
 			&i.Name,
 			&i.NameAm,
 			&i.SizeName,

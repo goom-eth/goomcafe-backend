@@ -28,7 +28,7 @@
 // events; its requests still go to its own waiter. When who serves which
 // table changes, the open requests follow (TablesChanged).
 //
-// After a tap, a button rests two minutes. The second tap reminds the
+// After a tap, a button rests two minutes ("bill please" four). The second tap reminds the
 // waiter; the third reaches every waiter. What nobody tapped again for five
 // minutes ends quietly (EndQuiet, point 14).
 //
@@ -144,13 +144,23 @@ const (
 	tableBurst     = 20
 )
 
-// A guest's button rests after a tap. What nobody tapped again for quiet
-// after the last tap ends by itself: the rest, and three minutes more
-// (point 14).
+// A guest's button rests after a tap: "call the waiter" and an order's
+// reminder two minutes, "bill please" four (the website's handoff of 16
+// December 2026, A2). What nobody tapped again ends by itself after the
+// rest and three minutes more (point 14).
 const (
-	rest  = 2 * time.Minute
-	quiet = rest + 3*time.Minute
+	rest     = 2 * time.Minute
+	billRest = 4 * time.Minute
+	calmer   = 3 * time.Minute
 )
+
+// restOf is how long a request's button rests after a tap.
+func restOf(kind string) time.Duration {
+	if kind == kindBill {
+		return billRest
+	}
+	return rest
+}
 
 // QuietEvery is how often the quiet end runs: an ending may be up to this
 // late.

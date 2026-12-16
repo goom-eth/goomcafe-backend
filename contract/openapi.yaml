@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.27.2
+  version: 0.28.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -936,13 +936,17 @@ paths:
                 branches:
                   - id: 2a4c6e80-1b3d-4f5a-9c7e-0b2d4f6a8c1e
                     name: Bole
+                    name_am: ቦሌ
                     address: Bole road, next to the stadium
                     active: true
+                    cover_url: /photos/2qkzv6f4xjw3r7cyb5ntmh2pda.webp
                     closing_time: "23:00"
                   - id: 7f1e3d5c-9b8a-4c6d-8e2f-1a3b5c7d9e0f
                     name: Piassa
+                    name_am: null
                     address: ""
                     active: false
+                    cover_url: null
                     closing_time: "00:00"
         default:
           $ref: "#/components/responses/Error"
@@ -1951,6 +1955,7 @@ paths:
                 languages: [am, en]
                 calendar: ethiopian
                 vat_rate_bp: 1500
+                logo_url: /photos/m3ylqx7ihbcutq5q6lnfp3kcxa.webp
         default:
           $ref: "#/components/responses/Error"
     patch:
@@ -1972,6 +1977,67 @@ paths:
       responses:
         "200":
           description: The cafe, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cafe"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /cafe/logo:
+    put:
+      tags: [cafe]
+      operationId: setCafeLogo
+      summary: Set the cafe's logo
+      x-access-level: manager
+      description: |
+        One logo for the whole cafe, shown in every branch, on the staff pages and the guest
+        page (0.28.0). The owner or any manager sets it. As a dish's photo, the body is the
+        picture itself (JPEG, PNG or WebP, at most 5 MB); the staff pages send a small square
+        WebP. `GET /cafe` then gives it as `logo_url`.
+
+        Logged as `cafe.logo_set`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 413 | `body_too_large` | The picture is over the size limit |
+        | 422 | `photo_not_allowed` | The body is not a JPEG, PNG or WebP picture, or it is damaged |
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/png:
+            schema:
+              type: string
+              format: binary
+          image/webp:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The cafe, with its logo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cafe"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [cafe]
+      operationId: removeCafeLogo
+      summary: Remove the cafe's logo
+      x-access-level: manager
+      description: |
+        The cafe has no logo again; the pages show its name. Logged as `cafe.logo_removed`.
+      responses:
+        "200":
+          description: The cafe, with no logo
           content:
             application/json:
               schema:
@@ -2064,6 +2130,69 @@ paths:
       responses:
         "200":
           description: The branch, with its new closing time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/cover:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    put:
+      tags: [branches]
+      operationId: setBranchCover
+      summary: Set the branch's cover
+      x-access-level: manager
+      description: |
+        The wide picture at the top of the branch's guest page (0.28.0). Each branch has its
+        own: a manager sets their own branch's, the owner any branch's. The body is the
+        picture itself, as a dish's photo (JPEG, PNG or WebP, at most 5 MB). `GET /branches`
+        and `GET /guest/tables/{sticker_code}` then give it as `cover_url`.
+
+        Logged as `branch.cover_set`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 413 | `body_too_large` | The picture is over the size limit |
+        | 422 | `photo_not_allowed` | The body is not a JPEG, PNG or WebP picture, or it is damaged |
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/png:
+            schema:
+              type: string
+              format: binary
+          image/webp:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The branch, with its cover
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Branch"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [branches]
+      operationId: removeBranchCover
+      summary: Remove the branch's cover
+      x-access-level: manager
+      description: |
+        The branch has no cover again. Logged as `branch.cover_removed`.
+      responses:
+        "200":
+          description: The branch, with no cover
           content:
             application/json:
               schema:
@@ -5164,10 +5293,18 @@ paths:
         written to the audit log and sent to Goom Verify, then sent again until it arrives.
         Until then `sent` is `false`, and checks still use the list Goom Verify holds.
 
+        Every guest phone of every branch is told at once (`bank_accounts.changed` on its
+        line, 0.28.0), so an open pay screen reads `GET /guest/bill` again.
+
+        A page sends back the `changed_at` of the list it read (0.28.0): the save is refused
+        with `accounts_changed` if the list changed since, so a page left open cannot
+        overwrite a newer list. Left out, the last save wins, as before.
+
         Own error codes:
 
         | Status | Code | Meaning |
         |---|---|---|
+        | 409 | `accounts_changed` | `changed_at` was sent, and the list changed since: read it again |
         | 422 | `validation_failed` | A bank that is not one of Goom Verify's, a branch that does not exist, the same account twice, or a second account at one bank for the same branch or for the whole cafe (`duplicate_bank`): Goom Verify holds one |
       requestBody:
         required: true
@@ -5483,6 +5620,8 @@ paths:
         | `action` | `thing_type` | When |
         |---|---|---|
         | `cafe.updated` | `cafe` | The cafe's settings changed |
+        | `cafe.logo_set`, `cafe.logo_removed` | `cafe` | The cafe's logo was set or removed (0.28.0) |
+        | `branch.cover_set`, `branch.cover_removed` | `branch` | A branch's cover was set or removed (0.28.0) |
         | `branch.created`, `branch.updated` | `branch` | A branch was added, changed, or switched off or on |
         | `owner.password_changed`, `owner.settings_updated` | `staff` | The owner changed their password or their own settings |
         | `staff.created`, `staff.updated` | `staff` | A person was added, renamed, or switched off or on |
@@ -5627,8 +5766,11 @@ paths:
                 cafe:
                   name: Entoto Cafe
                   languages: [am, en]
+                  logo_url: /photos/m3ylqx7ihbcutq5q6lnfp3kcxa.webp
                 branch:
                   name: Bole
+                  name_am: ቦሌ
+                  cover_url: /photos/2qkzv6f4xjw3r7cyb5ntmh2pda.webp
                 table:
                   number: 7
                   area_name: Terrace
@@ -5737,7 +5879,19 @@ paths:
         and when their buttons may be tapped again, and the total so far. The page reads it
         again after each event on its line.
 
-        Before the table has a visit, `orders` holds only this phone's own orders.
+        Before the table has a visit, `orders` holds every order of the table that is in
+        no visit yet (waiting, or refused there), from every phone, `mine` marking this
+        phone's (0.28.0; before, only its own). They count since the table's last visit
+        closed, and for six hours at most. `requests` likewise holds the table's calls,
+        "bill please" and the requests of those orders.
+
+        How long a phone sees a visit (0.28.0): while it is open, with no time limit; once it
+        is closed (paid, or closed unpaid), for **2 hours** from `closed_at`; an open visit
+        that nothing happened in for **6 hours** (no order sent or handled, no tap, no "bill
+        please") is over for guests. After that the phone is in no visit, as one that has
+        just opened the sticker: `visit` is `null`, `GET /guest/bill` and `GET
+        /guest/rating` answer `visit_not_open`, and opening the sticker again does not join
+        that visit. The staff still see it.
 
         When the table pays together with other tables (`GET /guest/bill` lists them),
         `together_orders` holds those tables' orders, so every phone draws the same bill
@@ -5762,6 +5916,7 @@ paths:
                   opened_at: "2026-12-08T15:03:40Z"
                 orders:
                   - id: 8b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e
+                    code: KMTX
                     mine: true
                     source: guest
                     state: confirmed
@@ -5769,6 +5924,7 @@ paths:
                     total_cents: 12000
                     items:
                       - id: 9c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+                        item_id: 3e5f7a9b-1c2d-4e6f-8a0b-2c4d6e8f0a1b
                         name: Macchiato
                         name_am: ማኪያቶ
                         size_name: Large
@@ -5784,6 +5940,7 @@ paths:
                         state: confirmed
                         refused_reason: null
                       - id: ac4d5e6f-7a8b-4c9d-8e0f-2a3b4c5d6e7f
+                        item_id: 4f6a8b0c-2d3e-4f5a-9b1c-3d5e7f9a1b2c
                         name: Tibs
                         name_am: ጥብስ
                         size_name: null
@@ -6071,8 +6228,13 @@ paths:
         tap of the same button is a tap on it: the second reminds the waiter, the third
         reaches every waiter of the branch.
 
-        "Bill please" also moves the visit to the bill stage. It needs an open visit;
-        "call the waiter" does not.
+        After a tap the button rests: "call the waiter" **2 minutes**, "bill please" **4
+        minutes** (0.28.0; before, 2). `resting_until` says until when. A request nobody
+        tapped again ends by itself 3 minutes after its rest.
+
+        "Bill please" also moves the visit to the bill stage. It needs an open visit, which a
+        table has only once a person of staff confirmed an order: before, it is refused with
+        `visit_not_open`. "Call the waiter" needs no visit.
 
         Own error codes:
 
@@ -8213,16 +8375,26 @@ components:
     Branch:
       type: object
       additionalProperties: false
-      required: [id, name, address, active, closing_time]
+      required: [id, name, name_am, address, active, cover_url, closing_time]
       properties:
         id:
           type: string
           format: uuid
         name:
           type: string
+        name_am:
+          type: string
+          nullable: true
+          description: The name in Amharic, for the guest page (0.28.0)
         address:
           type: string
           description: Empty when none was entered
+        cover_url:
+          type: string
+          nullable: true
+          description: |
+            The branch's own cover on the guest page, served by the server (0.28.0). `null`
+            for none. Set with `PUT /branches/{branch_id}/cover`
         active:
           type: boolean
           description: "`false` when the branch has been switched off"
@@ -8295,8 +8467,14 @@ components:
     Cafe:
       type: object
       additionalProperties: false
-      required: [name, address, languages, calendar, vat_rate_bp]
+      required: [name, address, languages, calendar, vat_rate_bp, logo_url]
       properties:
+        logo_url:
+          type: string
+          nullable: true
+          description: |
+            The cafe's one logo, shown in every branch, served by the server (0.28.0). `null`
+            for none. Set with `PUT /cafe/logo`
         name:
           type: string
         address:
@@ -8367,6 +8545,11 @@ components:
           type: string
           minLength: 1
           maxLength: 80
+        name_am:
+          type: string
+          nullable: true
+          maxLength: 80
+          description: The name in Amharic (0.28.0). `null`, or only spaces, clears it
         address:
           type: string
           maxLength: 200
@@ -9908,6 +10091,7 @@ components:
         - visit.reopened
         - visit.moved
         - stock.low
+        - bank_accounts.changed
       description: |
         | Kind | What happened |
         |---|---|
@@ -9933,6 +10117,7 @@ components:
         | `visit.reopened` | A moved payment left a settled visit owing again |
         | `visit.moved` | The guests moved to another table, with everything of theirs: on the table they left, and the one they went to |
         | `stock.low` | An ingredient of the branch went to its warning level or below. To the managers and the owner, who read the stock warnings again |
+        | `bank_accounts.changed` | The owner changed the bank accounts (0.28.0). To every guest phone of every branch, and the managers and the owner |
 
         A change to a pay group writes one event for each of its visits.
 
@@ -10662,11 +10847,19 @@ components:
     GuestOrder:
       type: object
       additionalProperties: false
-      required: [id, mine, source, state, sent_at, total_cents, items]
+      required: [id, code, mine, source, state, sent_at, total_cents, items]
       properties:
         id:
           type: string
           format: uuid
+        code:
+          type: string
+          nullable: true
+          pattern: "^[A-HJ-NP-Z]{4}$"
+          description: |
+            The order's short code, for the receipt (0.28.0): 4 capital letters without I and
+            O, made by the server, unique in the branch for its Addis day. `null` until a
+            person of staff confirms the order: a guest sees no code before.
         mine:
           type: boolean
           description: Sent from this phone
@@ -10689,11 +10882,15 @@ components:
     GuestOrderItem:
       type: object
       additionalProperties: false
-      required: [id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, line_cents, note, state, refused_reason]
+      required: [id, item_id, name, name_am, size_name, size_name_am, options, quantity, unit_price_cents, line_cents, note, state, refused_reason]
       properties:
         id:
           type: string
           format: uuid
+        item_id:
+          type: string
+          format: uuid
+          description: The dish of the menu (0.28.0), so that a sold-out line can offer another
         name:
           type: string
         name_am:
@@ -11437,6 +11634,13 @@ components:
       additionalProperties: false
       required: [accounts]
       properties:
+        changed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            The `changed_at` of the list the page read (0.28.0); `null` if it had never
+            changed. When it is sent, a list changed since is refused (`accounts_changed`)
         accounts:
           type: array
           maxItems: 100
@@ -11686,10 +11890,14 @@ components:
     GuestCafe:
       type: object
       additionalProperties: false
-      required: [name, languages]
+      required: [name, languages, logo_url]
       properties:
         name:
           type: string
+        logo_url:
+          type: string
+          nullable: true
+          description: The cafe's logo (0.28.0); `null` for none
         languages:
           type: array
           description: The languages the page offers. The first one is shown first.
@@ -11699,10 +11907,18 @@ components:
     GuestBranch:
       type: object
       additionalProperties: false
-      required: [name]
+      required: [name, name_am, cover_url]
       properties:
         name:
           type: string
+        name_am:
+          type: string
+          nullable: true
+          description: The name in Amharic (0.28.0)
+        cover_url:
+          type: string
+          nullable: true
+          description: The branch's cover (0.28.0); `null` for none
 
     GuestTableInfo:
       type: object
@@ -13458,8 +13674,32 @@ components:
     ManageNightOrder:
       type: object
       additionalProperties: false
-      required: [code, at, table_name, table_removed, confirmed, waiter_name, items, total, payment, paid_with, paid, printed]
+      required: [code, at, table_name, table_removed, confirmed, waiter_name, items, total, payment, paid_with, paid, printed, lines]
       properties:
+        lines:
+          type: array
+          description: |
+            The order's dishes (0.28.0), one line a dish with its sizes added together, for
+            "Most ordered". Lines taken off or refused are left out; their `qty` adds up to
+            `items`
+          items:
+            type: object
+            additionalProperties: false
+            required: [item_id, name, name_am, qty]
+            properties:
+              item_id:
+                type: string
+                format: uuid
+                description: The dish of the menu
+              name:
+                type: string
+                description: The dish's name when ordered, without the size
+              name_am:
+                type: string
+                nullable: true
+              qty:
+                type: integer
+                minimum: 1
         code: {type: string}
         at: {type: string, format: date-time}
         table_name: {type: string}
@@ -13561,8 +13801,41 @@ components:
     ManageOrdersPage:
       type: object
       additionalProperties: false
-      required: [items, next, count, all, total, paid, owed]
+      required: [items, next, count, all, total, paid, owed, choices]
       properties:
+        choices:
+          type: object
+          additionalProperties: false
+          required: [waiters, paid_with, tables]
+          description: |
+            What the filters offer (0.28.0): taken from every order of the days and branches
+            asked, whatever the other filters, so a choice never disappears as the list narrows
+          properties:
+            waiters:
+              type: array
+              description: The waiters' names, as `waiter` takes them, sorted
+              items:
+                type: string
+            paid_with:
+              type: array
+              description: The banks the orders were paid with, as an order's `paid_with`, sorted
+              items:
+                type: string
+            tables:
+              type: array
+              description: The tables, as `table` takes them, by number then name
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, name, removed]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+                  removed:
+                    type: boolean
         items:
           type: array
           items:

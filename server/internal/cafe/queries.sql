@@ -53,6 +53,7 @@ RETURNING *;
 -- A name already taken is refused by the index branches_name_key.
 UPDATE branches
 SET name    = sqlc.arg(name),
+    name_am = sqlc.narg(name_am),
     address = sqlc.arg(address),
     active  = sqlc.arg(active)
 WHERE id = sqlc.arg(id)
@@ -62,5 +63,18 @@ RETURNING *;
 -- The closing time, in minutes after midnight, Addis time.
 UPDATE branches
 SET closing_minute = sqlc.arg(closing_minute)
+WHERE id = sqlc.arg(id)
+RETURNING *;
+
+-- name: SetCafeLogo :one
+-- The cafe's one logo: a photo's name, or NULL for none.
+UPDATE cafe
+SET logo = sqlc.narg(logo)
+RETURNING *;
+
+-- name: SetBranchCover :one
+-- A branch's own cover: a photo's name, or NULL for none.
+UPDATE branches
+SET cover = sqlc.narg(cover)
 WHERE id = sqlc.arg(id)
 RETURNING *;

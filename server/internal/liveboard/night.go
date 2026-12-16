@@ -98,6 +98,17 @@ type NightOrder struct {
 	PaidWith     *string   `json:"paid_with"`
 	Paid         int64     `json:"paid"`
 	Printed      *Printed  `json:"printed"`
+	// Lines are its dishes, a line for each dish and how many of it, sizes
+	// added together, for "Most ordered" (the website's handoff, B1).
+	Lines []NightLine `json:"lines"`
+}
+
+// NightLine is a dish of an order and how many of it.
+type NightLine struct {
+	ItemID uuid.UUID `json:"item_id"`
+	Name   string    `json:"name"`
+	NameAm *string   `json:"name_am"`
+	Qty    int32     `json:"qty"`
 }
 
 // NightRating is a guest's stars. Guests give stars only, so Comment is
@@ -212,8 +223,21 @@ func (r *reader) night(ctx context.Context, d Day) (NightReport, error) {
 			Code: o.Code, At: o.PlacedAt, TableName: o.TableName, TableRemoved: o.removed, Confirmed: o.Confirmed,
 			WaiterName: o.WaiterName, Total: o.Total, Payment: o.Payment, PaidWith: o.PaidWith, Paid: o.Paid, Printed: o.Printed,
 		}
+		n.Lines = []NightLine{}
+		at := map[uuid.UUID]int{}
 		for _, l := range o.Lines {
 			n.Items += l.Qty
+			if i, ok := at[l.item]; ok {
+				n.Lines[i].Qty += l.Qty
+				continue
+			}
+			at[l.item] = len(n.Lines)
+			line := NightLine{ItemID: l.item, Name: l.dish, Qty: l.Qty}
+			if l.dishAm != "" {
+				am := l.dishAm
+				line.NameAm = &am
+			}
+			n.Lines = append(n.Lines, line)
 		}
 		rep.Orders = append(rep.Orders, n)
 	}

@@ -88,6 +88,24 @@ func TestASticker(t *testing.T) {
 	if !strings.Contains(string(body), `"area_name_am":null`) {
 		t.Errorf("no Amharic name is not null: %s", body)
 	}
+	if !strings.Contains(string(body), `"logo_url":null`) || !strings.Contains(string(body), `"cover_url":null`) ||
+		!strings.Contains(string(body), `"branch":{"name":"Bole","name_am":null`) {
+		t.Errorf("no logo, cover or Amharic branch name is not null: %s", body)
+	}
+
+	// The cafe's logo, the branch's cover and Amharic name (the website's
+	// handoff, C4).
+	exec(t, database, `UPDATE cafe SET logo = 'logo.webp'`)
+	exec(t, database, `UPDATE branches SET name_am = 'ቦሌ', cover = 'cover.webp'`)
+	_, body = open(t, database, sevenCode)
+	got = guest.Table{}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Cafe.LogoURL == nil || *got.Cafe.LogoURL != "/photos/logo.webp" || got.Branch.NameAm == nil || *got.Branch.NameAm != "ቦሌ" ||
+		got.Branch.CoverURL == nil || *got.Branch.CoverURL != "/photos/cover.webp" {
+		t.Errorf("with a logo, a cover and an Amharic name: %+v %+v", got.Cafe, got.Branch)
+	}
 }
 
 // Whatever the reason, a sticker that opens nothing answers the same.

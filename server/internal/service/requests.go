@@ -50,7 +50,7 @@ func (s *Service) call(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		// A call needs no visit; "bill please" needs an open one.
-		visit, err := phoneVisit(ctx, q, g)
+		visit, err := phoneVisit(ctx, q, g, s.now())
 		if err != nil {
 			return err
 		}
@@ -130,7 +130,7 @@ func visitNotOpen() error {
 
 // resting refuses a tap while the button rests, with the seconds left.
 func resting(req servicedb.Request, now time.Time) error {
-	until := req.LastTapAt.Add(rest)
+	until := req.LastTapAt.Add(restOf(req.Kind))
 	if !now.Before(until) {
 		return nil
 	}
@@ -153,27 +153,22 @@ func (s *Service) tapEvent(ctx context.Context, q *servicedb.Queries, req servic
 
 // requestEvent is an event of a request, for those who see it: the
 // table's waiter and helpers, or every waiter; and the phones of its visit.
-// Before the table has a visit, a call or "bill please" is shared by every
-// phone at the table in none, and an order's request is its sender's.
+// Before the table has a visit, its requests are shared by every phone at
+// the table in none.
 func (s *Service) requestEvent(ctx context.Context, q *servicedb.Queries, kind string, req servicedb.Request) (events.Event, error) {
 	_, to, err := s.audience(ctx, q, req.TableID, req.VisitID, uuid.Nil)
 	if err != nil {
 		return events.Event{}, err
 	}
-	switch {
-	case req.VisitID != nil:
-	case req.OrderID != nil:
+	// Before the table has a visit, audience gives every phone there: they
+	// share its calls, "bill please" and the requests of its orders (C5).
+	if req.VisitID == nil && req.OrderID != nil {
 		o, err := q.GetOrder(ctx, *req.OrderID)
 		if err != nil {
 			return events.Event{}, err
 		}
-		if o.GuestDeviceID != nil {
-			to.Guests = []uuid.UUID{*o.GuestDeviceID}
-		}
-	default:
-		to.Guests, err = q.WaitingPhones(ctx, servicedb.WaitingPhonesParams{TableID: req.TableID, Since: s.now().Add(-codeLasts)})
-		if err != nil {
-			return events.Event{}, err
+		if o.GuestDeviceID != nil && !slices.Contains(to.Guests, *o.GuestDeviceID) {
+			to.Guests = append(to.Guests, *o.GuestDeviceID)
 		}
 	}
 	return events.Event{
@@ -426,16 +421,18 @@ func (s *Service) clear(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, http.StatusOK, out)
 }
 
-// EndQuiet ends what nobody tapped again for five minutes, the button's
-// rest and three minutes more (point 14): a call or "bill please" counts as
+// EndQuiet ends what nobody tapped again for the button's rest and three
+// minutes more (five minutes, seven for "bill please") (point 14): a call or "bill please" counts as
 // handled; an order's request stays while its order waits, and only its
 // alert ends. A job runs it; each ending is a request.ended event.
 func (s *Service) EndQuiet(ctx context.Context) error {
 	return s.db.InTx(ctx, func(tx db.Tx) error {
 		q := servicedb.New(tx)
 		now := s.now()
-		before := now.Add(-quiet)
-		ended, err := q.EndQuietRequests(ctx, servicedb.EndQuietRequestsParams{Now: now, Before: before})
+		before := now.Add(-(rest + calmer))
+		ended, err := q.EndQuietRequests(ctx, servicedb.EndQuietRequestsParams{
+			Now: now, Before: before, BillBefore: now.Add(-(billRest + calmer)),
+		})
 		if err != nil {
 			return err
 		}

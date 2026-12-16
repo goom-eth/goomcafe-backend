@@ -18,6 +18,8 @@ type Branch struct {
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 	ClosingMinute int16
+	NameAm        *string
+	Cover         *string
 }
 
 type Cafe struct {
@@ -29,4 +31,5 @@ type Cafe struct {
 	VatRateBp int32
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	Logo      *string
 }

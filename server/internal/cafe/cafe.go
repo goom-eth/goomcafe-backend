@@ -7,6 +7,8 @@
 //	PATCH /api/v1/branches/{branch_id}    owner    change a branch, or switch it off
 //	GET   /api/v1/branch-names            manager  where a waiter can be moved
 //
+// The cafe's logo and the branches' covers are in brand.go.
+//
 // Every change writes an audit entry in its own transaction.
 //
 // It is also the model of how a feature keeps its queries: queries.sql, and
@@ -31,6 +33,7 @@ import (
 	"goomcafe.et/server/internal/platform/access"
 	"goomcafe.et/server/internal/platform/apierr"
 	"goomcafe.et/server/internal/platform/db"
+	"goomcafe.et/server/internal/platform/photos"
 )
 
 // CodeNameTaken answers a branch name that another branch already has. It
@@ -52,21 +55,26 @@ type NewBranch func(ctx context.Context, tx db.Tx, branch uuid.UUID) error
 
 // Register adds the cafe's routes.
 func Register(api *access.Router, database *db.DB, log *audit.Log) {
-	RegisterWith(api, database, log, nil)
+	RegisterWith(api, database, log, nil, nil)
 }
 
 // RegisterWith adds the cafe's routes; a new branch is also given what
-// newBranch gives, when it is not nil.
-func RegisterWith(api *access.Router, database *db.DB, log *audit.Log, newBranch NewBranch) {
-	h := &handlers{db: database, q: cafedb.New(database), audit: log, newBranch: newBranch}
+// newBranch gives, when it is not nil. The logo and the covers are kept in
+// store; without one they cannot be set.
+func RegisterWith(api *access.Router, database *db.DB, log *audit.Log, newBranch NewBranch, store *photos.Store) {
+	h := &handlers{db: database, q: cafedb.New(database), audit: log, newBranch: newBranch, photos: store}
 
 	api.Get(access.Staff, "/cafe", h.getCafe)
 	api.Patch(access.Owner, "/cafe", h.updateCafe)
+	api.Put(access.Manager, "/cafe/logo", h.setLogo)
+	api.Delete(access.Manager, "/cafe/logo", h.removeLogo)
 
 	api.Get(access.Staff, "/branches", h.listBranches)
 	api.Post(access.Owner, "/branches", h.createBranch)
 	api.Patch(access.Owner, "/branches/{branch_id}", h.updateBranch)
 	api.Put(access.Manager, "/branches/{branch_id}/closing-time", h.setClosingTime)
+	api.Put(access.Manager, "/branches/{branch_id}/cover", h.setCover)
+	api.Delete(access.Manager, "/branches/{branch_id}/cover", h.removeCover)
 	api.Get(access.Manager, "/branch-names", h.listBranchNames)
 }
 
@@ -75,4 +83,5 @@ type handlers struct {
 	q         *cafedb.Queries
 	audit     *audit.Log
 	newBranch NewBranch
+	photos    *photos.Store
 }

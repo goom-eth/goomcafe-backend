@@ -87,6 +87,26 @@ WHERE sa.table_id = $1;
 -- name: OpenVisit :one
 SELECT * FROM table_visits WHERE table_id = $1 AND state IN ('open', 'bill');
 
+-- name: LiveOpenVisit :one
+-- The table's open visit, as a guest's phone may join it: not one that
+-- nothing happened in since idle_before (no order sent or handled, no tap,
+-- no "bill please"). Such a visit is over for guests (the website's
+-- handoff, A1): a phone with an old photo of the sticker must not read it.
+SELECT v.* FROM table_visits v
+WHERE v.table_id = @table_id AND v.state IN ('open', 'bill')
+  AND visit_active_at(v.id) > @idle_before::timestamptz;
+
+-- name: EndPhoneVisit :execrows
+-- A phone stops seeing its visit two hours after it closed, or once nothing
+-- happened in it for six hours (the website's handoff, A1). It is then in
+-- no visit, as a phone that just opened the sticker.
+UPDATE guest_devices d
+SET visit_id = NULL
+FROM table_visits v
+WHERE d.id = @id AND v.id = d.visit_id
+  AND ((v.closed_at IS NOT NULL AND v.closed_at <= @closed_before::timestamptz)
+    OR (v.closed_at IS NULL AND visit_active_at(v.id) <= @idle_before::timestamptz));
+
 -- name: GetVisit :one
 SELECT * FROM table_visits WHERE id = $1;
 
@@ -207,11 +227,19 @@ ORDER BY sent_at, id;
 
 -- name: PhoneOrders :many
 -- What a phone shows: the orders of its visit, and its own that are in no
--- visit.
-SELECT * FROM orders
-WHERE visit_id = sqlc.narg(visit_id)
-   OR (guest_device_id = @guest_device_id::uuid AND visit_id IS NULL)
-ORDER BY sent_at, id;
+-- visit. A phone in no visit also sees every order of the table that is in
+-- none (waiting, or refused there), so that all phones at a table see the
+-- same orders before a waiter confirms (the website's handoff, C5). Orders
+-- in no visit count only since the table's last visit closed, and for six
+-- hours at most (A1).
+SELECT * FROM orders o
+WHERE o.visit_id = sqlc.narg(visit_id)
+   OR (o.visit_id IS NULL
+       AND (o.guest_device_id = @guest_device_id::uuid
+            OR (sqlc.narg(visit_id)::uuid IS NULL AND o.table_id = @table_id AND o.source = 'guest'))
+       AND o.sent_at > greatest(@since::timestamptz,
+                                (SELECT max(v.closed_at) FROM table_visits v WHERE v.table_id = o.table_id)))
+ORDER BY o.sent_at, o.id;
 
 -- name: TogetherOrders :many
 -- When a visit pays with other tables, the orders of those tables' visits:
@@ -264,13 +292,11 @@ SELECT * FROM requests WHERE table_id = $1 AND state <> 'ended' ORDER BY opened_
 
 -- name: PhoneRequests :many
 -- A phone's part of them: those of its visit; before the table has one,
--- its calls and "bill please", and the requests of the phone's own orders
--- (point 15).
+-- its calls and "bill please", and the requests of the orders every phone
+-- there sees (point 15, and the website's handoff, C5).
 SELECT r.* FROM requests r
 WHERE r.table_id = @table_id AND r.state <> 'ended'
   AND r.visit_id IS NOT DISTINCT FROM sqlc.narg(visit_id)
-  AND (r.visit_id IS NOT NULL OR r.order_id IS NULL
-       OR EXISTS (SELECT 1 FROM orders o WHERE o.id = r.order_id AND o.guest_device_id = @guest_device_id::uuid))
 ORDER BY r.opened_at, r.id;
 
 -- name: WaitingPhones :many
@@ -406,7 +432,8 @@ SELECT * FROM requests WHERE order_id = @order_id::uuid FOR UPDATE;
 -- A call or "bill please" nobody tapped again counts as handled.
 UPDATE requests
 SET state = 'ended', ended_at = @now::timestamptz, end_reason = 'quiet'
-WHERE state <> 'ended' AND kind <> 'order' AND last_tap_at <= @before::timestamptz
+WHERE state <> 'ended' AND kind <> 'order'
+  AND last_tap_at <= CASE WHEN kind = 'bill' THEN @bill_before::timestamptz ELSE @before::timestamptz END
 RETURNING *;
 
 -- name: EndQuietAlerts :many

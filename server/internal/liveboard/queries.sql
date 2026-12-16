@@ -67,7 +67,7 @@ ORDER BY o.sent_at, o.id;
 
 -- name: OrderLines :many
 -- The orders' lines the pages show (as service.ShownLines), in order.
-SELECT order_id, name, coalesce(name_am, '')::text AS name_am,
+SELECT order_id, item_id, name, coalesce(name_am, '')::text AS name_am,
        coalesce(size_name, '')::text AS size_name, coalesce(size_name_am, '')::text AS size_name_am,
        quantity, unit_price_cents, state
 FROM order_items

@@ -20,10 +20,14 @@ import (
 
 // Branch matches the Branch schema in contract/openapi.yaml.
 type Branch struct {
-	ID      uuid.UUID `json:"id"`
-	Name    string    `json:"name"`
-	Address string    `json:"address"`
-	Active  bool      `json:"active"`
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+	// NameAm is the name in Amharic, for the guest page; null for none.
+	NameAm  *string `json:"name_am"`
+	Address string  `json:"address"`
+	Active  bool    `json:"active"`
+	// CoverURL is the branch's own cover on the guest page; null for none.
+	CoverURL *string `json:"cover_url"`
 	// ClosingTime ends the branch's day: "HH:MM", Addis time (point 24).
 	ClosingTime string `json:"closing_time"`
 }
@@ -45,7 +49,10 @@ type BranchNameList struct {
 }
 
 func branchOf(b cafedb.Branch) Branch {
-	return Branch{ID: b.ID, Name: b.Name, Address: b.Address, Active: b.Active, ClosingTime: clockTime(b.ClosingMinute)}
+	return Branch{
+		ID: b.ID, Name: b.Name, NameAm: b.NameAm, Address: b.Address, Active: b.Active,
+		CoverURL: PhotoURL(b.Cover), ClosingTime: clockTime(b.ClosingMinute),
+	}
 }
 
 // clockTime is minutes after midnight as "HH:MM".
@@ -212,6 +219,7 @@ func (h *handlers) createBranch(w http.ResponseWriter, r *http.Request) error {
 
 type branchUpdate struct {
 	Name    httpx.Optional[string] `json:"name"`
+	NameAm  httpx.Nullable[string] `json:"name_am"`
 	Address httpx.Optional[string] `json:"address"`
 	Active  httpx.Optional[bool]   `json:"active"`
 }
@@ -230,6 +238,10 @@ func (h *handlers) updateBranch(w http.ResponseWriter, r *http.Request) error {
 	var v valid.Fields
 	if req.Name.Set {
 		req.Name.Value = v.Name("name", req.Name.Value)
+	}
+	var nameAm *string
+	if req.NameAm.Set {
+		nameAm = v.OptionalName("name_am", req.NameAm.Ptr())
 	}
 	if req.Address.Set {
 		req.Address.Value = v.Text("address", req.Address.Value, valid.AddressMax)
@@ -250,7 +262,10 @@ func (h *handlers) updateBranch(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 
-		p := cafedb.UpdateBranchParams{ID: old.ID, Name: old.Name, Address: old.Address, Active: old.Active}
+		p := cafedb.UpdateBranchParams{ID: old.ID, Name: old.Name, NameAm: old.NameAm, Address: old.Address, Active: old.Active}
+		if req.NameAm.Set {
+			p.NameAm = nameAm
+		}
 		if req.Name.Set {
 			p.Name = req.Name.Value
 		}
@@ -271,6 +286,7 @@ func (h *handlers) updateBranch(w http.ResponseWriter, r *http.Request) error {
 			BranchID:  b.ID,
 			Details: audit.Details{}.
 				Change("name", old.Name, b.Name).
+				Change("name_am", old.NameAm, b.NameAm).
 				Change("address", old.Address, b.Address).
 				Change("active", old.Active, b.Active),
 		})

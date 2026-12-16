@@ -701,6 +701,32 @@ func (q *Queries) EndOrderRequest(ctx context.Context, arg EndOrderRequestParams
 	return id, err
 }
 
+const endPhoneVisit = `-- name: EndPhoneVisit :execrows
+UPDATE guest_devices d
+SET visit_id = NULL
+FROM table_visits v
+WHERE d.id = $1 AND v.id = d.visit_id
+  AND ((v.closed_at IS NOT NULL AND v.closed_at <= $2::timestamptz)
+    OR (v.closed_at IS NULL AND visit_active_at(v.id) <= $3::timestamptz))
+`
+
+type EndPhoneVisitParams struct {
+	ID           uuid.UUID
+	ClosedBefore time.Time
+	IdleBefore   time.Time
+}
+
+// A phone stops seeing its visit two hours after it closed, or once nothing
+// happened in it for six hours (the website's handoff, A1). It is then in
+// no visit, as a phone that just opened the sticker.
+func (q *Queries) EndPhoneVisit(ctx context.Context, arg EndPhoneVisitParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endPhoneVisit, arg.ID, arg.ClosedBefore, arg.IdleBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const endQuietAlerts = `-- name: EndQuietAlerts :many
 UPDATE requests SET state = 'called_again'
 WHERE kind = 'order' AND state = 'alert' AND last_tap_at <= $1::timestamptz
@@ -749,19 +775,21 @@ const endQuietRequests = `-- name: EndQuietRequests :many
 
 UPDATE requests
 SET state = 'ended', ended_at = $1::timestamptz, end_reason = 'quiet'
-WHERE state <> 'ended' AND kind <> 'order' AND last_tap_at <= $2::timestamptz
+WHERE state <> 'ended' AND kind <> 'order'
+  AND last_tap_at <= CASE WHEN kind = 'bill' THEN $2::timestamptz ELSE $3::timestamptz END
 RETURNING id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by
 `
 
 type EndQuietRequestsParams struct {
-	Now    time.Time
-	Before time.Time
+	Now        time.Time
+	BillBefore time.Time
+	Before     time.Time
 }
 
 // --- The quiet end (GOO-63, point 14) -----------------------------------------
 // A call or "bill please" nobody tapped again counts as handled.
 func (q *Queries) EndQuietRequests(ctx context.Context, arg EndQuietRequestsParams) ([]Request, error) {
-	rows, err := q.db.Query(ctx, endQuietRequests, arg.Now, arg.Before)
+	rows, err := q.db.Query(ctx, endQuietRequests, arg.Now, arg.BillBefore, arg.Before)
 	if err != nil {
 		return nil, err
 	}
@@ -1099,6 +1127,38 @@ type KeepHandledRequestParams struct {
 func (q *Queries) KeepHandledRequest(ctx context.Context, arg KeepHandledRequestParams) error {
 	_, err := q.db.Exec(ctx, keepHandledRequest, arg.Request, arg.ID)
 	return err
+}
+
+const liveOpenVisit = `-- name: LiveOpenVisit :one
+SELECT v.id, v.branch_id, v.table_id, v.state, v.opened_at, v.opened_by, v.bill_asked_at, v.closed_at, v.closed_by FROM table_visits v
+WHERE v.table_id = $1 AND v.state IN ('open', 'bill')
+  AND visit_active_at(v.id) > $2::timestamptz
+`
+
+type LiveOpenVisitParams struct {
+	TableID    uuid.UUID
+	IdleBefore time.Time
+}
+
+// The table's open visit, as a guest's phone may join it: not one that
+// nothing happened in since idle_before (no order sent or handled, no tap,
+// no "bill please"). Such a visit is over for guests (the website's
+// handoff, A1): a phone with an old photo of the sticker must not read it.
+func (q *Queries) LiveOpenVisit(ctx context.Context, arg LiveOpenVisitParams) (TableVisit, error) {
+	row := q.db.QueryRow(ctx, liveOpenVisit, arg.TableID, arg.IdleBefore)
+	var i TableVisit
+	err := row.Scan(
+		&i.ID,
+		&i.BranchID,
+		&i.TableID,
+		&i.State,
+		&i.OpenedAt,
+		&i.OpenedBy,
+		&i.BillAskedAt,
+		&i.ClosedAt,
+		&i.ClosedBy,
+	)
+	return i, err
 }
 
 const lockLine = `-- name: LockLine :one
@@ -1729,21 +1789,36 @@ func (q *Queries) PhoneByCode(ctx context.Context, arg PhoneByCodeParams) (Phone
 }
 
 const phoneOrders = `-- name: PhoneOrders :many
-SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code FROM orders
-WHERE visit_id = $1
-   OR (guest_device_id = $2::uuid AND visit_id IS NULL)
-ORDER BY sent_at, id
+SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code FROM orders o
+WHERE o.visit_id = $1
+   OR (o.visit_id IS NULL
+       AND (o.guest_device_id = $2::uuid
+            OR ($1::uuid IS NULL AND o.table_id = $3 AND o.source = 'guest'))
+       AND o.sent_at > greatest($4::timestamptz,
+                                (SELECT max(v.closed_at) FROM table_visits v WHERE v.table_id = o.table_id)))
+ORDER BY o.sent_at, o.id
 `
 
 type PhoneOrdersParams struct {
 	VisitID       *uuid.UUID
 	GuestDeviceID uuid.UUID
+	TableID       uuid.UUID
+	Since         time.Time
 }
 
 // What a phone shows: the orders of its visit, and its own that are in no
-// visit.
+// visit. A phone in no visit also sees every order of the table that is in
+// none (waiting, or refused there), so that all phones at a table see the
+// same orders before a waiter confirms (the website's handoff, C5). Orders
+// in no visit count only since the table's last visit closed, and for six
+// hours at most (A1).
 func (q *Queries) PhoneOrders(ctx context.Context, arg PhoneOrdersParams) ([]Order, error) {
-	rows, err := q.db.Query(ctx, phoneOrders, arg.VisitID, arg.GuestDeviceID)
+	rows, err := q.db.Query(ctx, phoneOrders,
+		arg.VisitID,
+		arg.GuestDeviceID,
+		arg.TableID,
+		arg.Since,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1781,22 +1856,19 @@ const phoneRequests = `-- name: PhoneRequests :many
 SELECT r.id, r.branch_id, r.table_id, r.visit_id, r.kind, r.order_id, r.waiter_id, r.taps, r.state, r.opened_at, r.last_tap_at, r.reminded_at, r.alert_at, r.ended_at, r.end_reason, r.ended_by FROM requests r
 WHERE r.table_id = $1 AND r.state <> 'ended'
   AND r.visit_id IS NOT DISTINCT FROM $2
-  AND (r.visit_id IS NOT NULL OR r.order_id IS NULL
-       OR EXISTS (SELECT 1 FROM orders o WHERE o.id = r.order_id AND o.guest_device_id = $3::uuid))
 ORDER BY r.opened_at, r.id
 `
 
 type PhoneRequestsParams struct {
-	TableID       uuid.UUID
-	VisitID       *uuid.UUID
-	GuestDeviceID uuid.UUID
+	TableID uuid.UUID
+	VisitID *uuid.UUID
 }
 
 // A phone's part of them: those of its visit; before the table has one,
-// its calls and "bill please", and the requests of the phone's own orders
-// (point 15).
+// its calls and "bill please", and the requests of the orders every phone
+// there sees (point 15, and the website's handoff, C5).
 func (q *Queries) PhoneRequests(ctx context.Context, arg PhoneRequestsParams) ([]Request, error) {
-	rows, err := q.db.Query(ctx, phoneRequests, arg.TableID, arg.VisitID, arg.GuestDeviceID)
+	rows, err := q.db.Query(ctx, phoneRequests, arg.TableID, arg.VisitID)
 	if err != nil {
 		return nil, err
 	}

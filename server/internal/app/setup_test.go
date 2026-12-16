@@ -903,6 +903,25 @@ func TestSettingUpACafe(t *testing.T) {
 	if closing.ClosingTime != closesAt {
 		t.Errorf("Bole closes at %q, want %s", closing.ClosingTime, closesAt)
 	}
+
+	// The cafe's logo and Bole's cover (the website's handoff, B2 and C4):
+	// a manager sets both; the owner takes the logo off and Sara the cover.
+	var logo struct {
+		LogoURL *string `json:"logo_url"`
+	}
+	api.ok(sara, "PUT", "/cafe/logo", pngPhoto(t), 200).decode(&logo)
+	if logo.LogoURL == nil {
+		t.Error("the cafe has no logo after Sara set it")
+	}
+	api.ok(owner, "DELETE", "/cafe/logo", nil, 200)
+	var cover struct {
+		CoverURL *string `json:"cover_url"`
+	}
+	api.ok(sara, "PUT", "/branches/"+bole+"/cover", pngPhoto(t), 200).decode(&cover)
+	if cover.CoverURL == nil {
+		t.Error("Bole has no cover after Sara set it")
+	}
+	api.ok(sara, "DELETE", "/branches/"+bole+"/cover", nil, 200)
 	// Table 7: a large drink, 32 ETB, and the till's receipt says 30. The
 	// guest pays 20 by telebirr, not checked, and 10.50 in cash: 50 santim
 	// of rounding. The receipt differs from the order by 2 ETB.
@@ -1212,7 +1231,7 @@ func TestSettingUpACafe(t *testing.T) {
 		"pay_group.made", "printed_receipt.saved", "printed_receipt.cleared",
 		"table.guests_moved",
 		"stock.entered", "stock.entered",
-		"branch.closing_time_set", "printed_receipt.saved",
+		"branch.closing_time_set", "cafe.logo_set", "cafe.logo_removed", "branch.cover_set", "branch.cover_removed", "printed_receipt.saved",
 		"cash.handed_in",
 	)
 	if got := api.actions(); !reflect.DeepEqual(got, want) {
@@ -1240,14 +1259,14 @@ func TestSettingUpACafe(t *testing.T) {
 	// Sara reads Bole's part: the people Sara and the owner changed there
 	// (9), the phones (5), its areas and tables (19), its menu (5), its
 	// ingredients, recipes and stock entries (10), its shifts (9), its
-	// service (4), its payments (5), its closing time (1) and the cash handed
+	// service (4), its payments (5), its closing time (1), its cover set and removed (2) and the cash handed
 	// in (1). The shared menu belongs to no branch.
 	var boleLog struct {
 		Entries []struct{ Action string } `json:"entries"`
 	}
 	api.ok(sara, "GET", "/branches/"+bole+"/audit-log?limit=200", nil, 200).decode(&boleLog)
-	if len(boleLog.Entries) != 74 {
-		t.Errorf("Bole's log has %d entries, want 74: %+v", len(boleLog.Entries), boleLog.Entries)
+	if len(boleLog.Entries) != 76 {
+		t.Errorf("Bole's log has %d entries, want 76: %+v", len(boleLog.Entries), boleLog.Entries)
 	}
 	api.ok(sara, "GET", "/audit-log", nil, 403)
 
@@ -1685,12 +1704,20 @@ func TestSettingUpACafe(t *testing.T) {
 			Payment  string `json:"payment"`
 			Total    int    `json:"total"`
 		} `json:"items"`
-		Next  *string `json:"next"`
-		Count int     `json:"count"`
-		All   int     `json:"all"`
-		Total int     `json:"total"`
-		Paid  int     `json:"paid"`
-		Owed  int     `json:"owed"`
+		Next    *string `json:"next"`
+		Count   int     `json:"count"`
+		All     int     `json:"all"`
+		Total   int     `json:"total"`
+		Paid    int     `json:"paid"`
+		Owed    int     `json:"owed"`
+		Choices struct {
+			Waiters  []string `json:"waiters"`
+			PaidWith []string `json:"paid_with"`
+			Tables   []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"tables"`
+		} `json:"choices"`
 	}
 	var page, rest ordersPage
 	api.ok(sara, "GET", "/manage/orders?branch_id="+bole+"&limit=2", nil, 200).decode(&page)
@@ -1713,7 +1740,17 @@ func TestSettingUpACafe(t *testing.T) {
 	if page.Count != 2 {
 		t.Errorf("orders with A's code %s: %+v", fromA.Code, page)
 	}
+	// The filters' choices come from every order of the days, whatever the
+	// filters (the website's handoff, B3).
+	unfiltered := page
+	api.ok(sara, "GET", "/manage/orders?branch_id="+bole+"&limit=1", nil, 200).decode(&unfiltered)
+	if len(unfiltered.Choices.Waiters) == 0 || len(unfiltered.Choices.Tables) < 2 {
+		t.Errorf("the choices of Bole's orders: %+v", unfiltered.Choices)
+	}
 	api.ok(sara, "GET", "/manage/orders?branch_id="+bole+"&paid=left_unpaid", nil, 200).decode(&page)
+	if !reflect.DeepEqual(page.Choices, unfiltered.Choices) {
+		t.Errorf("the choices narrowed with the list: %+v, want %+v", page.Choices, unfiltered.Choices)
+	}
 	if page.Count == 0 || page.Paid != 0 || page.Owed == 0 {
 		t.Errorf("orders left unpaid: %+v", page)
 	}
@@ -1743,12 +1780,41 @@ func TestSettingUpACafe(t *testing.T) {
 		} `json:"left_unpaid"`
 		ThirdCalls int `json:"third_calls"`
 		Orders     []struct {
-			Code string `json:"code"`
+			Code  string `json:"code"`
+			Items int    `json:"items"`
+			Lines []struct {
+				ItemID string  `json:"item_id"`
+				Name   string  `json:"name"`
+				NameAm *string `json:"name_am"`
+				Qty    int     `json:"qty"`
+			} `json:"lines"`
 		} `json:"orders"`
 	}
 	api.ok(sara, "GET", "/manage/night-reports?branch_id="+bole, nil, 200).decode(&nights)
 	if len(nights) != 1 || nights[0].ClosedAt != nil || len(nights[0].Orders) == 0 || nights[0].ThirdCalls == 0 {
 		t.Fatalf("Bole's report of today: %+v", nights)
+	}
+	// Each order's dishes, for "Most ordered" (the website's handoff, B1):
+	// a dish once, its quantities adding up to the order's items.
+	withLines := 0
+	for _, o := range nights[0].Orders {
+		qty, dishes := 0, map[string]bool{}
+		for _, l := range o.Lines {
+			if l.ItemID == "" || l.Name == "" || l.Qty < 1 || dishes[l.ItemID] {
+				t.Errorf("order %s's line %+v", o.Code, l)
+			}
+			dishes[l.ItemID] = true
+			qty += l.Qty
+		}
+		if qty != o.Items {
+			t.Errorf("order %s: lines of %d, items %d", o.Code, qty, o.Items)
+		}
+		if len(o.Lines) > 0 {
+			withLines++
+		}
+	}
+	if withLines == 0 {
+		t.Error("no order of the night report has its dishes")
 	}
 	leftB := false
 	for _, u := range nights[0].LeftUnpaid {

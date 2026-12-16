@@ -28,6 +28,16 @@ const (
 	codeLasts       = 24 * time.Hour
 )
 
+// How long a guest's phone sees a visit (the website's handoff of 16
+// December 2026, A1): while it is open, with no limit; once it is closed,
+// two hours more; an open visit nothing happened in for six hours is over
+// for guests, and the next phone starts in none. A phone with an old photo
+// of the sticker must never read another party's orders.
+const (
+	closedShown = 2 * time.Hour
+	idleEnds    = 6 * time.Hour
+)
+
 // join attaches a phone to the table of a sticker, and to the visit open
 // there now (point 15). A phone that has a code keeps it; another gets a new
 // one.
@@ -53,7 +63,7 @@ func (s *Service) join(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		visit, err := openVisitID(ctx, q, table.ID)
+		visit, err := liveVisitID(ctx, q, table.ID, now)
 		if err != nil {
 			return err
 		}
@@ -80,7 +90,7 @@ func (s *Service) join(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	view, err := readPhone(ctx, servicedb.New(s.db), phone)
+	view, err := readPhone(ctx, servicedb.New(s.db), phone, now)
 	if err != nil {
 		return err
 	}
@@ -91,11 +101,10 @@ func (s *Service) join(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, http.StatusOK, view)
 }
 
-// openVisitID is the table's open visit, or nil when it has none.
 // phoneVisit is the visit a phone acts in: its own, which must be open, or
 // the table's open one, which the phone joins; nil when the table has none.
 // A phone whose visit is over opens the sticker again.
-func phoneVisit(ctx context.Context, q *servicedb.Queries, g actor.Guest) (*servicedb.TableVisit, error) {
+func phoneVisit(ctx context.Context, q *servicedb.Queries, g actor.Guest, now time.Time) (*servicedb.TableVisit, error) {
 	phone, err := q.GetPhone(ctx, g.PhoneID)
 	if err != nil {
 		return nil, err
@@ -110,7 +119,7 @@ func phoneVisit(ctx context.Context, q *servicedb.Queries, g actor.Guest) (*serv
 		}
 		return &v, nil
 	}
-	v, err := q.OpenVisit(ctx, g.TableID)
+	v, err := q.LiveOpenVisit(ctx, servicedb.LiveOpenVisitParams{TableID: g.TableID, IdleBefore: now.Add(-idleEnds)})
 	if db.IsNoRows(err) {
 		return nil, nil
 	}
@@ -121,8 +130,10 @@ func phoneVisit(ctx context.Context, q *servicedb.Queries, g actor.Guest) (*serv
 	return &v, err
 }
 
-func openVisitID(ctx context.Context, q *servicedb.Queries, table uuid.UUID) (*uuid.UUID, error) {
-	v, err := q.OpenVisit(ctx, table)
+// liveVisitID is the table's open visit a phone may join, or nil when it
+// has none (or only one that is over for guests).
+func liveVisitID(ctx context.Context, q *servicedb.Queries, table uuid.UUID, now time.Time) (*uuid.UUID, error) {
+	v, err := q.LiveOpenVisit(ctx, servicedb.LiveOpenVisitParams{TableID: table, IdleBefore: now.Add(-idleEnds)})
 	if db.IsNoRows(err) {
 		return nil, nil
 	}
@@ -169,6 +180,16 @@ func (s *Service) phone(r *http.Request) (actor.Guest, error) {
 	if err != nil {
 		return actor.Guest{}, err
 	}
+	// A visit the phone may no longer see is let go here, before anything
+	// reads it: the visit, the bill and the rating then answer as for a
+	// phone in no visit.
+	now := s.now()
+	_, err = servicedb.New(s.db).EndPhoneVisit(r.Context(), servicedb.EndPhoneVisitParams{
+		ID: row.ID, ClosedBefore: now.Add(-closedShown), IdleBefore: now.Add(-idleEnds),
+	})
+	if err != nil {
+		return actor.Guest{}, err
+	}
 	return actor.Guest{PhoneID: row.ID, BranchID: row.BranchID, TableID: row.TableID}, nil
 }
 
@@ -179,7 +200,7 @@ func (s *Service) guestVisit(w http.ResponseWriter, r *http.Request) error {
 	var view GuestVisit
 	err := s.db.InSnapshot(ctx, func(tx db.Tx) error {
 		var err error
-		view, err = readPhone(ctx, servicedb.New(tx), g.PhoneID)
+		view, err = readPhone(ctx, servicedb.New(tx), g.PhoneID, s.now())
 		return err
 	})
 	if err != nil {

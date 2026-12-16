@@ -79,6 +79,8 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | GET | `/api/v1/branches/{branch_id}/audit-log` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/branches/{branch_id}/banks` | staff | Refused: 403 or 404 | walk | ✓ |
 | PUT | `/api/v1/branches/{branch_id}/closing-time` | manager | Refused: 403 or 404 | walk | ✓ |
+| PUT | `/api/v1/branches/{branch_id}/cover` | manager | Refused: 403 or 404 | walk | ✓ |
+| DELETE | `/api/v1/branches/{branch_id}/cover` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/branches/{branch_id}/devices` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/branches/{branch_id}/ingredients` | manager | Refused: 403 or 404 | walk | ✓ |
 | POST | `/api/v1/branches/{branch_id}/ingredients` | manager | Refused: 403 or 404 | walk | ✓ |
@@ -100,6 +102,8 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | GET | `/api/v1/branches/{branch_id}/today` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/cafe` | staff | From the login (rule 2) | reads | ✓ |
 | PATCH | `/api/v1/cafe` | owner | The owner only | level | ✓ |
+| PUT | `/api/v1/cafe/logo` | manager | The cafe's one logo, on purpose: the owner or any manager sets it (handoff B2); no branch's data | by design | ✓ |
+| DELETE | `/api/v1/cafe/logo` | manager | The cafe's one logo, on purpose: the owner or any manager removes it (handoff B2); no branch's data | by design | ✓ |
 | DELETE | `/api/v1/devices/{device_id}` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/events` | staff | From the login; each event to its audience | events | ✓ |
 | GET | `/api/v1/guest/bill` | guest | The phone's own visit, from its cookie (point 15) | guest | ✓ |

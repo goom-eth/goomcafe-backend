@@ -601,8 +601,10 @@ func TestConfirmingATable(t *testing.T) {
 	first := c.sendOrder(p, order(line(c.tibs, 2, nil, c.injera)))
 	c.clock.Advance(time.Second)
 	second := c.sendOrder(q, order(line(c.macchiato, 1, &c.small), line(c.macchiato, 1, &c.large)))
-	// Before a visit, each phone sees only its own.
-	if view := c.visitOf(p); len(view.Orders) != 1 || view.Orders[0].ID != first.ID {
+	// Before a visit, every phone at the table sees every order there
+	// (the website's handoff, C5), with no code yet.
+	if view := c.visitOf(p); len(view.Orders) != 2 || view.Orders[0].ID != first.ID || !view.Orders[0].Mine ||
+		view.Orders[1].ID != second.ID || view.Orders[1].Mine || view.Orders[0].Code != nil {
 		t.Errorf("phone p sees %+v", view.Orders)
 	}
 
@@ -804,8 +806,9 @@ func TestWhatAPhoneSees(t *testing.T) {
 	early, _ := c.join(nil, c.sticker[1])
 	p, _ := c.join(nil, c.sticker[1])
 	mine := c.sendOrder(p, order(line(c.tibs, 1, nil)))
-	// A phone at the table with no order of its own sees nothing of p's.
-	if view := c.visitOf(early); len(view.Orders) != 0 || view.Visit != nil {
+	// Another phone at the table sees p's order before a waiter confirms
+	// it (the website's handoff, C5), as not its own.
+	if view := c.visitOf(early); len(view.Orders) != 1 || view.Orders[0].Mine || view.Visit != nil {
 		t.Errorf("another phone before the visit: %+v", view)
 	}
 	c.as(c.dawit, "POST", "/orders/"+mine.ID.String()+"/confirm", map[string]any{}, 200)
