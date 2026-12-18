@@ -592,8 +592,12 @@ func TestOrderNumbersAreGivenToOldOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if step, ok, err := m.Down(ctx(t)); err != nil || !ok || step.Version != 44 {
-		t.Fatalf("down from 44: %+v %v %v", step, ok, err)
+	for version := int64(0); version != 44; {
+		step, ok, err := m.Down(ctx(t))
+		if err != nil || !ok {
+			t.Fatalf("down to before 44: %+v %v %v", step, ok, err)
+		}
+		version = step.Version
 	}
 	insert := func(branch, table, waiter, at, code string) {
 		t.Helper()
@@ -688,5 +692,54 @@ func TestOrderNumbersCountEachBranchsDay(t *testing.T) {
 		INSERT INTO orders (branch_id, table_id, source, client_id, sent_by, state, sent_at, code, day_number)
 		VALUES (%s, %s, 'waiter', gen_random_uuid(), %s, 'waiting', now(), 'ABCD', 0)`, bole, boleT, dawit)); !db.IsCheck(err, "orders_day_number_positive") {
 		t.Errorf("number 0: want it refused by orders_day_number_positive, got %v", err)
+	}
+}
+
+// The two tables of one row get it back when someone emptied them, with the
+// buzzes starting after the newest event; a row that is there stays as it is.
+func TestTheSingleRowsComeBack(t *testing.T) {
+	database := dbtest.New(t)
+	seedBranches(t, database)
+	m, err := migrate.New(database.Pool(), migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	again := func(before string) (lists, cursors int, version, last, newest int64) {
+		t.Helper()
+		for {
+			step, ok, err := m.Down(ctx(t))
+			if err != nil || !ok {
+				t.Fatalf("down: %+v %v %v", step, ok, err)
+			}
+			if step.Version == 45 {
+				break
+			}
+		}
+		if _, err := database.Exec(ctx(t), before); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Up(ctx(t)); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.QueryRow(ctx(t), `SELECT
+			(SELECT count(*) FROM bank_account_list), (SELECT count(*) FROM buzz_cursor),
+			(SELECT version FROM bank_account_list), (SELECT last_event_id FROM buzz_cursor),
+			(SELECT coalesce(max(id), 0) FROM events)`).Scan(&lists, &cursors, &version, &last, &newest); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	lists, cursors, version, last, newest := again(fmt.Sprintf(`
+		INSERT INTO events (at, kind, branch_id) VALUES (now(), 'menu.changed', %s);
+		DELETE FROM bank_account_list; DELETE FROM buzz_cursor`, bole))
+	if lists != 1 || cursors != 1 || version != 0 || newest == 0 || last != newest {
+		t.Errorf("emptied: %d lists at version %d, %d cursors at %d of %d", lists, version, cursors, last, newest)
+	}
+
+	lists, cursors, version, last, _ = again(`UPDATE bank_account_list SET version = 7; UPDATE buzz_cursor SET last_event_id = 0`)
+	if lists != 1 || cursors != 1 || version != 7 || last != 0 {
+		t.Errorf("already there: %d lists at version %d, %d cursors at %d; want them unchanged", lists, version, cursors, last)
 	}
 }

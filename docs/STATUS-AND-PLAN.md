@@ -32,10 +32,15 @@ when the customer's are known: cafe "Goom Cafe", Ethiopian calendar, VAT 15%, ow
 sign-in phone 0900000000 (+251900000000). The first password was given in the chat, not written
 here. No branches, staff or tables yet. The owner changes the name, calendar, phone and password
 on Settings; the owner's name and the VAT rate have no page yet (change them in the database).
-The stored keys and Goom Verify's bank list are kept. The test cafe was wiped before: in one
-transaction, disable the trigger `audit_log_no_truncate`, `TRUNCATE` every table but
-`cafe_keys`, `banks`, `banks_heard` and `goose_db_version` `RESTART IDENTITY CASCADE`, enable
-the trigger again.
+The stored keys and Goom Verify's bank list are kept. The test cafe was wiped before.
+
+**Wiping a cafe's data, for next time.** In one transaction: disable the trigger
+`audit_log_no_truncate`; `TRUNCATE` every table but `cafe_keys`, `banks`, `banks_heard` and
+`goose_db_version` `RESTART IDENTITY CASCADE`; **put back the two tables that always hold one
+row**: `INSERT INTO bank_account_list DEFAULT VALUES` and `INSERT INTO buzz_cursor (last_event_id)
+VALUES (0)`; enable the trigger again. The wipe of 18 December missed those two rows: Bank accounts
+answered 500 and no phone buzzed, until migration 00045 put them back. After a wipe, open Bank
+accounts and look for "job failed" in the server's log: `/readyz` does not see this.
 
 **The address people use is https://goomcafe.goom.et.** Its front page opens the staff pages
 (`/` redirects to `/staff/`); guests arrive through their table's sticker, `/t/<code>`, and the
