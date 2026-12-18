@@ -201,7 +201,8 @@ Creating a service with `railway add` links the current folder to the new servic
 | The website's production (`main`) points at `goomcafe-server` | website `3476730` | Pushed, deployed |
 | **App updates through Telegram** (contract 0.30.0): the server's `APP_*` settings; the app's "Open in Telegram"; [APP-RELEASE.md](APP-RELEASE.md) | backend `7740d99` (`main`); app `2761776` | Pushed; the server deployed |
 | The app's `main` takes Bisrat's branch `goomdevelopers/goo-30-flutter-waiter-app-project` (Firebase buzzes, paying from the table, Telegram updates), a fast-forward | app `2761776` | Pushed |
-| The release signing key (3.7), and the first production APK: `goomcafe-goomcafe.goom.et-1.0.0+1.apk`, 63.3 MB, package `et.goomcafe.app`, against `https://goomcafe.goom.et`, SHA-256 `28b3f1e72a26259daecfd9b233328bdbd711cb865e588ac350bea9cbac1215bd` | built from app `main` at `368a8ad` (Flutter 3.47.5's lock and Gradle flags); the file is in the app's `dist/goomcafe.goom.et/` | Built and checked (the release key's signature, the server built in); **to post on t.me/GoomCafe** |
+| The release signing key (3.7), and the first production APK: `goomcafe-goomcafe.goom.et-1.0.0+1.apk`, 63.3 MB, package `et.goomcafe.app`, against `https://goomcafe.goom.et`, SHA-256 `28b3f1e72a26259daecfd9b233328bdbd711cb865e588ac350bea9cbac1215bd` | built from app `main` at `368a8ad` (Flutter 3.47.5's lock and Gradle flags); the file is in the app's `dist/goomcafe.goom.et/` | Built and checked (the release key's signature, the server built in); superseded by 1.0.1+2 |
+| **The app's icon**: Goom Verify's g (its exact shape), neon lime `#CBFF3D` on black `#111111`; an adaptive icon with a themed (monochrome) layer; `tool/make_app_icon.py` makes it, `assets/brand/` holds the SVG and a 512 px picture for the Telegram channel. **APK 1.0.1+2** carries it: `goomcafe-goomcafe.goom.et-1.0.1+2.apk`, 63.3 MB, SHA-256 `26968b68c99d31267c370405da0cfca18cf2bf818ebd7980e46c24ad5a605b67` | built from app `main` at `5795069` | Built and checked (the release key, the adaptive icon); installs over 1.0.0+1; **to post on t.me/GoomCafe** |
 | The stickers open https://goomcafe.goom.et | Railway setting `GOOMCAFE_PUBLIC_URL` | Set and live |
 | goomcafe.goom.et's front page opens the staff pages | website `b660f60` (`main`) | Pushed, deployed |
 | Goom Verify: the partner API explained for its developer | [GOOMVERIFY-PARTNER-INTEGRATION.md](GOOMVERIFY-PARTNER-INTEGRATION.md) | Pushed with this document |
@@ -291,11 +292,11 @@ In order. The first group makes goomcafe.goom.et usable for a pilot with real st
 3. ✅ **The Telegram update work is pushed and the server deployed** (18 December): backend
    `7740d99`; the app's `main` at `2761776` (Bisrat's branch merged), `368a8ad` with the build's
    lock and Gradle flags.
-4. ✅ **The waiter app is built** (18 December): `goomcafe-goomcafe.goom.et-1.0.0+1.apk`
-   (version 1.0.0, build 1, 63.3 MB), against `https://goomcafe.goom.et`, signed with the new
-   release key (3.7). **To do:** post it on **t.me/GoomCafe**, with its SHA-256 in the caption
-   (`28b3f1e7…1215bd`, section 4); waiters install it from there. The `APP_*` settings are for the
-   next release, build 2 and on (3.5).
+4. ✅ **The waiter app is built** (18 December): `goomcafe-goomcafe.goom.et-1.0.1+2.apk`
+   (version 1.0.1, build 2, 63.3 MB, with the new icon; the first build was 1.0.0+1), against
+   `https://goomcafe.goom.et`, signed with the new release key (3.7). **To do:** post it on
+   **t.me/GoomCafe**, with its SHA-256 in the caption (`26968b68…605b67`, section 4); waiters
+   install it from there. The `APP_*` settings are for the next release, build 3 and on (3.5).
 5. **Create the cafe and its owner** with `goomcafe setup` (3.2): the cafe's name, calendar and
    VAT, the owner's name and mobile.
 6. **First real tests:** a waiter signs in on an Android phone with Google Play; a guest orders
