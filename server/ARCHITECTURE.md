@@ -397,7 +397,7 @@ cheap to change now and expensive later.
 | IDs in Go | `github.com/google/uuid` | pgx's own `pgtype.UUID` |
 | Tests and the database | A real PostgreSQL, one database per test | A fake, or one shared database |
 | The token | A JWT signed with HS256 (golang-jwt, as the technical design lists), sent as `Authorization: Bearer` | A random token kept in the database |
-| How long a login lasts | The staff pages 15 days, the waiter app 30 (18 December 2026), two settings (`GOOMCAFE_AUTH_TOKEN_TTL`, `GOOMCAFE_WAITER_TOKEN_TTL`); earlier when the person is switched off, moved, or given a new PIN or password | Until the phone is removed |
+| How long a login lasts | Until the person signs out (18 December 2026): the waiter app 10 years, the staff pages a year (a browser keeps a cookie at most 400 days), two settings (`GOOMCAFE_AUTH_TOKEN_TTL`, `GOOMCAFE_WAITER_TOKEN_TTL`); earlier when the person is switched off, moved, or given a new PIN or password | Until the phone is removed |
 | The pages' login | A cookie, `goomcafe_login`, as plan point 3 suggests: the open line (`GET /events`) cannot send a header. The waiter app sends its token as a header | A header only |
 | A manager on a waiter's route | Passes, and so does the owner. Plan point 4 is still open | Waiters only |
 | Password and PIN hashes | bcrypt, cost 10 | A higher cost, or argon2 |

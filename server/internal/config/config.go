@@ -273,9 +273,12 @@ func Load(lookup LookupFunc) (Config, error) {
 		RequestTimeout:  r.duration("REQUEST_TIMEOUT", 30*time.Second, time.Second, 5*time.Minute),
 		ShutdownTimeout: r.duration("SHUTDOWN_TIMEOUT", 20*time.Second, time.Second, 5*time.Minute),
 		DBMaxConns:      r.integer("DB_MAX_CONNS", 10, 2, 200),
-		// The staff pages 15 days, the waiter app 30 (18 December 2026).
-		AuthTokenTTL:   r.duration("AUTH_TOKEN_TTL", 15*24*time.Hour, 5*time.Minute, 30*24*time.Hour),
-		WaiterTokenTTL: r.duration("WAITER_TOKEN_TTL", 30*24*time.Hour, 5*time.Minute, 90*24*time.Hour),
+		// Logins stay until the person signs out (18 December 2026): the waiter
+		// app's for 10 years, which is never; the staff pages' for a year, as a
+		// browser keeps a cookie at most 400 days (Chrome). Either still ends at
+		// once on sign-out, a new PIN or password, a move or a switch-off.
+		AuthTokenTTL:   r.duration("AUTH_TOKEN_TTL", 365*24*time.Hour, 5*time.Minute, 400*24*time.Hour),
+		WaiterTokenTTL: r.duration("WAITER_TOKEN_TTL", 3650*24*time.Hour, 5*time.Minute, 3650*24*time.Hour),
 	}
 
 	// Like the database, the key that signs tokens has a default in dev

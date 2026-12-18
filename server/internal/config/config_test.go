@@ -39,8 +39,8 @@ func TestDefaults(t *testing.T) {
 		DatabaseURL:     DevDatabaseURL,
 		DBMaxConns:      10,
 		AuthKey:         DevAuthKey,
-		AuthTokenTTL:    15 * 24 * time.Hour,
-		WaiterTokenTTL:  30 * 24 * time.Hour,
+		AuthTokenTTL:    365 * 24 * time.Hour,
+		WaiterTokenTTL:  3650 * 24 * time.Hour,
 		SecretKey:       DevSecretKey,
 	}
 	if !reflect.DeepEqual(cfg, want) {
@@ -130,7 +130,7 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		"GOOMCAFE_DB_MAX_CONNS":     "plenty",
 		"GOOMCAFE_AUTH_KEY":         "short",
 		"GOOMCAFE_AUTH_TOKEN_TTL":   "1s",
-		"GOOMCAFE_WAITER_TOKEN_TTL": "2400h",
+		"GOOMCAFE_WAITER_TOKEN_TTL": "100000h",
 		"GOOMCAFE_SECRET_KEY":       "short",
 		"GOOMCAFE_BUZZ_URL":         "buzz.goomcafe.et",
 		"GOOMCAFE_GOOMVERIFY_URL":   "api.goomverify.et",
