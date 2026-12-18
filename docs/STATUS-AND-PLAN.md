@@ -27,11 +27,15 @@ goomcafe-server ──► goomcafe-relay ──► Google ──► the waiter's
 waiter app ──► goomcafe-server /api/v1/app/latest ──► "Open in Telegram" ──► t.me/GoomCafe/<post>
 ```
 
-**The database is empty again** (the test cafe wiped on 18 December): no cafe and no owner yet
-(section 3.2). The stored keys (`cafe_keys`: Goom Verify's and the relay's) and Goom Verify's bank
-list are kept. How it was wiped, for next time: in one transaction, disable the trigger
-`audit_log_no_truncate`, `TRUNCATE` every table but `cafe_keys`, `banks`, `banks_heard` and
-`goose_db_version` `RESTART IDENTITY CASCADE`, enable the trigger again.
+**The real cafe is created** (18 December, `goomcafe setup`), with stand-in details to change
+when the customer's are known: cafe "Goom Cafe", Ethiopian calendar, VAT 15%, owner "Owner",
+sign-in phone 0900000000 (+251900000000). The first password was given in the chat, not written
+here. No branches, staff or tables yet. The owner changes the name, calendar, phone and password
+on Settings; the owner's name and the VAT rate have no page yet (change them in the database).
+The stored keys and Goom Verify's bank list are kept. The test cafe was wiped before: in one
+transaction, disable the trigger `audit_log_no_truncate`, `TRUNCATE` every table but
+`cafe_keys`, `banks`, `banks_heard` and `goose_db_version` `RESTART IDENTITY CASCADE`, enable
+the trigger again.
 
 **The address people use is https://goomcafe.goom.et.** Its front page opens the staff pages
 (`/` redirects to `/staff/`); guests arrive through their table's sticker, `/t/<code>`, and the
@@ -310,8 +314,8 @@ In order. The first group makes goomcafe.goom.et usable for a pilot with real st
    mark on the sign-in screen, the order numbers) is the next release, signed with the release key
    (3.7). **Posted** on https://t.me/GoomCafe/7 and named in the `APP_*` settings (18 December):
    every phone on build 1 offers the update.
-5. **Create the cafe and its owner** with `goomcafe setup` (3.2): the cafe's name, calendar and
-   VAT, the owner's name and mobile.
+5. ✅ **The cafe and its owner are created** (18 December) with stand-in details (section 1):
+   put in the real ones when the customer gives them.
 6. **First real tests:** a waiter signs in on an Android phone with Google Play; a guest orders
    from a sticker; the locked phone buzzes; one real receipt is checked through Goom Verify.
 7. **The fixes that are a few lines each:** long login codes (5.6), payments when nothing is owed
