@@ -58,6 +58,7 @@ the token.
 | `RELAY_ADDR` | `:8091` | Where it listens |
 | `RELAY_SENDER` | `log` | `log`: the stand-in, which sends nothing. `fcm`: Google |
 | `RELAY_GOOGLE_KEY_FILE` | none | For `fcm`: our Google project's service account key file (JSON), with the Firebase Cloud Messaging API enabled |
+| `RELAY_GOOGLE_KEY` | none | For `fcm`, instead of the file: its contents, where a host gives settings and not files (Railway). Set one of the two, never both |
 | `RELAY_CAFES` | the development cafe | The cafes, as JSON (below). **Required with `fcm`** |
 | `RELAY_TRUSTED_PROXY` | none | A proxy in front of the relay, believed when it names the client in `X-Real-IP`: `172.29.68.10/32,...` |
 

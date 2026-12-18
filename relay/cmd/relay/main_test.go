@@ -2,6 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"io"
 	"log/slog"
 	"net/netip"
@@ -87,6 +92,67 @@ func TestSettings(t *testing.T) {
 	} {
 		if _, err := options(settings(vars), log); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// serviceAccountKey is a service account key file as Google makes them, with
+// a private key made for the test.
+func serviceAccountKey(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]string{
+		"type": "service_account", "project_id": "goom-cafe", "client_email": "relay@goom-cafe.iam.gserviceaccount.com",
+		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// Google's key comes from its file, or, where a host gives settings and not
+// files (Railway), from its contents: one of them, never both.
+func TestTheGoogleKeyFromAFileOrASetting(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	cafes := `[{"name":"entoto","key_sha256":"` + buzzrelay.KeySHA256("entoto-key") + `","from":["203.0.113.5/32"]}]`
+	key := serviceAccountKey(t)
+	keyFile := filepath.Join(t.TempDir(), "key.json")
+	if err := os.WriteFile(keyFile, []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, vars := range map[string]map[string]string{
+		"the file":    {"RELAY_GOOGLE_KEY_FILE": keyFile},
+		"the setting": {"RELAY_GOOGLE_KEY": key},
+	} {
+		vars["RELAY_SENDER"], vars["RELAY_CAFES"] = "fcm", cafes
+		opts, err := options(settings(vars), log)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if _, ok := opts.Sender.(*buzzrelay.FCM); !ok {
+			t.Errorf("%s: the sender is %T", name, opts.Sender)
+		}
+	}
+	for name, vars := range map[string]map[string]string{
+		"both":                {"RELAY_GOOGLE_KEY_FILE": keyFile, "RELAY_GOOGLE_KEY": key},
+		"neither":             {},
+		"a setting not a key": {"RELAY_GOOGLE_KEY": `{"type":"service_account"}`},
+	} {
+		vars["RELAY_SENDER"], vars["RELAY_CAFES"] = "fcm", cafes
+		_, err := options(settings(vars), log)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if strings.Contains(err.Error(), "PRIVATE KEY") {
+			t.Errorf("%s: the error holds the key: %v", name, err)
 		}
 	}
 }

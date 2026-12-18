@@ -8,6 +8,7 @@
 //	RELAY_ADDR              where it listens (default :8091)
 //	RELAY_SENDER            log (default): a stand-in that sends nothing; or fcm: Google
 //	RELAY_GOOGLE_KEY_FILE   for fcm: our Google project's service account key file
+//	RELAY_GOOGLE_KEY        or that file's contents, where a host gives settings and not files
 //	RELAY_CAFES             the cafes, as JSON: [{"name", "key_sha256", "from": ["203.0.113.5/32"]}]
 //	RELAY_TRUSTED_PROXY     the proxy in front, believed in X-Real-IP: "172.29.68.10/32,..."
 //
@@ -79,15 +80,15 @@ func options(getenv func(string) string, log *slog.Logger) (buzzrelay.Options, e
 		// For development: a relay that serves cafes this way drops every
 		// buzz, so it says so at once, loudly.
 		opts.Sender = buzzrelay.LogSender{Log: log}
-		log.Warn("WARNING: RELAY_SENDER is not fcm: buzzes are only logged, NOT sent to any phone. Set RELAY_SENDER=fcm and RELAY_GOOGLE_KEY_FILE to send them.",
+		log.Warn("WARNING: RELAY_SENDER is not fcm: buzzes are only logged, NOT sent to any phone. Set RELAY_SENDER=fcm and RELAY_GOOGLE_KEY_FILE (or RELAY_GOOGLE_KEY) to send them.",
 			slog.String("sender", "log"))
 	case "fcm":
-		raw, err := os.ReadFile(getenv("RELAY_GOOGLE_KEY_FILE"))
+		raw, setting, err := googleKey(getenv)
 		if err != nil {
-			return opts, fmt.Errorf("RELAY_GOOGLE_KEY_FILE: %w", err)
+			return opts, err
 		}
 		if opts.Sender, err = buzzrelay.NewFCM(raw); err != nil {
-			return opts, fmt.Errorf("RELAY_GOOGLE_KEY_FILE: %w", err)
+			return opts, fmt.Errorf("%s: %w", setting, err)
 		}
 	default:
 		return opts, fmt.Errorf("RELAY_SENDER: %q is not log or fcm", sender)
@@ -119,6 +120,28 @@ func options(getenv func(string) string, log *slog.Logger) (buzzrelay.Options, e
 		}
 	}
 	return opts, nil
+}
+
+// googleKey reads our Google project's service account key, from its file
+// (RELAY_GOOGLE_KEY_FILE) or, where a host gives settings and not files, from
+// its contents (RELAY_GOOGLE_KEY). One of them, never both: two keys would
+// leave it unclear which one sends. It returns the setting it read, for the
+// errors, which never hold the key.
+func googleKey(getenv func(string) string) ([]byte, string, error) {
+	file, inline := getenv("RELAY_GOOGLE_KEY_FILE"), getenv("RELAY_GOOGLE_KEY")
+	switch {
+	case file != "" && inline != "":
+		return nil, "", errors.New("RELAY_GOOGLE_KEY_FILE and RELAY_GOOGLE_KEY are both set: keep one")
+	case inline != "":
+		return []byte(inline), "RELAY_GOOGLE_KEY", nil
+	case file != "":
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, "", fmt.Errorf("RELAY_GOOGLE_KEY_FILE: %w", err)
+		}
+		return raw, "RELAY_GOOGLE_KEY_FILE", nil
+	}
+	return nil, "", errors.New("RELAY_GOOGLE_KEY_FILE or RELAY_GOOGLE_KEY: one is required with RELAY_SENDER=fcm")
 }
 
 func serve(addr string, opts buzzrelay.Options, log *slog.Logger) int {
