@@ -145,6 +145,39 @@ Through **t.me/GoomCafe**: post the APK, then set `GOOMCAFE_APP_VERSION`, `GOOMC
 `GOOMCAFE_APP_CHANNEL_URL` (the post) and optionally `GOOMCAFE_APP_NOTES` on `goomcafe-server`.
 Every waiter's app offers it within 10 minutes. Step by step: [APP-RELEASE.md](APP-RELEASE.md).
 
+**Building the APK** (from the app's `main`, on the machine that holds the release key, 3.7):
+
+```
+powershell -File tool/build_cafe.ps1 -ServerUrl https://goomcafe.goom.et -CafeName "Goom Cafe" `
+    -Version 1.0.1 -Build 2 -Notes "What is new"
+```
+
+The build number must go up with every release: phones compare it. The script writes
+`dist/goomcafe.goom.et/`: the APK, its `SHA256.txt` and `symbols-<build>/` (keep them: they read
+this build's crash reports). Its `latest.json` is for a server that holds the APK itself: not used
+(Telegram only). Without `android/key.properties` the script refuses to build a cafe's app.
+
+The app talks to `https://goomcafe.goom.et`, so its requests, like the website's, reach the server
+through Vercel (section 5, item 8).
+
+### 3.7 The release signing key
+
+Every build of the waiter app is signed with **one key**, made on 18 December 2026. Android
+installs an update over the app only when it is signed with the same key.
+
+| | |
+|---|---|
+| Where | `C:\Users\abreh\goomcafe-signing\goomcafe-release.jks` on the machine that made it, with `key.properties.backup` (its password) beside it; `android/key.properties` in the app's folder points at it. None of them is in git |
+| Alias | `goomcafe` (PKCS12, RSA 4096, valid until December 2056) |
+| Its certificate's SHA-256 | `31:E4:69:51:0F:5A:B3:38:7B:CA:12:76:4D:3B:52:88:3A:BC:2C:42:99:78:10:C6:9F:8A:20:55:18:FB:2A:AE` |
+
+- **Back it up now**: the `.jks` file and its password, in the company's password manager and on
+  an offline copy. Lost, every waiter must uninstall the app and install it again, and loses
+  nothing else (the data is on the server).
+- **Never in git or chat.** Whoever has it can publish an update every waiter's phone accepts.
+- To build on another machine, copy the `.jks` there and write that machine's
+  `android/key.properties` (`storeFile`, `storePassword`, `keyAlias=goomcafe`, `keyPassword`).
+
 ### 3.6 Deploy the relay
 
 From `goomcafe-backend/server` (or any folder linked to the project):
@@ -166,7 +199,9 @@ Creating a service with `railway add` links the current folder to the new servic
 | The relay reads Google's key from a setting (`RELAY_GOOGLE_KEY`), for Railway | backend `4379220` | Pushed, deployed |
 | Another website may not log in (contract 0.29.1) | backend `b55549a` | Pushed, deployed on both servers |
 | The website's production (`main`) points at `goomcafe-server` | website `3476730` | Pushed, deployed |
-| **App updates through Telegram** (contract 0.30.0): the server's `APP_*` settings; the app's "Open in Telegram"; [APP-RELEASE.md](APP-RELEASE.md) | backend `7740d99` (`main`); app `2761776` (branch `goomdevelopers/goo-30-flutter-waiter-app-project`) | Pushed; the server deployed. The app reaches waiters with its next build |
+| **App updates through Telegram** (contract 0.30.0): the server's `APP_*` settings; the app's "Open in Telegram"; [APP-RELEASE.md](APP-RELEASE.md) | backend `7740d99` (`main`); app `2761776` | Pushed; the server deployed |
+| The app's `main` takes Bisrat's branch `goomdevelopers/goo-30-flutter-waiter-app-project` (Firebase buzzes, paying from the table, Telegram updates), a fast-forward | app `2761776` | Pushed |
+| The release signing key (3.7), and the first production APK: `goomcafe-goomcafe.goom.et-1.0.0+1.apk`, 63.3 MB, package `et.goomcafe.app`, against `https://goomcafe.goom.et`, SHA-256 `28b3f1e72a26259daecfd9b233328bdbd711cb865e588ac350bea9cbac1215bd` | built from app `main` at `368a8ad` (Flutter 3.47.5's lock and Gradle flags); the file is in the app's `dist/goomcafe.goom.et/` | Built and checked (the release key's signature, the server built in); **to post on t.me/GoomCafe** |
 | The stickers open https://goomcafe.goom.et | Railway setting `GOOMCAFE_PUBLIC_URL` | Set and live |
 | goomcafe.goom.et's front page opens the staff pages | website `b660f60` (`main`) | Pushed, deployed |
 | Goom Verify: the partner API explained for its developer | [GOOMVERIFY-PARTNER-INTEGRATION.md](GOOMVERIFY-PARTNER-INTEGRATION.md) | Pushed with this document |
@@ -210,9 +245,11 @@ another site logging in. Everything below is open. Severity is the review's.
 
 **On Railway and Vercel**
 
-8. **The limits per address are shared by every website user**: through Vercel, every visitor
-   reaches the server from Vercel's address. 120 guest requests a minute for everyone together,
-   and a few wrong logins lock out every manager.
+8. **The limits per address are shared by everyone**: through Vercel, every visitor reaches the
+   server from Vercel's address, **the waiter app too** since it is built against
+   `goomcafe.goom.et` (18 December). 120 guest requests a minute for everyone together, and a few
+   wrong logins lock out every manager and waiter. The fix (plan, step 10) matters before a busy
+   service.
 9. **Backups:** what Railway's database keeps, and for how long, is not checked. The cafe
    server's own backup (pgBackRest, `deploy/cafe`) is not used on Railway.
 10. **Fixed outgoing address:** Goom Verify's key, and the relay's cafe check, are tied to the
@@ -252,11 +289,13 @@ In order. The first group makes goomcafe.goom.et usable for a pilot with real st
 1. ✅ **The stickers point at the website** (18 December): `GOOMCAFE_PUBLIC_URL=https://goomcafe.goom.et`.
 2. ✅ **The front page opens the staff pages** (18 December): website `b660f60`, deployed.
 3. ✅ **The Telegram update work is pushed and the server deployed** (18 December): backend
-   `7740d99`, app `2761776` on `goomdevelopers/goo-30-flutter-waiter-app-project` (to merge into
-   the app's `main` when that branch is).
-4. **Build the waiter app** against the server (`--dart-define=CAFE_SERVER_URL=…`), signed with
-   the release key, with the Firebase file already in the app. Post it on **t.me/GoomCafe**, and
-   set the `APP_*` settings (3.5).
+   `7740d99`; the app's `main` at `2761776` (Bisrat's branch merged), `368a8ad` with the build's
+   lock and Gradle flags.
+4. ✅ **The waiter app is built** (18 December): `goomcafe-goomcafe.goom.et-1.0.0+1.apk`
+   (version 1.0.0, build 1, 63.3 MB), against `https://goomcafe.goom.et`, signed with the new
+   release key (3.7). **To do:** post it on **t.me/GoomCafe**, with its SHA-256 in the caption
+   (`28b3f1e7…1215bd`, section 4); waiters install it from there. The `APP_*` settings are for the
+   next release, build 2 and on (3.5).
 5. **Create the cafe and its owner** with `goomcafe setup` (3.2): the cafe's name, calendar and
    VAT, the owner's name and mobile.
 6. **First real tests:** a waiter signs in on an Android phone with Google Play; a guest orders
