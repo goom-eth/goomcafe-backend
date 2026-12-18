@@ -309,8 +309,8 @@ In order. The first group makes goomcafe.goom.et usable for a pilot with real st
 4. ✅ **The waiter app is built** (18 December): 1.0.0+1 is on https://t.me/GoomCafe/6;
    `GoomCafe-1.0.3.apk` (version 1.0.3, build 4, 63.3 MB: the new icon, the
    mark on the sign-in screen, the order numbers) is the next release, signed with the release key
-   (3.7). **To do:** post it on **t.me/GoomCafe** with its SHA-256 in the caption (`6e9109ab…fb8cb6`, section 4),
-   then set the `APP_*` settings to that post (3.5): every phone on build 1 offers the update.
+   (3.7). **Posted** on https://t.me/GoomCafe/7 and named in the `APP_*` settings (18 December):
+   every phone on build 1 offers the update.
 5. **Create the cafe and its owner** with `goomcafe setup` (3.2): the cafe's name, calendar and
    VAT, the owner's name and mobile.
 6. **First real tests:** a waiter signs in on an Android phone with Google Play; a guest orders
