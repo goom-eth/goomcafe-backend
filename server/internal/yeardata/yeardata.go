@@ -246,14 +246,17 @@ SELECT md5(random()::text)::uuid AS id, v.id AS visit_id, v.branch_id, v.table_n
 FROM yd_visits v, generate_series(1, v.orders) k`},
 	{name: "insert orders", table: "orders", args: none, sql: `
 INSERT INTO orders (id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state,
-                    sent_at, handled_by, handled_at, code)
+                    sent_at, handled_by, handled_at, code, day_number)
 SELECT o.id, o.branch_id, t.id, o.visit_id, o.source, md5(random()::text)::uuid,
        CASE WHEN o.source = 'guest' THEN o.visit_id END,
        CASE WHEN o.source = 'waiter' THEN w.id END,
        o.state, o.sent_at, w.id, o.sent_at + o.wait,
        -- The replica role skips the trigger that gives the code: four
        -- letters from the order's ID (not unique in a day, as test data).
-       translate(upper(substr(md5(o.id::text), 1, 4)), '0123456789', 'GHJKLMNPQR')
+       translate(upper(substr(md5(o.id::text), 1, 4)), '0123456789', 'GHJKLMNPQR'),
+       -- and the number: the branch's orders of the Addis day by when sent.
+       row_number() OVER (PARTITION BY o.branch_id, ((o.sent_at AT TIME ZONE 'UTC') + interval '3 hours')::date
+                          ORDER BY o.sent_at, o.id)::int
 FROM yd_orders o
 JOIN yd_tables t ON t.branch_id = o.branch_id AND t.n = o.table_n
 JOIN yd_staff w ON w.branch_id = o.branch_id AND w.n = o.waiter_n`},

@@ -26,9 +26,10 @@ type Order struct {
 	HandledAt  *time.Time  `json:"handled_at"`
 	TotalCents int64       `json:"total_cents"`
 	Items      []OrderItem `json:"items"`
-	// code is the order's short code, which guests see once it is
-	// confirmed.
-	code string
+	// code is the order's short code and number its number of the day,
+	// which guests see once it is confirmed.
+	code   string
+	number int32
 }
 
 // OrderItem is one line of an order. Its names and prices are as they were
@@ -155,7 +156,7 @@ func withItems(ctx context.Context, q *servicedb.Queries, rows []servicedb.Order
 		order := Order{
 			ID: o.ID, TableID: o.TableID, VisitID: o.VisitID, Source: o.Source, State: o.State,
 			SentAt: o.SentAt, SentBy: o.SentBy, HandledBy: o.HandledBy, HandledAt: o.HandledAt,
-			Items: byOrder[o.ID], code: o.Code,
+			Items: byOrder[o.ID], code: o.Code, number: o.DayNumber,
 		}
 		if order.Items == nil {
 			order.Items = []OrderItem{}
@@ -263,7 +264,10 @@ type GuestOrder struct {
 	ID uuid.UUID `json:"id"`
 	// Code is the order's short code, for the receipt: null until a waiter
 	// confirms the order (the guest page shows no code before).
-	Code       *string          `json:"code"`
+	Code *string `json:"code"`
+	// Number is the order's number of its day in the branch ("order 57"),
+	// null until a waiter confirms it, like the code.
+	Number     *int32           `json:"number"`
 	Mine       bool             `json:"mine"`
 	Source     string           `json:"source"`
 	State      string           `json:"state"`
@@ -315,8 +319,8 @@ func guestOrder(o Order, phone uuid.UUID, sender *uuid.UUID) GuestOrder {
 		SentAt: o.SentAt, TotalCents: o.TotalCents, Items: make([]GuestOrderItem, len(o.Items)),
 	}
 	if o.State == stateConfirmed && o.code != "" {
-		code := o.code
-		out.Code = &code
+		code, number := o.code, o.number
+		out.Code, out.Number = &code, &number
 	}
 	for i, it := range o.Items {
 		options := make([]GuestOrderOption, len(it.Options))

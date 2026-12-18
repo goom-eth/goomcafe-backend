@@ -86,7 +86,9 @@ type NightUnpaid struct {
 
 // NightOrder is an order sent in the day.
 type NightOrder struct {
-	Code         string    `json:"code"`
+	Code string `json:"code"`
+	// Number is the order's number of its day in the branch ("order 57").
+	Number       int32     `json:"number"`
 	At           time.Time `json:"at"`
 	TableName    string    `json:"table_name"`
 	TableRemoved bool      `json:"table_removed"`
@@ -220,7 +222,7 @@ func (r *reader) night(ctx context.Context, d Day) (NightReport, error) {
 			continue
 		}
 		n := NightOrder{
-			Code: o.Code, At: o.PlacedAt, TableName: o.TableName, TableRemoved: o.removed, Confirmed: o.Confirmed,
+			Code: o.Code, Number: o.Number, At: o.PlacedAt, TableName: o.TableName, TableRemoved: o.removed, Confirmed: o.Confirmed,
 			WaiterName: o.WaiterName, Total: o.Total, Payment: o.Payment, PaidWith: o.PaidWith, Paid: o.Paid, Printed: o.Printed,
 		}
 		n.Lines = []NightLine{}

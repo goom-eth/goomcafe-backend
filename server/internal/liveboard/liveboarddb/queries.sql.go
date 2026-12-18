@@ -189,7 +189,7 @@ func (q *Queries) Cleared(ctx context.Context, arg ClearedParams) ([]ClearedRow,
 }
 
 const dayOrders = `-- name: DayOrders :many
-SELECT o.id, o.code, o.table_id, t.name AS table_name, t.active AS table_active, o.visit_id, o.source, o.state, o.sent_at,
+SELECT o.id, o.code, o.day_number, o.table_id, t.name AS table_name, t.active AS table_active, o.visit_id, o.source, o.state, o.sent_at,
        sb.name AS sent_by_name, sb.role AS sent_by_role, hb.name AS handled_by_name,
        coalesce(v.state, '')::text AS visit_state
 FROM orders o
@@ -214,6 +214,7 @@ type DayOrdersParams struct {
 type DayOrdersRow struct {
 	ID            uuid.UUID
 	Code          string
+	DayNumber     int32
 	TableID       uuid.UUID
 	TableName     string
 	TableActive   bool
@@ -247,6 +248,7 @@ func (q *Queries) DayOrders(ctx context.Context, arg DayOrdersParams) ([]DayOrde
 		if err := rows.Scan(
 			&i.ID,
 			&i.Code,
+			&i.DayNumber,
 			&i.TableID,
 			&i.TableName,
 			&i.TableActive,

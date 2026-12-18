@@ -286,7 +286,7 @@ func (q *Queries) StaffNames(ctx context.Context, ids []uuid.UUID) ([]StaffNames
 }
 
 const tableOrders = `-- name: TableOrders :many
-SELECT id, visit_id, source, state, sent_at, handled_at
+SELECT id, day_number, visit_id, source, state, sent_at, handled_at
 FROM orders
 WHERE table_id = $1::uuid
   AND (state = 'waiting' OR visit_id = $2::uuid)
@@ -300,6 +300,7 @@ type TableOrdersParams struct {
 
 type TableOrdersRow struct {
 	ID        uuid.UUID
+	DayNumber int32
 	VisitID   *uuid.UUID
 	Source    string
 	State     string
@@ -319,6 +320,7 @@ func (q *Queries) TableOrders(ctx context.Context, arg TableOrdersParams) ([]Tab
 		var i TableOrdersRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.DayNumber,
 			&i.VisitID,
 			&i.Source,
 			&i.State,

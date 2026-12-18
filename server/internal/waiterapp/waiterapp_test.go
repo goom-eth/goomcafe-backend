@@ -294,7 +294,7 @@ func TestATableNow(t *testing.T) {
 	low := waiterapp.Stock{Level: "low", Left: ptr[int64](3)}
 	c.stocks.of[c.macchiato] = low
 	d1 := detail(c.dawit, 1)
-	want1 := []waiterapp.TableOrder{{ID: c.o1, At: now.Add(-2 * time.Minute), First: true, Lines: []waiterapp.OrderLine{{
+	want1 := []waiterapp.TableOrder{{ID: c.o1, Number: 1, At: now.Add(-2 * time.Minute), First: true, Lines: []waiterapp.OrderLine{{
 		Name: "Macchiato (Extra shot)", NameAm: "ማኪያቶ (Extra shot)", Size: ptr("Small"), Qty: 2, UnitPrice: 9000,
 		State: "waiting", Stock: low,
 	}}}}

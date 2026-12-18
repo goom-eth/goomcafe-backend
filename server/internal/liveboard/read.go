@@ -43,8 +43,10 @@ type Cleared struct {
 
 // Order is an order of today.
 type Order struct {
-	ID         uuid.UUID  `json:"id"`
-	Code       string     `json:"code"`
+	ID   uuid.UUID `json:"id"`
+	Code string    `json:"code"`
+	// Number is the order's number of its day in the branch ("order 57").
+	Number     int32      `json:"number"`
 	TableID    uuid.UUID  `json:"table_id"`
 	TableName  string     `json:"table_name"`
 	PlacedAt   time.Time  `json:"placed_at"`
@@ -313,7 +315,7 @@ func (r *reader) orders(ctx context.Context, today bool, visits, ids []uuid.UUID
 	out := make([]Order, 0, len(rows))
 	for _, o := range rows {
 		order := Order{
-			ID: o.ID, Code: o.Code, TableID: o.TableID, TableName: o.TableName, PlacedAt: o.SentAt,
+			ID: o.ID, Code: o.Code, Number: o.DayNumber, TableID: o.TableID, TableName: o.TableName, PlacedAt: o.SentAt,
 			Confirmed: o.State == "confirmed", WaiterName: o.HandledByName, Lines: []Line{}, Payment: "unpaid",
 			visit: o.VisitID, removed: !o.TableActive,
 		}

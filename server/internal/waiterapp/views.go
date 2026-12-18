@@ -46,10 +46,12 @@ type TableDetail struct {
 
 // TableOrder matches the WaiterOrder schema.
 type TableOrder struct {
-	ID    uuid.UUID   `json:"id"`
-	At    time.Time   `json:"at"`
-	First bool        `json:"first"`
-	Lines []OrderLine `json:"lines"`
+	ID uuid.UUID `json:"id"`
+	// Number is the order's number of its day in the branch ("order 57").
+	Number int32       `json:"number"`
+	At     time.Time   `json:"at"`
+	First  bool        `json:"first"`
+	Lines  []OrderLine `json:"lines"`
 }
 
 // OrderLine matches the WaiterOrderLine schema.
@@ -343,7 +345,7 @@ func (f *floor) orders(ctx context.Context, t waiterappdb.TablesRow) ([]TableOrd
 		for j := range ls {
 			ls[j].ByMouth = o.Source == "waiter"
 		}
-		out = append(out, TableOrder{ID: o.ID, At: o.SentAt, First: first, Lines: ls})
+		out = append(out, TableOrder{ID: o.ID, Number: o.DayNumber, At: o.SentAt, First: first, Lines: ls})
 	}
 	return out, nil
 }

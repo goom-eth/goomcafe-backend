@@ -13,16 +13,18 @@ func TestHowLongAPhoneSeesAVisit(t *testing.T) {
 	c := newCafe(t)
 	ctx := context.Background()
 
-	// A confirmed order has its code and its dish; a waiting one no code.
+	// A confirmed order has its code, its number and its dish; a waiting one
+	// no code and no number.
 	p, _ := c.join(nil, c.sticker[1])
 	sent := c.sendOrder(p, order(line(c.tibs, 1, nil)))
-	if sent.Code != nil || sent.Items[0].ItemID != c.tibs {
-		t.Errorf("a waiting order: code %v, dish %v", sent.Code, sent.Items[0].ItemID)
+	if sent.Code != nil || sent.Number != nil || sent.Items[0].ItemID != c.tibs {
+		t.Errorf("a waiting order: code %v, number %v, dish %v", sent.Code, sent.Number, sent.Items[0].ItemID)
 	}
 	c.as(c.dawit, "POST", "/orders/"+sent.ID.String()+"/confirm", map[string]any{}, 200)
 	v := c.visitOf(p)
 	if v.Visit == nil || len(v.Orders) != 1 || v.Orders[0].Code == nil ||
-		!regexp.MustCompile(`^[A-HJ-NP-Z]{4}$`).MatchString(*v.Orders[0].Code) || v.Orders[0].Items[0].ItemID != c.tibs {
+		!regexp.MustCompile(`^[A-HJ-NP-Z]{4}$`).MatchString(*v.Orders[0].Code) || v.Orders[0].Items[0].ItemID != c.tibs ||
+		v.Orders[0].Number == nil || *v.Orders[0].Number != 1 {
 		t.Fatalf("the confirmed visit: %+v", v)
 	}
 

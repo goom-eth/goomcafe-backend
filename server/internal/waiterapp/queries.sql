@@ -25,7 +25,7 @@ ORDER BY opened_at, id;
 
 -- name: TableOrders :many
 -- A table's orders that wait, and those of its open visit, oldest first.
-SELECT id, visit_id, source, state, sent_at, handled_at
+SELECT id, day_number, visit_id, source, state, sent_at, handled_at
 FROM orders
 WHERE table_id = sqlc.arg(table_id)::uuid
   AND (state = 'waiting' OR visit_id = sqlc.narg(visit_id)::uuid)

@@ -16,7 +16,7 @@ const addGuestOrder = `-- name: AddGuestOrder :one
 INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, guest_device_id, state, sent_at)
 VALUES ($1, $2, $3, 'guest', $4, $5::uuid, 'waiting', $6)
 ON CONFLICT (guest_device_id, client_id) WHERE source = 'guest' DO NOTHING
-RETURNING id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code
+RETURNING id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number
 `
 
 type AddGuestOrderParams struct {
@@ -54,6 +54,7 @@ func (q *Queries) AddGuestOrder(ctx context.Context, arg AddGuestOrderParams) (O
 		&i.HandledAt,
 		&i.HandledRequest,
 		&i.Code,
+		&i.DayNumber,
 	)
 	return i, err
 }
@@ -131,10 +132,10 @@ func (q *Queries) AddItem(ctx context.Context, arg AddItemParams) (uuid.UUID, er
 }
 
 const addMovedOrder = `-- name: AddMovedOrder :one
-INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at, code)
+INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at, code, day_number)
 VALUES ($1, $2, $3::uuid, 'waiter', $4, $5::uuid, 'confirmed', $6,
-        $7::uuid, $6, $8)
-RETURNING id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code
+        $7::uuid, $6, $8, $9)
+RETURNING id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number
 `
 
 type AddMovedOrderParams struct {
@@ -146,10 +147,11 @@ type AddMovedOrderParams struct {
 	Now       time.Time
 	HandledBy *uuid.UUID
 	Code      string
+	DayNumber int32
 }
 
-// Items moved from another table: a confirmed order with the code, the
-// waiter's confirmation and the prices of the one they come from.
+// Items moved from another table: a confirmed order with the code, the day's
+// number, the waiter's confirmation and the prices of the one they come from.
 func (q *Queries) AddMovedOrder(ctx context.Context, arg AddMovedOrderParams) (Order, error) {
 	row := q.db.QueryRow(ctx, addMovedOrder,
 		arg.BranchID,
@@ -160,6 +162,7 @@ func (q *Queries) AddMovedOrder(ctx context.Context, arg AddMovedOrderParams) (O
 		arg.Now,
 		arg.HandledBy,
 		arg.Code,
+		arg.DayNumber,
 	)
 	var i Order
 	err := row.Scan(
@@ -177,6 +180,7 @@ func (q *Queries) AddMovedOrder(ctx context.Context, arg AddMovedOrderParams) (O
 		&i.HandledAt,
 		&i.HandledRequest,
 		&i.Code,
+		&i.DayNumber,
 	)
 	return i, err
 }
@@ -299,7 +303,7 @@ const addWaiterOrder = `-- name: AddWaiterOrder :one
 INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at)
 VALUES ($1, $2, $3::uuid, 'waiter', $4, $5::uuid, 'confirmed', $6, $5::uuid, $6)
 ON CONFLICT (sent_by, client_id) WHERE source = 'waiter' DO NOTHING
-RETURNING id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code
+RETURNING id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number
 `
 
 type AddWaiterOrderParams struct {
@@ -337,6 +341,7 @@ func (q *Queries) AddWaiterOrder(ctx context.Context, arg AddWaiterOrderParams) 
 		&i.HandledAt,
 		&i.HandledRequest,
 		&i.Code,
+		&i.DayNumber,
 	)
 	return i, err
 }
@@ -911,7 +916,7 @@ func (q *Queries) EndVisitRequests(ctx context.Context, arg EndVisitRequestsPara
 }
 
 const getOrder = `-- name: GetOrder :one
-SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code FROM orders WHERE id = $1
+SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number FROM orders WHERE id = $1
 `
 
 func (q *Queries) GetOrder(ctx context.Context, id uuid.UUID) (Order, error) {
@@ -932,6 +937,7 @@ func (q *Queries) GetOrder(ctx context.Context, id uuid.UUID) (Order, error) {
 		&i.HandledAt,
 		&i.HandledRequest,
 		&i.Code,
+		&i.DayNumber,
 	)
 	return i, err
 }
@@ -1018,7 +1024,7 @@ func (q *Queries) GetVisit(ctx context.Context, id uuid.UUID) (TableVisit, error
 
 const guestOrderByClient = `-- name: GuestOrderByClient :one
 
-SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code FROM orders WHERE source = 'guest' AND guest_device_id = $1::uuid AND client_id = $2
+SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number FROM orders WHERE source = 'guest' AND guest_device_id = $1::uuid AND client_id = $2
 `
 
 type GuestOrderByClientParams struct {
@@ -1045,6 +1051,7 @@ func (q *Queries) GuestOrderByClient(ctx context.Context, arg GuestOrderByClient
 		&i.HandledAt,
 		&i.HandledRequest,
 		&i.Code,
+		&i.DayNumber,
 	)
 	return i, err
 }
@@ -1053,7 +1060,7 @@ const handleOrder = `-- name: HandleOrder :one
 UPDATE orders
 SET state = $1, visit_id = $2, handled_by = $3::uuid, handled_at = $4::timestamptz
 WHERE id = $5 AND state = 'waiting'
-RETURNING id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code
+RETURNING id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number
 `
 
 type HandleOrderParams struct {
@@ -1089,6 +1096,7 @@ func (q *Queries) HandleOrder(ctx context.Context, arg HandleOrderParams) (Order
 		&i.HandledAt,
 		&i.HandledRequest,
 		&i.Code,
+		&i.DayNumber,
 	)
 	return i, err
 }
@@ -1193,7 +1201,7 @@ func (q *Queries) LockLine(ctx context.Context, id uuid.UUID) (OrderItem, error)
 }
 
 const lockOrder = `-- name: LockOrder :one
-SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code FROM orders WHERE id = $1 FOR UPDATE
+SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number FROM orders WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockOrder(ctx context.Context, id uuid.UUID) (Order, error) {
@@ -1214,6 +1222,7 @@ func (q *Queries) LockOrder(ctx context.Context, id uuid.UUID) (Order, error) {
 		&i.HandledAt,
 		&i.HandledRequest,
 		&i.Code,
+		&i.DayNumber,
 	)
 	return i, err
 }
@@ -1340,7 +1349,7 @@ func (q *Queries) LockTablesToMove(ctx context.Context, ids []uuid.UUID) ([]Lock
 }
 
 const lockWaitingOrders = `-- name: LockWaitingOrders :many
-SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code FROM orders WHERE table_id = $1 AND state = 'waiting' ORDER BY sent_at, id FOR UPDATE
+SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number FROM orders WHERE table_id = $1 AND state = 'waiting' ORDER BY sent_at, id FOR UPDATE
 `
 
 func (q *Queries) LockWaitingOrders(ctx context.Context, tableID uuid.UUID) ([]Order, error) {
@@ -1367,6 +1376,7 @@ func (q *Queries) LockWaitingOrders(ctx context.Context, tableID uuid.UUID) ([]O
 			&i.HandledAt,
 			&i.HandledRequest,
 			&i.Code,
+			&i.DayNumber,
 		); err != nil {
 			return nil, err
 		}
@@ -1789,7 +1799,7 @@ func (q *Queries) PhoneByCode(ctx context.Context, arg PhoneByCodeParams) (Phone
 }
 
 const phoneOrders = `-- name: PhoneOrders :many
-SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code FROM orders o
+SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number FROM orders o
 WHERE o.visit_id = $1
    OR (o.visit_id IS NULL
        AND (o.guest_device_id = $2::uuid
@@ -1841,6 +1851,7 @@ func (q *Queries) PhoneOrders(ctx context.Context, arg PhoneOrdersParams) ([]Ord
 			&i.HandledAt,
 			&i.HandledRequest,
 			&i.Code,
+			&i.DayNumber,
 		); err != nil {
 			return nil, err
 		}
@@ -2282,7 +2293,7 @@ func (q *Queries) TableIsFree(ctx context.Context, id uuid.UUID) (bool, error) {
 }
 
 const tableOrders = `-- name: TableOrders :many
-SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code FROM orders
+SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number FROM orders
 WHERE table_id = $1 AND (state = 'waiting' OR visit_id = $2)
 ORDER BY sent_at, id
 `
@@ -2317,6 +2328,7 @@ func (q *Queries) TableOrders(ctx context.Context, arg TableOrdersParams) ([]Ord
 			&i.HandledAt,
 			&i.HandledRequest,
 			&i.Code,
+			&i.DayNumber,
 		); err != nil {
 			return nil, err
 		}
@@ -2446,7 +2458,7 @@ func (q *Queries) Tap(ctx context.Context, arg TapParams) (Request, error) {
 }
 
 const togetherOrders = `-- name: TogetherOrders :many
-SELECT o.id, o.branch_id, o.table_id, o.visit_id, o.source, o.client_id, o.guest_device_id, o.sent_by, o.state, o.sent_at, o.handled_by, o.handled_at, o.handled_request, o.code FROM orders o
+SELECT o.id, o.branch_id, o.table_id, o.visit_id, o.source, o.client_id, o.guest_device_id, o.sent_by, o.state, o.sent_at, o.handled_by, o.handled_at, o.handled_request, o.code, o.day_number FROM orders o
 WHERE o.visit_id IN (
     SELECT other.visit_id FROM pay_group_visits mine
     JOIN pay_groups g ON g.id = mine.pay_group_id AND g.state <> 'undone'
@@ -2481,6 +2493,7 @@ func (q *Queries) TogetherOrders(ctx context.Context, visitID uuid.UUID) ([]Orde
 			&i.HandledAt,
 			&i.HandledRequest,
 			&i.Code,
+			&i.DayNumber,
 		); err != nil {
 			return nil, err
 		}
@@ -2531,7 +2544,7 @@ func (q *Queries) VisitPhones(ctx context.Context, visitID uuid.UUID) ([]uuid.UU
 }
 
 const waiterOrderByClient = `-- name: WaiterOrderByClient :one
-SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code FROM orders WHERE source = 'waiter' AND sent_by = $1::uuid AND client_id = $2
+SELECT id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number FROM orders WHERE source = 'waiter' AND sent_by = $1::uuid AND client_id = $2
 `
 
 type WaiterOrderByClientParams struct {
@@ -2557,6 +2570,7 @@ func (q *Queries) WaiterOrderByClient(ctx context.Context, arg WaiterOrderByClie
 		&i.HandledAt,
 		&i.HandledRequest,
 		&i.Code,
+		&i.DayNumber,
 	)
 	return i, err
 }

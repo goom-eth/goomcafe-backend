@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.30.0
+  version: 0.31.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -7359,7 +7359,9 @@ paths:
           schema: {type: string, format: uuid}
         - name: q
           in: query
-          description: Part of the order code, whatever its capitals.
+          description: |
+            Part of the order code, whatever its capitals; or digits (with or without a `#`
+            before them), the order's number of its day (0.31.0): "57" finds order 57.
           schema: {type: string}
         - name: codes
           in: query
@@ -10279,11 +10281,20 @@ components:
     WaiterOrder:
       type: object
       additionalProperties: false
-      required: [id, at, first, lines]
+      required: [id, number, at, first, lines]
       properties:
         id:
           type: string
           format: uuid
+        number:
+          type: integer
+          format: int32
+          minimum: 1
+          description: |
+            The order's number of its day in its branch (0.31.0), for people to say aloud
+            ("order 57"): 1 for the branch's first order of the Addis day, then 2, 3 and on,
+            from 1 again the next day. Every order sent counts, refused ones too, so numbers
+            can skip. Items moved to another table keep their order's number, as its code.
         at:
           type: string
           format: date-time
@@ -10877,7 +10888,7 @@ components:
     GuestOrder:
       type: object
       additionalProperties: false
-      required: [id, code, mine, source, state, sent_at, total_cents, items]
+      required: [id, code, number, mine, source, state, sent_at, total_cents, items]
       properties:
         id:
           type: string
@@ -10890,6 +10901,14 @@ components:
             The order's short code, for the receipt (0.28.0): 4 capital letters without I and
             O, made by the server, unique in the branch for its Addis day. `null` until a
             person of staff confirms the order: a guest sees no code before.
+        number:
+          type: integer
+          format: int32
+          minimum: 1
+          nullable: true
+          description: |
+            The order's number of its day in its branch (0.31.0), for the receipt: "Order 57".
+            `null` until a person of staff confirms the order, as the code.
         mine:
           type: boolean
           description: Sent from this phone
@@ -13311,13 +13330,22 @@ components:
     LiveOrder:
       type: object
       additionalProperties: false
-      required: [id, code, table_id, table_name, placed_at, confirmed, waiter_name, lines, total, payment, paid_with, paid, printed]
+      required: [id, code, number, table_id, table_name, placed_at, confirmed, waiter_name, lines, total, payment, paid_with, paid, printed]
       properties:
         id: {type: string, format: uuid}
         code:
           type: string
           pattern: "^[A-HJ-NP-Z]{4}$"
           description: Four letters a guest can say aloud, unique in its branch for its day
+        number:
+          type: integer
+          format: int32
+          minimum: 1
+          description: |
+            The order's number of its day in its branch (0.31.0), for people to say aloud
+            ("order 57"): 1 for the branch's first order of the Addis day, then 2, 3 and on,
+            from 1 again the next day. Every order sent counts, refused ones too, so numbers
+            can skip. Items moved to another table keep their order's number, as its code.
         table_id: {type: string, format: uuid}
         table_name: {type: string}
         placed_at: {type: string, format: date-time}
@@ -13563,7 +13591,7 @@ components:
       type: object
       description: An order on the staff pages' Orders list, as LiveOrder with its branch.
       additionalProperties: false
-      required: [id, code, branch_id, table_id, table_name, table_removed, placed_at, confirmed, waiter_name, lines, total, payment, paid_with, paid, printed]
+      required: [id, code, number, branch_id, table_id, table_name, table_removed, placed_at, confirmed, waiter_name, lines, total, payment, paid_with, paid, printed]
       properties:
         branch_id: {type: string, format: uuid}
         table_removed:
@@ -13574,6 +13602,15 @@ components:
           type: string
           pattern: "^[A-HJ-NP-Z]{4}$"
           description: Four letters a guest can say aloud, unique in its branch for its day
+        number:
+          type: integer
+          format: int32
+          minimum: 1
+          description: |
+            The order's number of its day in its branch (0.31.0), for people to say aloud
+            ("order 57"): 1 for the branch's first order of the Addis day, then 2, 3 and on,
+            from 1 again the next day. Every order sent counts, refused ones too, so numbers
+            can skip. Items moved to another table keep their order's number, as its code.
         table_id: {type: string, format: uuid}
         table_name: {type: string}
         placed_at: {type: string, format: date-time}
@@ -13704,8 +13741,17 @@ components:
     ManageNightOrder:
       type: object
       additionalProperties: false
-      required: [code, at, table_name, table_removed, confirmed, waiter_name, items, total, payment, paid_with, paid, printed, lines]
+      required: [code, number, at, table_name, table_removed, confirmed, waiter_name, items, total, payment, paid_with, paid, printed, lines]
       properties:
+        number:
+          type: integer
+          format: int32
+          minimum: 1
+          description: |
+            The order's number of its day in its branch (0.31.0), for people to say aloud
+            ("order 57"): 1 for the branch's first order of the Addis day, then 2, 3 and on,
+            from 1 again the next day. Every order sent counts, refused ones too, so numbers
+            can skip. Items moved to another table keep their order's number, as its code.
         lines:
           type: array
           description: |

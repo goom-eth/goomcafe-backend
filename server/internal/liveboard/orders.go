@@ -176,7 +176,7 @@ func (b *Board) listOrders(w http.ResponseWriter, r *http.Request) error {
 		if paid != "" && !fitsPaid(o.Order, paid) ||
 			waiter != "" && (o.WaiterName == nil || *o.WaiterName != waiter) ||
 			table != "" && o.TableID.String() != table ||
-			q != "" && !strings.Contains(o.Code, q) ||
+			q != "" && !fitsSearch(o.Order, q) ||
 			codes != nil && !slices.Contains(codes, o.Code) {
 			continue
 		}
@@ -311,4 +311,14 @@ func byTableName(a, b string) int {
 		return 1
 	}
 	return strings.Compare(a, b)
+}
+
+// fitsSearch says whether the order fits what was typed in the search box:
+// digits are its number of the day ("57" finds order 57, and "#57" too), any
+// other text a part of its code.
+func fitsSearch(o Order, q string) bool {
+	if n, err := strconv.Atoi(strings.TrimPrefix(q, "#")); err == nil {
+		return int(o.Number) == n
+	}
+	return strings.Contains(o.Code, q)
 }

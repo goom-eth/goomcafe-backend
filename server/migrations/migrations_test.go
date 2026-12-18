@@ -556,3 +556,137 @@ func TestShiftRules(t *testing.T) {
 		{"close it, never opened", fmt.Sprintf(`UPDATE shifts SET state = 'closed', closed_at = now() WHERE id = %s`, boleNight), "", nil},
 	})
 }
+
+const (
+	boleT   = "'00000000-0000-0000-0000-0000000000c1'"
+	piassaT = "'00000000-0000-0000-0000-0000000000c2'"
+	dawit   = "'00000000-0000-0000-0000-0000000000d1'"
+	kebede  = "'00000000-0000-0000-0000-0000000000d2'"
+)
+
+// seedOrderPlaces makes Bole and Piassa, a table and a waiter in each.
+func seedOrderPlaces(t *testing.T, database *db.DB) {
+	t.Helper()
+	seedBranches(t, database)
+	for _, sql := range []string{
+		fmt.Sprintf(`INSERT INTO areas (id, branch_id, name) VALUES (%s, %s, 'Hall'), (%s, %s, 'Hall')`, bole, bole, piassa, piassa),
+		fmt.Sprintf(`INSERT INTO tables (id, branch_id, area_id, number, sticker_code) VALUES
+			(%s, %s, %s, 1, 'k3v9x2m7q4w8t1'), (%s, %s, %s, 1, 'p5n8b2c6z1r4y7')`, boleT, bole, bole, piassaT, piassa, piassa),
+		fmt.Sprintf(`INSERT INTO staff (id, branch_id, role, name, login, secret_hash) VALUES
+			(%s, %s, 'waiter', 'Dawit', '1042', 'hash'), (%s, %s, 'waiter', 'Kebede', '1043', 'hash')`, dawit, bole, kebede, piassa),
+	} {
+		if _, err := database.Exec(ctx(t), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The orders made before numbers existed are numbered by when they were sent,
+// each branch's Addis day on its own; orders sharing a code (items moved)
+// share the first one's number.
+func TestOrderNumbersAreGivenToOldOrders(t *testing.T) {
+	database := dbtest.New(t)
+	seedOrderPlaces(t, database)
+	m, err := migrate.New(database.Pool(), migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if step, ok, err := m.Down(ctx(t)); err != nil || !ok || step.Version != 44 {
+		t.Fatalf("down from 44: %+v %v %v", step, ok, err)
+	}
+	insert := func(branch, table, waiter, at, code string) {
+		t.Helper()
+		if _, err := database.Exec(ctx(t), fmt.Sprintf(`
+			INSERT INTO orders (branch_id, table_id, source, client_id, sent_by, state, sent_at, code)
+			VALUES (%s, %s, 'waiter', gen_random_uuid(), %s, 'waiting', '%s+03', %s)`, branch, table, waiter, at, code)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Sent out of order on purpose: the numbers follow sent_at.
+	insert(bole, boleT, dawit, "2026-12-18 10:00", "'BBBB'")
+	insert(bole, boleT, dawit, "2026-12-18 08:00", "'AAAA'")
+	insert(bole, boleT, dawit, "2026-12-18 11:00", "'AAAA'") // items moved from AAAA
+	insert(piassa, piassaT, kebede, "2026-12-18 09:00", "'CCCC'")
+	insert(bole, boleT, dawit, "2026-12-19 00:30", "'DDDD'")
+	if _, err := m.Up(ctx(t)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := database.Query(ctx(t), `SELECT code, day_number FROM orders ORDER BY sent_at`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var code string
+		var n int
+		if err := rows.Scan(&code, &n); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s %d", code, n))
+	}
+	want := "AAAA 1, CCCC 1, BBBB 2, AAAA 1, DDDD 1"
+	if strings.Join(got, ", ") != want {
+		t.Errorf("numbers: %s; want %s", strings.Join(got, ", "), want)
+	}
+}
+
+// Every order gets a number of its Addis day in its branch: 1, 2, 3, then 1
+// again the next day; each branch counts on its own; refused orders count
+// too; an order made with a code and a number (items moved) keeps them.
+func TestOrderNumbersCountEachBranchsDay(t *testing.T) {
+	database := dbtest.New(t)
+	seedOrderPlaces(t, database)
+	// An order sent at `at` (Addis time, UTC+3); state waiting or refused.
+	order := func(branch, table, waiter, at, state string) (code string, number int) {
+		t.Helper()
+		handled := "NULL, NULL"
+		if state == "refused" {
+			handled = waiter + ", now()"
+		}
+		err := database.QueryRow(ctx(t), fmt.Sprintf(`
+			INSERT INTO orders (branch_id, table_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at)
+			VALUES (%s, %s, 'waiter', gen_random_uuid(), %s, '%s', '%s+03', %s)
+			RETURNING code, day_number`, branch, table, waiter, state, at, handled)).Scan(&code, &number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code, number
+	}
+	steps := []struct {
+		name, branch, table, waiter, at, state string
+		want                                   int
+	}{
+		{"Bole's first of the day", bole, boleT, dawit, "2026-12-18 07:00", "waiting", 1},
+		{"Bole's second", bole, boleT, dawit, "2026-12-18 09:30", "refused", 2},
+		{"Piassa's first: its own count", piassa, piassaT, kebede, "2026-12-18 09:31", "waiting", 1},
+		{"Bole's third, after a refused one", bole, boleT, dawit, "2026-12-18 23:59", "waiting", 3},
+		{"Bole after midnight in Addis: 1 again", bole, boleT, dawit, "2026-12-19 00:01", "waiting", 1},
+		{"Bole the next day", bole, boleT, dawit, "2026-12-19 12:00", "waiting", 2},
+	}
+	var thirdCode string
+	for _, s := range steps {
+		code, n := order(s.branch, s.table, s.waiter, s.at, s.state)
+		if n != s.want {
+			t.Errorf("%s: number %d, want %d", s.name, n, s.want)
+		}
+		if s.want == 3 {
+			thirdCode = code
+		}
+	}
+	// Items moved: an order made with the code and the number keeps both.
+	var n int
+	err := database.QueryRow(ctx(t), fmt.Sprintf(`
+		INSERT INTO orders (branch_id, table_id, source, client_id, sent_by, state, sent_at, code, day_number)
+		VALUES (%s, %s, 'waiter', gen_random_uuid(), %s, 'waiting', '2026-12-19 12:05+03', '%s', 3)
+		RETURNING day_number`, bole, boleT, dawit, thirdCode)).Scan(&n)
+	if err != nil || n != 3 {
+		t.Errorf("a moved order's number: %d, %v; want it kept, 3", n, err)
+	}
+	if _, err := database.Exec(ctx(t), fmt.Sprintf(`
+		INSERT INTO orders (branch_id, table_id, source, client_id, sent_by, state, sent_at, code, day_number)
+		VALUES (%s, %s, 'waiter', gen_random_uuid(), %s, 'waiting', now(), 'ABCD', 0)`, bole, boleT, dawit)); !db.IsCheck(err, "orders_day_number_positive") {
+		t.Errorf("number 0: want it refused by orders_day_number_positive, got %v", err)
+	}
+}

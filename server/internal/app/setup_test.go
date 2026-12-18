@@ -1559,6 +1559,7 @@ func TestSettingUpACafe(t *testing.T) {
 	type liveOrder struct {
 		ID      string `json:"id"`
 		Code    string `json:"code"`
+		Number  int    `json:"number"`
 		TableID string `json:"table_id"`
 		Payment string `json:"payment"`
 		Paid    int    `json:"paid"`
@@ -1579,6 +1580,14 @@ func TestSettingUpACafe(t *testing.T) {
 	if len(fromA.Code) != 4 || fromA.Total != 6400 || fromA.AddedBy != "Sara Haile" || fromA.Payment != "unpaid" {
 		t.Errorf("table A's order: %+v", fromA)
 	}
+	// Each order of the day has its own number, from 1.
+	numbers := map[int]string{}
+	for _, o := range orders {
+		if other, taken := numbers[o.Number]; o.Number < 1 || taken && other != o.Code {
+			t.Errorf("order %s has number %d (%s has it too)", o.Code, o.Number, other)
+		}
+		numbers[o.Number] = o.Code
+	}
 	// One of A's drinks goes to B, with the same code.
 	api.ok(sara, "POST", live+"/"+ta+"/move-items", map[string]any{"to": tb, "lines": []map[string]any{
 		{"order_id": fromA.ID, "line": 0, "qty": 1},
@@ -1591,6 +1600,9 @@ func TestSettingUpACafe(t *testing.T) {
 	for _, o := range orders {
 		if o.Code == fromA.Code {
 			codes++
+			if o.Number != fromA.Number {
+				t.Errorf("the moved drink's order has number %d, want A's %d", o.Number, fromA.Number)
+			}
 		}
 	}
 	if codes != 2 {
@@ -1739,6 +1751,13 @@ func TestSettingUpACafe(t *testing.T) {
 	api.ok(sara, "GET", "/manage/orders?q="+strings.ToLower(fromA.Code), nil, 200).decode(&page)
 	if page.Count != 2 {
 		t.Errorf("orders with A's code %s: %+v", fromA.Code, page)
+	}
+	// Its number finds the same two, with or without "#".
+	for _, q := range []string{strconv.Itoa(fromA.Number), url.QueryEscape("#" + strconv.Itoa(fromA.Number))} {
+		api.ok(sara, "GET", "/manage/orders?branch_id="+bole+"&q="+q, nil, 200).decode(&page)
+		if page.Count != 2 || page.Items[0].Code != fromA.Code {
+			t.Errorf("orders numbered %s: %+v", q, page)
+		}
 	}
 	// The filters' choices come from every order of the days, whatever the
 	// filters (the website's handoff, B3).

@@ -52,7 +52,7 @@ LIMIT 1;
 -- name: DayOrders :many
 -- The branch's orders sent in a time, or of these visits, or these orders:
 -- all but the refused ones, oldest first.
-SELECT o.id, o.code, o.table_id, t.name AS table_name, t.active AS table_active, o.visit_id, o.source, o.state, o.sent_at,
+SELECT o.id, o.code, o.day_number, o.table_id, t.name AS table_name, t.active AS table_active, o.visit_id, o.source, o.state, o.sent_at,
        sb.name AS sent_by_name, sb.role AS sent_by_role, hb.name AS handled_by_name,
        coalesce(v.state, '')::text AS visit_state
 FROM orders o
