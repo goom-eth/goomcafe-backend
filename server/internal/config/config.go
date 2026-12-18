@@ -12,14 +12,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"goomcafe.et/server/internal/platform/logx"
 )
@@ -113,6 +116,22 @@ type Config struct {
 	// kept but not sent. The cafe's partner key there is stored with
 	// "goomcafe keys set goomverify".
 	GoomVerifyURL string
+
+	// AppRelease is the newest waiter app as posted in the cafe's Telegram
+	// channel (APP_VERSION, APP_BUILD, APP_NOTES, APP_CHANNEL_URL). The
+	// zero value, when none of them is set, is no such post.
+	AppRelease AppRelease
+}
+
+// AppRelease is a build of the waiter app posted in the cafe's Telegram
+// channel: the phones offer it, and open the post to get it.
+type AppRelease struct {
+	Version string
+	Build   int
+	Notes   string
+	// ChannelURL is the post: https://t.me/<channel>/<post>, or a private
+	// channel's https://t.me/c/<id>/<post>.
+	ChannelURL string
 }
 
 // Keys lists every variable Load reads, without the prefix.
@@ -134,6 +153,10 @@ func Keys() []string {
 		"SECRET_KEY",
 		"BUZZ_URL",
 		"GOOMVERIFY_URL",
+		"APP_VERSION",
+		"APP_BUILD",
+		"APP_NOTES",
+		"APP_CHANNEL_URL",
 	}
 }
 
@@ -283,6 +306,7 @@ func Load(lookup LookupFunc) (Config, error) {
 	if _, ok := r.get("GOOMVERIFY_URL"); ok {
 		cfg.GoomVerifyURL = r.keyedURL("GOOMVERIFY_URL", "https://api.goomverify.et", cfg.Env)
 	}
+	cfg.AppRelease = r.appRelease()
 	// The buzz key was a setting until phase 4. Still set, it would be
 	// ignored while buzzes fail for want of a stored key.
 	if _, ok := r.get("BUZZ_KEY"); ok {
@@ -333,7 +357,62 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("auth_token_ttl", c.AuthTokenTTL),
 		slog.String("buzz_url", c.BuzzURL),
 		slog.String("goomverify_url", c.GoomVerifyURL),
+		slog.Int("app_build", c.AppRelease.Build),
+		slog.String("app_channel_url", c.AppRelease.ChannelURL),
 	)
+}
+
+// telegramLink is a post in a Telegram channel: t.me/<channel>/<post>, or a
+// private channel's t.me/c/<id>/<post>. The waiter app opens nothing else
+// but its own server for an update.
+var telegramLink = regexp.MustCompile(`^https://(t\.me|telegram\.me)/[A-Za-z0-9_]{1,64}(/[0-9]{1,20}){1,2}$`)
+
+// appVersion is a version as the build names it, such as 1.1.0.
+var appVersion = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$`)
+
+// maxAppNotes is the most characters of what is new, as the app shows it.
+const maxAppNotes = 500
+
+// appRelease reads the build posted in the cafe's Telegram channel. The
+// version, the build and the post come together, or not at all; the notes
+// are optional, but only with them.
+func (r *reader) appRelease() AppRelease {
+	_, hasVersion := r.get("APP_VERSION")
+	_, hasBuild := r.get("APP_BUILD")
+	_, hasURL := r.get("APP_CHANNEL_URL")
+	notes, hasNotes := r.get("APP_NOTES")
+	if !hasVersion && !hasBuild && !hasURL && !hasNotes {
+		return AppRelease{}
+	}
+	var out AppRelease
+	for _, s := range []struct {
+		key string
+		has bool
+	}{{"APP_VERSION", hasVersion}, {"APP_BUILD", hasBuild}, {"APP_CHANNEL_URL", hasURL}} {
+		if !s.has {
+			r.fail(s.key, errors.New("is required with the other APP_ settings: the version, the build and the channel's post go together"))
+		}
+	}
+	if v, ok := r.get("APP_VERSION"); ok {
+		if !appVersion.MatchString(v) {
+			r.fail("APP_VERSION", fmt.Errorf("%q is not a version such as 1.1.0", v))
+		}
+		out.Version = v
+	}
+	if hasBuild {
+		out.Build = r.integer("APP_BUILD", 0, 1, math.MaxInt32)
+	}
+	if v, ok := r.get("APP_CHANNEL_URL"); ok {
+		if !telegramLink.MatchString(v) {
+			r.fail("APP_CHANNEL_URL", fmt.Errorf("%q is not a Telegram post such as https://t.me/goomcafe/12", v))
+		}
+		out.ChannelURL = v
+	}
+	if utf8.RuneCountInString(notes) > maxAppNotes {
+		r.fail("APP_NOTES", fmt.Errorf("is longer than %d characters", maxAppNotes))
+	}
+	out.Notes = notes
+	return out
 }
 
 // proxiesText is the proxies as the setting writes them: "none" for none.

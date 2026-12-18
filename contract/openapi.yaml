@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.29.1
+  version: 0.30.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -1746,15 +1746,24 @@ paths:
       summary: The newest waiter app this cafe's server has
       x-access-level: public
       description: |
-        The waiter app is built once per cafe (0.15.0, GOO-170). goomcafe-update puts what
-        the build makes in the server's data folder, under `app/`: the APK, and
-        `latest.json`, which this answers. The APK is served at its `download_url`,
-        `/app/<file>` on this same server, outside the API. The app offers the update when
-        its own build is older.
+        The waiter app is built once per cafe (0.15.0, GOO-170). Its newest build reaches
+        the server in one of two ways, or both:
 
-        No app to give answers 204: none was put there yet, or `latest.json` does not
-        describe an APK of the folder at this server's address (the server logs why). It
-        needs no login.
+        - goomcafe-update puts what the build makes in the server's data folder, under
+          `app/`: the APK, and `latest.json`. The APK is served at its `download_url`,
+          `/app/<file>` on this same server, outside the API.
+        - The APK is posted in the cafe's Telegram channel, and the server's settings name
+          that post (0.30.0): its `channel_url`, `https://t.me/<channel>/<post>` (or a
+          private channel's `https://t.me/c/<id>/<post>`).
+
+        This answers the newer build of the two. Both of the same build give both links:
+        the app offers "Open in Telegram" first, and the direct download beside it. An older
+        build is never answered. The app offers the update when its own build is older, and
+        takes it from nowhere else than these two places.
+
+        No app to give answers 204: none was put there or posted yet, or `latest.json` does
+        not describe an APK of the folder at this server's address (the server logs why).
+        It needs no login.
       security: []
       responses:
         "200":
@@ -10721,7 +10730,8 @@ components:
     WaiterAppRelease:
       type: object
       additionalProperties: false
-      required: [version, build, download_url]
+      required: [version, build]
+      description: A build of the waiter app, with `download_url`, `channel_url`, or both
       properties:
         version:
           type: string
@@ -10733,7 +10743,16 @@ components:
         download_url:
           type: string
           format: uri
-          description: The APK, on this same server
+          description: |
+            The APK, on this same server. Left out when the server does not hold this build
+            (0.30.0; before, always there)
+        channel_url:
+          type: string
+          format: uri
+          example: https://t.me/goomcafe_entoto/12
+          description: |
+            The post in the cafe's Telegram channel that holds this build's APK (0.30.0). The
+            app opens it in Telegram. Left out when it is not posted
         notes:
           type: string
           description: What is new; left out when there is nothing to say

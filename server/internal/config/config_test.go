@@ -131,6 +131,10 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		"GOOMCAFE_SECRET_KEY":       "short",
 		"GOOMCAFE_BUZZ_URL":         "buzz.goomcafe.et",
 		"GOOMCAFE_GOOMVERIFY_URL":   "api.goomverify.et",
+		"GOOMCAFE_APP_VERSION":      "1.2 beta",
+		"GOOMCAFE_APP_BUILD":        "seven",
+		"GOOMCAFE_APP_NOTES":        strings.Repeat("x", 501),
+		"GOOMCAFE_APP_CHANNEL_URL":  "https://example.com/goomcafe/12",
 	}))
 	if err == nil {
 		t.Fatal("want an error")
@@ -176,6 +180,56 @@ func TestGoomVerifySettings(t *testing.T) {
 	}
 	if _, err := Load(env(map[string]string{"GOOMCAFE_GOOMVERIFY_URL": "api.goomverify.et"})); err == nil {
 		t.Error("an address with no scheme loads")
+	}
+}
+
+// The waiter app posted in the cafe's Telegram channel: none, or a version, a
+// build and a Telegram post together, with notes if any.
+func TestAppReleaseSettings(t *testing.T) {
+	cfg, err := Load(env(map[string]string{}))
+	if err != nil || cfg.AppRelease != (AppRelease{}) {
+		t.Errorf("with none: %+v, %v", cfg.AppRelease, err)
+	}
+	full := map[string]string{
+		"GOOMCAFE_APP_VERSION": "1.2.0", "GOOMCAFE_APP_BUILD": "7",
+		"GOOMCAFE_APP_NOTES": "Pay from the table", "GOOMCAFE_APP_CHANNEL_URL": "https://t.me/goomcafe_entoto/12",
+	}
+	cfg, err = Load(env(full))
+	if want := (AppRelease{Version: "1.2.0", Build: 7, Notes: "Pay from the table", ChannelURL: "https://t.me/goomcafe_entoto/12"}); err != nil || cfg.AppRelease != want {
+		t.Errorf("all set: %+v, %v", cfg.AppRelease, err)
+	}
+	// A private channel's post, and no notes.
+	cfg, err = Load(env(map[string]string{"GOOMCAFE_APP_VERSION": "1.2.0", "GOOMCAFE_APP_BUILD": "7", "GOOMCAFE_APP_CHANNEL_URL": "https://t.me/c/1234567890/12"}))
+	if err != nil || cfg.AppRelease.ChannelURL != "https://t.me/c/1234567890/12" || cfg.AppRelease.Notes != "" {
+		t.Errorf("a private channel's post: %+v, %v", cfg.AppRelease, err)
+	}
+
+	for name, change := range map[string]func(map[string]string){
+		"no version":                func(m map[string]string) { delete(m, "GOOMCAFE_APP_VERSION") },
+		"no build":                  func(m map[string]string) { delete(m, "GOOMCAFE_APP_BUILD") },
+		"no post":                   func(m map[string]string) { delete(m, "GOOMCAFE_APP_CHANNEL_URL") },
+		"build 0":                   func(m map[string]string) { m["GOOMCAFE_APP_BUILD"] = "0" },
+		"a build that is no number": func(m map[string]string) { m["GOOMCAFE_APP_BUILD"] = "seven" },
+		"a version with a space":    func(m map[string]string) { m["GOOMCAFE_APP_VERSION"] = "1.2 beta" },
+		"plain http":                func(m map[string]string) { m["GOOMCAFE_APP_CHANNEL_URL"] = "http://t.me/goomcafe/12" },
+		"another site":              func(m map[string]string) { m["GOOMCAFE_APP_CHANNEL_URL"] = "https://example.com/goomcafe/12" },
+		"t.me lookalike":            func(m map[string]string) { m["GOOMCAFE_APP_CHANNEL_URL"] = "https://t.me.example.com/goomcafe/12" },
+		"the channel, not a post":   func(m map[string]string) { m["GOOMCAFE_APP_CHANNEL_URL"] = "https://t.me/goomcafe" },
+		"a query":                   func(m map[string]string) { m["GOOMCAFE_APP_CHANNEL_URL"] = "https://t.me/goomcafe/12?x=1" },
+		"notes too long":            func(m map[string]string) { m["GOOMCAFE_APP_NOTES"] = strings.Repeat("ን", 501) },
+	} {
+		vars := map[string]string{}
+		for k, v := range full {
+			vars[k] = v
+		}
+		change(vars)
+		if _, err := Load(env(vars)); err == nil {
+			t.Errorf("%s: loads", name)
+		}
+	}
+	// Notes alone are a mistake, not nothing.
+	if _, err := Load(env(map[string]string{"GOOMCAFE_APP_NOTES": "What is new"})); err == nil {
+		t.Error("notes with no version, build or post load")
 	}
 }
 

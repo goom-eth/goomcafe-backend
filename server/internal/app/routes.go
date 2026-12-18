@@ -86,7 +86,12 @@ func (a *App) routes() http.Handler {
 	menus.RegisterManage(api, a.db, a.audit, a.events, a.photos, menuStock{a.stock})
 	a.payments.Register(api)
 	ratings.New(a.db, a.clock).Register(api)
-	releases.New(a.cfg.DataDir, a.cfg.PublicURL, a.log).Register(api, root)
+	// The waiter app: an APK of the data folder, a post in the cafe's
+	// Telegram channel, or both.
+	posted := a.cfg.AppRelease
+	releases.New(a.cfg.DataDir, a.cfg.PublicURL, a.log).
+		WithChannel(releases.Channel{Version: posted.Version, Build: posted.Build, Notes: posted.Notes, URL: posted.ChannelURL}).
+		Register(api, root)
 	a.service.Register(api, stream)
 	// Switching a table or a person off takes it off the shifts.
 	rota := a.shifts

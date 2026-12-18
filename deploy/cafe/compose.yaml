@@ -44,6 +44,13 @@ x-server: &server
     # Empty until the cafe has them: no payment checks, or no buzzes.
     GOOMCAFE_GOOMVERIFY_URL: ${CAFE_GOOMVERIFY_URL:-}
     GOOMCAFE_BUZZ_URL: ${CAFE_BUZZ_URL:-}
+    # The newest waiter app, posted in the cafe's Telegram channel
+    # (docs/APP-RELEASE.md). Empty until one is posted: the phones then only
+    # get an APK that goomcafe-app put in the data folder.
+    GOOMCAFE_APP_VERSION: ${CAFE_APP_VERSION:-}
+    GOOMCAFE_APP_BUILD: ${CAFE_APP_BUILD:-}
+    GOOMCAFE_APP_NOTES: ${CAFE_APP_NOTES:-}
+    GOOMCAFE_APP_CHANNEL_URL: ${CAFE_APP_CHANNEL_URL:-}
 
 services:
   db:

@@ -1,10 +1,18 @@
 // Package releases gives the waiters' phones the waiter app's updates. The
-// app is built once per cafe (the app's tool/build_cafe.ps1), and
-// goomcafe-app, on the cafe's server, puts what that builds in the data
-// folder's "app" folder: the APK, and latest.json, which says its version
-// and build. The server answers GET /app/latest from latest.json, and
-// serves the APK at /app/<file>, the only place the app takes an update
-// from.
+// app is built once per cafe (the app's tool/build_cafe.ps1), and the newest
+// build reaches the server in one of two ways, or both:
+//
+//   - goomcafe-app, on the cafe's server, puts what the build makes in the
+//     data folder's "app" folder: the APK, and latest.json, which says its
+//     version and build. The server serves the APK at /app/<file>.
+//   - The APK is posted in the cafe's Telegram channel, and the settings
+//     (APP_VERSION, APP_BUILD, APP_NOTES, APP_CHANNEL_URL) name that post
+//     (WithChannel). This suits a server with no folder to put an APK in.
+//
+// GET /app/latest answers the newer of the two: with download_url when the
+// server holds its APK, with channel_url when the channel has it, with both
+// when both have the same build. These are the only two places the waiter
+// app takes an update from.
 package releases
 
 import (
@@ -31,19 +39,38 @@ const Latest = "latest.json"
 // goomcafe-<host>-<version>+<build>.apk.
 var apkName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]{0,199}\.apk$`)
 
-// Release matches the WaiterAppRelease schema.
+// Release matches the WaiterAppRelease schema. It has a download_url, a
+// channel_url, or both.
 type Release struct {
 	Version     string `json:"version"`
 	Build       int    `json:"build"`
-	DownloadURL string `json:"download_url"`
+	DownloadURL string `json:"download_url,omitempty"`
+	ChannelURL  string `json:"channel_url,omitempty"`
 	Notes       string `json:"notes,omitempty"`
 }
 
-// Folder is the data folder's "app" folder.
+// Channel is a build posted in the cafe's Telegram channel, as the settings
+// name it. config checks it: URL is a Telegram link, Build at least 1.
+type Channel struct {
+	Version string
+	Build   int
+	Notes   string
+	URL     string
+}
+
+// Folder is the data folder's "app" folder, and the channel's build.
 type Folder struct {
 	dir       string
 	publicURL string
 	log       *slog.Logger
+	channel   Channel
+}
+
+// WithChannel adds the build posted in the cafe's Telegram channel. A
+// channel with no URL is none.
+func (f *Folder) WithChannel(c Channel) *Folder {
+	f.channel = c
+	return f
 }
 
 // New returns the folder dataDir/app of a server whose own address is
@@ -102,14 +129,37 @@ func (f *Folder) check(r Release) string {
 // latest is GET /app/latest: the newest app, or 204 when there is none to
 // give.
 func (f *Folder) latest(w http.ResponseWriter, _ *http.Request) error {
-	r, err := f.read()
+	file, err := f.read()
 	if err != nil {
 		return err
 	}
+	r := newest(file, f.channel)
 	if r == nil {
 		return httpx.NoContent(w)
 	}
 	return httpx.JSON(w, http.StatusOK, r)
+}
+
+// newest is the newer of the folder's app and the channel's. The same build
+// in both answers both ways to get it, with the channel's notes when it has
+// any; an older one is left out, so a phone is never sent back.
+func newest(file *Release, c Channel) *Release {
+	if c.URL == "" {
+		return file
+	}
+	posted := &Release{Version: c.Version, Build: c.Build, ChannelURL: c.URL, Notes: c.Notes}
+	switch {
+	case file == nil || c.Build > file.Build:
+		return posted
+	case file.Build > c.Build:
+		return file
+	}
+	both := *file
+	both.ChannelURL = c.URL
+	if c.Notes != "" {
+		both.Notes = c.Notes
+	}
+	return &both
 }
 
 // cacheFor is how long a phone may keep an APK: its file is named by its

@@ -1,6 +1,7 @@
 package releases_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -29,10 +30,28 @@ type cafe struct {
 }
 
 func newCafe(t *testing.T) *cafe {
+	return newCafeWith(t, releases.Channel{})
+}
+
+// newCafeWith is a cafe whose settings name a post in its Telegram channel.
+func newCafeWith(t *testing.T, ch releases.Channel) *cafe {
 	c := &cafe{t: t, data: t.TempDir(), root: httpx.NewRouter()}
-	f := releases.New(c.data, server, slog.New(slog.DiscardHandler))
+	f := releases.New(c.data, server, slog.New(slog.DiscardHandler)).WithChannel(ch)
 	f.Register(access.NewRouter(c.root.Group("/api/v1"), accesstest.As(nil)), c.root)
 	return c
+}
+
+// latestIs wants GET /app/latest to answer want.
+func (c *cafe) latestIs(what string, want releases.Release) {
+	c.t.Helper()
+	rr := c.get("/api/v1/app/latest")
+	var got releases.Release
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || rr.Code != http.StatusOK {
+		c.t.Fatalf("%s: %d %s", what, rr.Code, rr.Body)
+	}
+	if got != want {
+		c.t.Errorf("%s:\n got %+v\nwant %+v", what, got, want)
+	}
 }
 
 // put writes a file of the app folder.
@@ -117,4 +136,46 @@ func TestTheNewestApp(t *testing.T) {
 			t.Errorf("%s: %d", path, rr.Code)
 		}
 	}
+	// No channel post: the answer has no channel_url at all.
+	if rr := c.get("/api/v1/app/latest"); bytes.Contains(rr.Body.Bytes(), []byte("channel_url")) {
+		t.Errorf("with no post, the answer names a channel: %s", rr.Body)
+	}
+}
+
+// A build posted in the cafe's Telegram channel: offered alone, or beside the
+// server's own APK of the same build; the newer build always wins.
+func TestTheAppInTheChannel(t *testing.T) {
+	post := "https://t.me/goomcafe_entoto/12"
+	download := server + "/app/" + apk
+
+	// The channel alone, on a server with no folder (Railway): only the post.
+	c := newCafeWith(t, releases.Channel{Version: "1.1.0", Build: 4, Notes: "Pay from the table", URL: post})
+	c.latestIs("the channel alone", releases.Release{Version: "1.1.0", Build: 4, ChannelURL: post, Notes: "Pay from the table"})
+	if rr := c.get("/api/v1/app/latest"); bytes.Contains(rr.Body.Bytes(), []byte("download_url")) {
+		t.Errorf("with no APK, the answer names a download: %s", rr.Body)
+	}
+
+	// The same build in the folder too: both ways to get it, the channel's
+	// notes first.
+	c.put(apk, "the app")
+	c.put(releases.Latest, latest(nil))
+	c.latestIs("the same build in both", releases.Release{Version: "1.1.0", Build: 4, DownloadURL: download, ChannelURL: post, Notes: "Pay from the table"})
+
+	// The same build, a post with no notes: the folder's notes.
+	c = newCafeWith(t, releases.Channel{Version: "1.1.0", Build: 4, URL: post})
+	c.put(apk, "the app")
+	c.put(releases.Latest, latest(nil))
+	c.latestIs("the same build, no notes in the post", releases.Release{Version: "1.1.0", Build: 4, DownloadURL: download, ChannelURL: post, Notes: "Pay together"})
+
+	// A newer post than the folder's APK: the post alone, never the older APK.
+	c = newCafeWith(t, releases.Channel{Version: "1.2.0", Build: 5, URL: post})
+	c.put(apk, "the app")
+	c.put(releases.Latest, latest(nil))
+	c.latestIs("a newer post", releases.Release{Version: "1.2.0", Build: 5, ChannelURL: post})
+
+	// A newer APK than the post: the APK alone.
+	c = newCafeWith(t, releases.Channel{Version: "1.0.0", Build: 3, URL: post})
+	c.put(apk, "the app")
+	c.put(releases.Latest, latest(nil))
+	c.latestIs("a newer APK", releases.Release{Version: "1.1.0", Build: 4, DownloadURL: download, Notes: "Pay together"})
 }
