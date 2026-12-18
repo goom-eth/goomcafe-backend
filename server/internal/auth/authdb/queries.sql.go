@@ -56,7 +56,7 @@ func (q *Queries) GetCaller(ctx context.Context, arg GetCallerParams) (GetCaller
 }
 
 const getOwnerForUpdate = `-- name: GetOwnerForUpdate :one
-SELECT id, name, secret_hash, show_setup_tools
+SELECT id, name, login, secret_hash, show_setup_tools
 FROM staff
 WHERE id = $1
   AND role = 'owner'
@@ -66,18 +66,20 @@ FOR UPDATE
 type GetOwnerForUpdateRow struct {
 	ID             uuid.UUID
 	Name           string
+	Login          string
 	SecretHash     string
 	ShowSetupTools bool
 }
 
-// The owner, locked until the transaction ends: for changing his password
-// or his own settings.
+// The owner, locked until the transaction ends: for changing his password,
+// his phone number or his own settings.
 func (q *Queries) GetOwnerForUpdate(ctx context.Context, id uuid.UUID) (GetOwnerForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getOwnerForUpdate, id)
 	var i GetOwnerForUpdateRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
+		&i.Login,
 		&i.SecretHash,
 		&i.ShowSetupTools,
 	)
@@ -85,17 +87,22 @@ func (q *Queries) GetOwnerForUpdate(ctx context.Context, id uuid.UUID) (GetOwner
 }
 
 const getOwnerSettings = `-- name: GetOwnerSettings :one
-SELECT show_setup_tools
+SELECT show_setup_tools, login
 FROM staff
 WHERE id = $1
   AND role = 'owner'
 `
 
-func (q *Queries) GetOwnerSettings(ctx context.Context, id uuid.UUID) (bool, error) {
+type GetOwnerSettingsRow struct {
+	ShowSetupTools bool
+	Login          string
+}
+
+func (q *Queries) GetOwnerSettings(ctx context.Context, id uuid.UUID) (GetOwnerSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getOwnerSettings, id)
-	var show_setup_tools bool
-	err := row.Scan(&show_setup_tools)
-	return show_setup_tools, err
+	var i GetOwnerSettingsRow
+	err := row.Scan(&i.ShowSetupTools, &i.Login)
+	return i, err
 }
 
 const getStaffByID = `-- name: GetStaffByID :one
@@ -234,6 +241,25 @@ func (q *Queries) SetOwnerPassword(ctx context.Context, arg SetOwnerPasswordPara
 	var token_version int32
 	err := row.Scan(&token_version)
 	return token_version, err
+}
+
+const setOwnerPhone = `-- name: SetOwnerPhone :exec
+UPDATE staff
+SET login = $1
+WHERE id = $2
+  AND role = 'owner'
+`
+
+type SetOwnerPhoneParams struct {
+	Login string
+	ID    uuid.UUID
+}
+
+// The owner's login is his phone number (+2519XXXXXXXX). His logins go on:
+// the password has not changed.
+func (q *Queries) SetOwnerPhone(ctx context.Context, arg SetOwnerPhoneParams) error {
+	_, err := q.db.Exec(ctx, setOwnerPhone, arg.Login, arg.ID)
+	return err
 }
 
 const setOwnerSettings = `-- name: SetOwnerSettings :exec

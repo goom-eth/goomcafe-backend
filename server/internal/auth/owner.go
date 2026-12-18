@@ -11,6 +11,7 @@ import (
 	"goomcafe.et/server/internal/platform/db"
 	"goomcafe.et/server/internal/platform/httpx"
 	"goomcafe.et/server/internal/platform/passhash"
+	"goomcafe.et/server/internal/platform/phone"
 	"goomcafe.et/server/internal/platform/valid"
 )
 
@@ -18,6 +19,7 @@ import (
 // screen to screen.
 //
 //	PUT   /api/v1/me/password   owner
+//	PUT   /api/v1/me/phone      owner
 //	GET   /api/v1/me/settings   owner
 //	PATCH /api/v1/me/settings   owner
 
@@ -28,6 +30,7 @@ const MinPasswordLen = 10
 // The audit actions of the owner's own, as the contract lists them.
 const (
 	actionPasswordChanged = "owner.password_changed"
+	actionPhoneChanged    = "owner.phone_changed"
 	actionSettingsUpdated = "owner.settings_updated"
 	thingStaff            = "staff"
 )
@@ -110,18 +113,88 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) error {
 	})
 }
 
+// CodePhoneTaken: someone else already logs in with that number.
+const CodePhoneTaken apierr.Code = "phone_taken"
+
+type phoneChange struct {
+	CurrentPassword string `json:"current_password"`
+	Phone           string `json:"phone"`
+}
+
+// changePhone sets the mobile number the owner logs in with, in any form
+// people type it (0911234567, +251 91 123 4567…); it is stored as
+// +2519XXXXXXXX. The current password proves it is the owner. His logins go
+// on: the password is the same. The answer is his settings, with the number.
+func (s *Service) changePhone(w http.ResponseWriter, r *http.Request) error {
+	var req phoneChange
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		return err
+	}
+	var v valid.Fields
+	if req.CurrentPassword == "" {
+		v.Add("current_password", "required", "This field is required.")
+	}
+	login, ok := phone.Normalize(req.Phone)
+	switch {
+	case req.Phone == "":
+		v.Add("phone", "required", "This field is required.")
+	case !ok:
+		v.Add("phone", "invalid", "Not an Ethiopian mobile number, such as 0911234567.")
+	}
+	if err := v.Err(); err != nil {
+		return err
+	}
+
+	ctx := r.Context()
+	caller := actor.Must(ctx)
+	settings := OwnerSettings{Phone: login}
+	err := s.db.InTx(ctx, func(tx db.Tx) error {
+		q := authdb.New(tx)
+		owner, err := q.GetOwnerForUpdate(ctx, caller.StaffID)
+		if err != nil {
+			return err
+		}
+		if !passhash.Matches(owner.SecretHash, req.CurrentPassword) {
+			return apierr.New(http.StatusBadRequest, CodeInvalidCredentials, "The current password is wrong.")
+		}
+		settings.ShowSetupTools = owner.ShowSetupTools
+		if owner.Login == login {
+			return nil
+		}
+		if err := q.SetOwnerPhone(ctx, authdb.SetOwnerPhoneParams{ID: owner.ID, Login: login}); err != nil {
+			if db.IsUnique(err, "staff_login_key") {
+				return apierr.New(http.StatusConflict, CodePhoneTaken, "Someone else logs in with this number.")
+			}
+			return err
+		}
+		return s.audit.Record(ctx, tx, audit.Entry{
+			Action:    actionPhoneChanged,
+			ThingType: thingStaff,
+			ThingID:   owner.ID,
+			Details:   audit.Details{}.Change("phone", owner.Login, login),
+		})
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, settings)
+}
+
 // OwnerSettings matches the OwnerSettings schema in contract/openapi.yaml.
 type OwnerSettings struct {
 	ShowSetupTools bool `json:"show_setup_tools"`
+	// Phone is the number the owner logs in with, +2519XXXXXXXX; changed only
+	// with PUT /me/phone.
+	Phone string `json:"phone"`
 }
 
 func (s *Service) getSettings(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	show, err := s.q.GetOwnerSettings(ctx, actor.Must(ctx).StaffID)
+	row, err := s.q.GetOwnerSettings(ctx, actor.Must(ctx).StaffID)
 	if err != nil {
 		return err
 	}
-	return httpx.JSON(w, http.StatusOK, OwnerSettings{ShowSetupTools: show})
+	return httpx.JSON(w, http.StatusOK, OwnerSettings{ShowSetupTools: row.ShowSetupTools, Phone: row.Login})
 }
 
 type settingsUpdate struct {
@@ -142,7 +215,7 @@ func (s *Service) updateSettings(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		settings.ShowSetupTools = old.ShowSetupTools
+		settings.ShowSetupTools, settings.Phone = old.ShowSetupTools, old.Login
 		if req.ShowSetupTools.Set {
 			settings.ShowSetupTools = req.ShowSetupTools.Value
 		}

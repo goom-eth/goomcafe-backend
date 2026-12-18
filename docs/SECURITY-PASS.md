@@ -184,6 +184,7 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | DELETE | `/api/v1/manage/branches/{branch_id}/stock/transfers/{transfer_id}` | manager | Refused: 403 or 404. Only a transfer from the branch of the address | walk | ✓ |
 | GET | `/api/v1/me/day` | staff | From the login (rule 2) | reads | ✓ |
 | PUT | `/api/v1/me/password` | owner | The owner only | level | ✓ |
+| PUT | `/api/v1/me/phone` | owner | The owner only, with the current password | level | ✓ |
 | GET | `/api/v1/me/payments` | staff | From the login (rule 2) | reads | ✓ |
 | PUT | `/api/v1/me/pin` | staff | The caller's own (from the login) | level | ✓ |
 | PUT | `/api/v1/me/push-token` | staff | The caller's own (from the login) | level | ✓ |

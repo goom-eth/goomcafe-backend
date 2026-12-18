@@ -120,11 +120,73 @@ func TestAPasswordChangeNeedsTheCurrentPassword(t *testing.T) {
 	}
 }
 
+func TestTheOwnerChangesHisPhone(t *testing.T) {
+	w := newWorld(t)
+	token := w.token(w.loginOwner("0911234567", ownerPassword))
+
+	// His settings say which number he logs in with.
+	var settings auth.OwnerSettings
+	if err := json.Unmarshal(w.get("/me/settings", token).body, &settings); err != nil || settings.Phone != "+251911234567" {
+		t.Fatalf("settings = %+v, %v", settings, err)
+	}
+
+	// Typed as people type it; stored as +2519XXXXXXXX.
+	a := w.do("PUT", "/me/phone", token, map[string]string{"current_password": ownerPassword, "phone": "+251 92 222-3333"})
+	if a.status != http.StatusOK {
+		t.Fatalf("%d %s", a.status, a.body)
+	}
+	if err := json.Unmarshal(a.body, &settings); err != nil || settings.Phone != "+251922223333" {
+		t.Errorf("answer = %+v, %v", settings, err)
+	}
+	// The new number logs in, the old one not; his login goes on.
+	if got := w.loginOwner("0922223333", ownerPassword); got.status != http.StatusOK {
+		t.Errorf("log in with the new number: %d", got.status)
+	}
+	if got := w.loginOwner("0911234567", ownerPassword); got.status != http.StatusBadRequest {
+		t.Errorf("log in with the old number: %d", got.status)
+	}
+	if got := w.get("/me", token); got.status != http.StatusOK {
+		t.Errorf("his login after the change: %d", got.status)
+	}
+	if got := w.actions(); len(got) != 1 || got[0] != "owner.phone_changed" {
+		t.Errorf("audit = %v", got)
+	}
+
+	// The same number again changes nothing and logs nothing.
+	if a := w.do("PUT", "/me/phone", token, map[string]string{"current_password": ownerPassword, "phone": "0922223333"}); a.status != http.StatusOK {
+		t.Errorf("the same number: %d", a.status)
+	}
+	if got := w.actions(); len(got) != 1 {
+		t.Errorf("audit after the same number = %v", got)
+	}
+
+	// A wrong password, a number that is not one, and nothing at all.
+	if a := w.do("PUT", "/me/phone", token, map[string]string{"current_password": "not it", "phone": "0933334444"}); a.status != http.StatusBadRequest || a.errorCode() != auth.CodeInvalidCredentials {
+		t.Errorf("a wrong password: %d %s", a.status, a.errorCode())
+	}
+	for _, c := range []struct {
+		current, phone string
+		want           map[string]string
+	}{
+		{ownerPassword, "12345", map[string]string{"phone": "invalid"}},
+		{"", "", map[string]string{"current_password": "required", "phone": "required"}},
+	} {
+		a := w.do("PUT", "/me/phone", token, map[string]string{"current_password": c.current, "phone": c.phone})
+		if a.status != 422 || !reflect.DeepEqual(fieldCodes(a), c.want) {
+			t.Errorf("%q %q: %d %v, want 422 %v", c.current, c.phone, a.status, fieldCodes(a), c.want)
+		}
+	}
+	if got := w.loginOwner("0922223333", ownerPassword); got.status != http.StatusOK {
+		t.Errorf("after refused changes the number answers %d", got.status)
+	}
+}
+
 func TestOnlyTheOwnerHasOwnerSettings(t *testing.T) {
 	w := newWorld(t)
 	manager := w.token(w.loginStaff("M01", pin))
 	for _, c := range []struct{ method, path, body string }{
 		{"PUT", "/me/password", `{"current_password":"4821","new_password":"a new long password"}`},
+		{"PUT", "/me/phone", `{"current_password":"4821","phone":"0911111111"}`},
 		{"GET", "/me/settings", ""},
 		{"PATCH", "/me/settings", `{"show_setup_tools":true}`},
 	} {
@@ -142,15 +204,15 @@ func TestTheOwnersSettingsFollowHim(t *testing.T) {
 	w := newWorld(t)
 	token := w.token(w.loginOwner("0911234567", ownerPassword))
 
-	if a := w.get("/me/settings", token); a.status != 200 || string(a.body) != `{"show_setup_tools":false}`+"\n" {
+	if a := w.get("/me/settings", token); a.status != 200 || string(a.body) != `{"show_setup_tools":false,"phone":"+251911234567"}`+"\n" {
 		t.Errorf("at first: %d %s", a.status, a.body)
 	}
-	if a := w.do("PATCH", "/me/settings", token, map[string]bool{"show_setup_tools": true}); a.status != 200 || string(a.body) != `{"show_setup_tools":true}`+"\n" {
+	if a := w.do("PATCH", "/me/settings", token, map[string]bool{"show_setup_tools": true}); a.status != 200 || string(a.body) != `{"show_setup_tools":true,"phone":"+251911234567"}`+"\n" {
 		t.Errorf("switch on: %d %s", a.status, a.body)
 	}
 	// Another screen, another login: the same setting.
 	other := w.token(w.loginOwner("0911234567", ownerPassword))
-	if a := w.get("/me/settings", other); string(a.body) != `{"show_setup_tools":true}`+"\n" {
+	if a := w.get("/me/settings", other); string(a.body) != `{"show_setup_tools":true,"phone":"+251911234567"}`+"\n" {
 		t.Errorf("from another screen: %s", a.body)
 	}
 	if got := w.actions(); len(got) != 1 || got[0] != "owner.settings_updated" {

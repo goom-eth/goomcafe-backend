@@ -74,9 +74,9 @@ SET secret_hash = sqlc.arg(secret_hash)
 WHERE id = sqlc.arg(id);
 
 -- name: GetOwnerForUpdate :one
--- The owner, locked until the transaction ends: for changing his password
--- or his own settings.
-SELECT id, name, secret_hash, show_setup_tools
+-- The owner, locked until the transaction ends: for changing his password,
+-- his phone number or his own settings.
+SELECT id, name, login, secret_hash, show_setup_tools
 FROM staff
 WHERE id = $1
   AND role = 'owner'
@@ -93,9 +93,17 @@ WHERE id = sqlc.arg(id)
 RETURNING token_version;
 
 -- name: GetOwnerSettings :one
-SELECT show_setup_tools
+SELECT show_setup_tools, login
 FROM staff
 WHERE id = $1
+  AND role = 'owner';
+
+-- name: SetOwnerPhone :exec
+-- The owner's login is his phone number (+2519XXXXXXXX). His logins go on:
+-- the password has not changed.
+UPDATE staff
+SET login = sqlc.arg(login)
+WHERE id = sqlc.arg(id)
   AND role = 'owner';
 
 -- name: SetOwnerSettings :exec

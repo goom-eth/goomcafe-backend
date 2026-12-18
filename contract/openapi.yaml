@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.31.0
+  version: 0.32.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -1027,6 +1027,43 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /me/phone:
+    put:
+      tags: [auth]
+      operationId: changeMyPhone
+      summary: Change the mobile number the owner logs in with
+      x-access-level: owner
+      description: |
+        The owner changes the mobile number they log in with (0.32.0). `goomcafe setup` set the
+        first one. Any form people type is taken (0911234567, 911234567, +251 91 123 4567) and
+        stored as `+2519XXXXXXXX`; the next login uses the new number. The owner's logins go on:
+        the password has not changed. The same number again changes nothing.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `invalid_credentials` | `current_password` is wrong |
+        | 409 | `phone_taken` | Someone else logs in with this number |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PhoneChange"
+            example:
+              current_password: K7MP-2QXA-9RTD-HW4N
+              phone: "0911234567"
+      responses:
+        "200":
+          description: Changed. The owner's settings, with the new number.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OwnerSettings"
+        default:
+          $ref: "#/components/responses/Error"
+
   /me/settings:
     get:
       tags: [auth]
@@ -1045,6 +1082,7 @@ paths:
                 $ref: "#/components/schemas/OwnerSettings"
               example:
                 show_setup_tools: false
+                phone: "+251911234567"
         default:
           $ref: "#/components/responses/Error"
     patch:
@@ -5638,7 +5676,7 @@ paths:
         | `cafe.logo_set`, `cafe.logo_removed` | `cafe` | The cafe's logo was set or removed (0.28.0) |
         | `branch.cover_set`, `branch.cover_removed` | `branch` | A branch's cover was set or removed (0.28.0) |
         | `branch.created`, `branch.updated` | `branch` | A branch was added, changed, or switched off or on |
-        | `owner.password_changed`, `owner.settings_updated` | `staff` | The owner changed their password or their own settings |
+        | `owner.password_changed`, `owner.phone_changed`, `owner.settings_updated` | `staff` | The owner changed their password, the mobile number they log in with (0.32.0; `phone` from and to), or their own settings |
         | `staff.created`, `staff.updated` | `staff` | A person was added, renamed, or switched off or on |
         | `staff.pin_reset`, `staff.moved` | `staff` | A person got a new PIN, or moved to another branch |
         | `staff.pin_changed` | `staff` | A waiter changed their own PIN |
@@ -8458,13 +8496,34 @@ components:
     OwnerSettings:
       type: object
       additionalProperties: false
-      required: [show_setup_tools]
+      required: [show_setup_tools, phone]
       properties:
         show_setup_tools:
           type: boolean
           description: |
             Whether the owner's pages also show the managers' screens. `false` until the owner
             switches it on.
+        phone:
+          type: string
+          pattern: "^\\+251[79][0-9]{8}$"
+          description: |
+            The mobile number the owner logs in with (0.32.0). Changed only with
+            `PUT /me/phone`.
+          example: "+251911234567"
+
+    PhoneChange:
+      type: object
+      additionalProperties: false
+      required: [current_password, phone]
+      properties:
+        current_password:
+          type: string
+          format: password
+        phone:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: An Ethiopian mobile number, in any form people type it
 
     OwnerSettingsUpdate:
       type: object

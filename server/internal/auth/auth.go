@@ -141,6 +141,7 @@ func (s *Service) Register(api *access.Router) {
 	s.registerSessions(api)
 
 	api.Put(access.Owner, "/me/password", s.changePassword)
+	api.Put(access.Owner, "/me/phone", s.changePhone)
 	api.Get(access.Owner, "/me/settings", s.getSettings)
 	api.Patch(access.Owner, "/me/settings", s.updateSettings)
 }

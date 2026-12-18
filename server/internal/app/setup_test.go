@@ -74,6 +74,11 @@ func TestSettingUpACafe(t *testing.T) {
 	// A new password ends the owner's other logins and answers a new one.
 	owner = api.withToken(owner, api.ok(owner, "PUT", "/me/password",
 		map[string]any{"current_password": res.Password, "new_password": "ቡና is served at nine"}, 200))
+	// A new mobile number to log in with (0.32.0): the next login uses it; then
+	// back to the first, which the rest of the scenario logs in with.
+	api.ok(owner, "PUT", "/me/phone", map[string]any{"current_password": "ቡና is served at nine", "phone": "0922 000 111"}, 200)
+	api.loginOwner("0922000111", "ቡና is served at nine")
+	api.ok(owner, "PUT", "/me/phone", map[string]any{"current_password": "ቡና is served at nine", "phone": "0911234567"}, 200)
 
 	// Only the owner adds a manager.
 	saraID := api.ok(owner, "POST", "/branches/"+bole+"/staff", map[string]any{"name": "Sara Haile", "role": "manager", "code": "M01", "pin": "2468"}, 201).id()
@@ -1190,7 +1195,7 @@ func TestSettingUpACafe(t *testing.T) {
 	want := []string{
 		"cafe.updated",
 		"branch.created", "branch.created", "branch.updated",
-		"owner.settings_updated", "owner.password_changed",
+		"owner.settings_updated", "owner.password_changed", "owner.phone_changed", "owner.phone_changed",
 		"staff.created", "staff.created",
 		"staff.created", "staff.created", "staff.created",
 		"device.joined",
