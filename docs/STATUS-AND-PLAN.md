@@ -27,13 +27,11 @@ goomcafe-server ──► goomcafe-relay ──► Google ──► the waiter's
 waiter app ──► goomcafe-server /api/v1/app/latest ──► "Open in Telegram" ──► t.me/GoomCafe/<post>
 ```
 
-**The database holds a test cafe, "Goom Test Cafe"** (seeded 18 December, to be wiped before the
-real cafe is created): an owner, branch Bole with a manager and a waiter, tables T1 to T4 with their
-stickers, a Day shift and 10 dishes; no bank accounts. Its sign-ins were given in the chat, not
-written here. **Wiping it** keeps `cafe_keys`, `banks`, `banks_heard` and `goose_db_version`
-(the two stored keys and Goom Verify's bank list): in one transaction, disable the trigger
-`audit_log_no_truncate`, `TRUNCATE` every other table `RESTART IDENTITY CASCADE`, enable the
-trigger again. Then create the real cafe (section 3.2).
+**The database is empty again** (the test cafe wiped on 18 December): no cafe and no owner yet
+(section 3.2). The stored keys (`cafe_keys`: Goom Verify's and the relay's) and Goom Verify's bank
+list are kept. How it was wiped, for next time: in one transaction, disable the trigger
+`audit_log_no_truncate`, `TRUNCATE` every table but `cafe_keys`, `banks`, `banks_heard` and
+`goose_db_version` `RESTART IDENTITY CASCADE`, enable the trigger again.
 
 **The address people use is https://goomcafe.goom.et.** Its front page opens the staff pages
 (`/` redirects to `/staff/`); guests arrive through their table's sticker, `/t/<code>`, and the
@@ -214,7 +212,7 @@ Creating a service with `railway add` links the current folder to the new servic
 | **APK 1.0.3+4**: the order numbers, the mark on the sign-in screen, the new icon. `GoomCafe-1.0.3.apk` (the build script names APKs `GoomCafe-<version>.apk` since app `15ce0b1`), 63.3 MB, SHA-256 `6e9109ab8705f4576fff3656ff00cca497377a8970f9af8b8beecf04e8fb8cb6`. Needs a server with order numbers (0.31.0) | app `main` at `8bf1420` | Built and checked (version code 4, the release key); **posted: https://t.me/GoomCafe/7**, named in the `APP_*` settings (`/app/latest` answers it) |
 | **The website's mark**: the same g beside the cafe's name (when the cafe has no logo of its own) and as the favicon of the staff and guest pages | website `db88d4a` (`main`) | Pushed, deployed |
 | **Orders numbered 1, 2, 3…** instead of the order code; the row or its number opens the order, whose panel is titled "Order {code}"; the code stays searchable | website `db88d4a` (`main`) | Pushed, deployed |
-| A test cafe, "Goom Test Cafe", seeded on the live database (section 1) | live database | To wipe before the real cafe |
+| A test cafe, "Goom Test Cafe", seeded on the live database (section 1) | live database | Wiped on 18 December: the database is empty but for the keys and the bank list |
 | **Longer logins**: the waiter app 30 days (`GOOMCAFE_WAITER_TOKEN_TTL`), the staff pages 15 days (`GOOMCAFE_AUTH_TOKEN_TTL`, was 12 hours), as the server's defaults; still ended at once by switching a person off, moving them, or a new PIN or password. Logins made before keep their old end | backend `f66f719` | Deployed; a manager's login checked live: 15 days |
 | **The printed table sticker**: Print on QR codes gives each table a black-and-white sticker, 92 x 88 mm, six to an A4 page ("Table 4 │ ጠረጴዛ 4", "Scan to order", the code 50 mm, "Menu", Goom's mark) | website `c332887` | Deployed |
 | The stickers open https://goomcafe.goom.et | Railway setting `GOOMCAFE_PUBLIC_URL` | Set and live |
