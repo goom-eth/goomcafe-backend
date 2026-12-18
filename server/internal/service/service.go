@@ -7,7 +7,6 @@
 //	POST   /api/v1/guest/orders/{order_id}/remind       guest    tap again on an order that waits
 //	POST   /api/v1/guest/calls                          guest    call the waiter, or ask for the bill
 //	GET    /api/v1/guest/events                         guest    the phone's open line
-//	POST   /api/v1/guest/basket/…                       guest    the table's shared basket (basket.go)
 //	GET    /api/v1/me/tables                            staff    the waiter's tables in the open shift
 //	GET    /api/v1/tables/{table_id}/service            staff    a table now
 //	POST   /api/v1/tables/{table_id}/orders             staff    add an order a guest gave aloud
@@ -181,8 +180,6 @@ type Service struct {
 	// perPhone and perTable limit what guests' phones send.
 	perPhone *ratelimit.Limiter
 	perTable *ratelimit.Limiter
-	// perBasket limits the changes a phone makes to its table's basket.
-	perBasket *ratelimit.Limiter
 }
 
 // New returns live service. c may be nil for the system clock.
@@ -192,9 +189,8 @@ func New(database *db.DB, log *audit.Log, ev *events.Log, hub *events.Hub, c clo
 	}
 	return &Service{
 		db: database, audit: log, events: ev, hub: hub, clock: c, stock: noStock{},
-		perPhone:  ratelimit.NewLimiter(c, phonePerMinute, phoneBurst),
-		perTable:  ratelimit.NewLimiter(c, tablePerMinute, tableBurst),
-		perBasket: ratelimit.NewLimiter(c, basketPerMinute, basketBurst),
+		perPhone: ratelimit.NewLimiter(c, phonePerMinute, phoneBurst),
+		perTable: ratelimit.NewLimiter(c, tablePerMinute, tableBurst),
 	}
 }
 
@@ -234,7 +230,6 @@ func (s *Service) Register(api, stream *access.Router) {
 	api.Post(access.Guest, "/guest/orders/{order_id}/remind", s.remind)
 	api.Post(access.Guest, "/guest/calls", s.call)
 	stream.Get(access.Guest, "/guest/events", s.guestLine)
-	s.registerBasket(api)
 
 	api.Get(access.Staff, "/me/tables", s.myTables)
 	api.Get(access.Staff, "/tables/{table_id}/service", s.tableService)

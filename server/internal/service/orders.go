@@ -230,8 +230,8 @@ func (s *Service) sendOrder(w http.ResponseWriter, r *http.Request) error {
 }
 
 // placeGuestOrder takes a guest's order, in the transaction that holds the
-// table's lock: the phone's sendOrder, and its table's basket sent. The same
-// client ID again answers the order it made, with 200.
+// table's lock (sendOrder). The same client ID again answers the order it
+// made, with 200.
 func (s *Service) placeGuestOrder(ctx context.Context, tx db.Tx, q *servicedb.Queries, g actor.Guest, client uuid.UUID, lines []line, out *GuestOrder) (int, error) {
 	// The same order again answers the first, as it is now. Two sent
 	// at the same moment follow each other on the table's lock.

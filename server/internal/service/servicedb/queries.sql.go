@@ -12,51 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const addBasketLine = `-- name: AddBasketLine :exec
-INSERT INTO basket_lines (table_id, item_id, size_id, option_ids, note, quantity, name, name_am,
-                          size_name, size_name_am, options, unit_price_cents, added_by, added_at)
-VALUES ($1, $2, $3, $4::uuid[], $5, $6, $7,
-        $8, $9, $10, $11, $12,
-        $13, $14)
-`
-
-type AddBasketLineParams struct {
-	TableID        uuid.UUID
-	ItemID         uuid.UUID
-	SizeID         *uuid.UUID
-	OptionIds      []uuid.UUID
-	Note           *string
-	Quantity       int32
-	Name           string
-	NameAm         *string
-	SizeName       *string
-	SizeNameAm     *string
-	Options        []byte
-	UnitPriceCents int64
-	AddedBy        uuid.UUID
-	AddedAt        time.Time
-}
-
-func (q *Queries) AddBasketLine(ctx context.Context, arg AddBasketLineParams) error {
-	_, err := q.db.Exec(ctx, addBasketLine,
-		arg.TableID,
-		arg.ItemID,
-		arg.SizeID,
-		arg.OptionIds,
-		arg.Note,
-		arg.Quantity,
-		arg.Name,
-		arg.NameAm,
-		arg.SizeName,
-		arg.SizeNameAm,
-		arg.Options,
-		arg.UnitPriceCents,
-		arg.AddedBy,
-		arg.AddedAt,
-	)
-	return err
-}
-
 const addGuestOrder = `-- name: AddGuestOrder :one
 INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, guest_device_id, state, sent_at)
 VALUES ($1, $2, $3, 'guest', $4, $5::uuid, 'waiting', $6)
@@ -434,68 +389,6 @@ func (q *Queries) AttachPhoneToVisit(ctx context.Context, arg AttachPhoneToVisit
 	return err
 }
 
-const basketLines = `-- name: BasketLines :many
-SELECT l.id, l.seq, l.table_id, l.item_id, l.size_id, l.option_ids, l.note, l.quantity, l.name, l.name_am, l.size_name, l.size_name_am, l.options, l.unit_price_cents, l.added_by, l.added_at FROM basket_lines l
-JOIN table_baskets b ON b.table_id = l.table_id
-WHERE l.table_id = $1 AND b.touched_at > $2::timestamptz
-  AND l.added_at > coalesce((SELECT max(v.closed_at) FROM table_visits v WHERE v.table_id = $1), '-infinity')
-ORDER BY l.seq
-`
-
-type BasketLinesParams struct {
-	TableID    uuid.UUID
-	IdleBefore time.Time
-}
-
-// The lines every phone at the table sees, oldest first.
-func (q *Queries) BasketLines(ctx context.Context, arg BasketLinesParams) ([]BasketLine, error) {
-	rows, err := q.db.Query(ctx, basketLines, arg.TableID, arg.IdleBefore)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []BasketLine{}
-	for rows.Next() {
-		var i BasketLine
-		if err := rows.Scan(
-			&i.ID,
-			&i.Seq,
-			&i.TableID,
-			&i.ItemID,
-			&i.SizeID,
-			&i.OptionIds,
-			&i.Note,
-			&i.Quantity,
-			&i.Name,
-			&i.NameAm,
-			&i.SizeName,
-			&i.SizeNameAm,
-			&i.Options,
-			&i.UnitPriceCents,
-			&i.AddedBy,
-			&i.AddedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const basketVersion = `-- name: BasketVersion :one
-SELECT version FROM table_baskets WHERE table_id = $1
-`
-
-func (q *Queries) BasketVersion(ctx context.Context, tableID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, basketVersion, tableID)
-	var version int64
-	err := row.Scan(&version)
-	return version, err
-}
-
 const branchExists = `-- name: BranchExists :one
 SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1)
 `
@@ -753,15 +646,6 @@ func (q *Queries) ConfirmItems(ctx context.Context, orderID uuid.UUID) ([]uuid.U
 		return nil, err
 	}
 	return items, nil
-}
-
-const emptyBasket = `-- name: EmptyBasket :exec
-DELETE FROM basket_lines WHERE table_id = $1
-`
-
-func (q *Queries) EmptyBasket(ctx context.Context, tableID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, emptyBasket, tableID)
-	return err
 }
 
 const endAlert = `-- name: EndAlert :one
@@ -1024,29 +908,6 @@ func (q *Queries) EndVisitRequests(ctx context.Context, arg EndVisitRequestsPara
 		return nil, err
 	}
 	return items, nil
-}
-
-const forgetOldBasketLines = `-- name: ForgetOldBasketLines :exec
-
-DELETE FROM basket_lines l
-USING table_baskets b
-WHERE b.table_id = l.table_id AND l.table_id = $1
-  AND (b.touched_at <= $2::timestamptz
-       OR l.added_at <= (SELECT max(v.closed_at) FROM table_visits v WHERE v.table_id = $1))
-`
-
-type ForgetOldBasketLinesParams struct {
-	TableID    uuid.UUID
-	IdleBefore time.Time
-}
-
-// --- The table's shared basket (the website's handoff, C3) ------------------
-// Deletes what no phone sees any more: every line of a basket nobody
-// changed since idle_before, and the lines picked before the table's visit
-// closed.
-func (q *Queries) ForgetOldBasketLines(ctx context.Context, arg ForgetOldBasketLinesParams) error {
-	_, err := q.db.Exec(ctx, forgetOldBasketLines, arg.TableID, arg.IdleBefore)
-	return err
 }
 
 const getOrder = `-- name: GetOrder :one
@@ -2113,23 +1974,6 @@ func (q *Queries) RefuseItem(ctx context.Context, arg RefuseItemParams) error {
 	return err
 }
 
-const removeBasketLine = `-- name: RemoveBasketLine :execrows
-DELETE FROM basket_lines WHERE id = $1 AND table_id = $2
-`
-
-type RemoveBasketLineParams struct {
-	ID      uuid.UUID
-	TableID uuid.UUID
-}
-
-func (q *Queries) RemoveBasketLine(ctx context.Context, arg RemoveBasketLineParams) (int64, error) {
-	result, err := q.db.Exec(ctx, removeBasketLine, arg.ID, arg.TableID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const removeHelper = `-- name: RemoveHelper :execrows
 DELETE FROM shift_helpers h
 USING shifts s
@@ -2229,72 +2073,6 @@ func (q *Queries) RouteRequests(ctx context.Context, branchID uuid.UUID) ([]uuid
 		return nil, err
 	}
 	return items, nil
-}
-
-const sameBasketLine = `-- name: SameBasketLine :one
-SELECT id, seq, table_id, item_id, size_id, option_ids, note, quantity, name, name_am, size_name, size_name_am, options, unit_price_cents, added_by, added_at FROM basket_lines
-WHERE table_id = $1 AND item_id = $2
-  AND size_id IS NOT DISTINCT FROM $3::uuid
-  AND option_ids = $4::uuid[]
-  AND note IS NOT DISTINCT FROM $5::text
-FOR UPDATE
-`
-
-type SameBasketLineParams struct {
-	TableID   uuid.UUID
-	ItemID    uuid.UUID
-	SizeID    *uuid.UUID
-	OptionIds []uuid.UUID
-	Note      *string
-}
-
-// The line of the same dish, size, options and note, if the basket has it.
-func (q *Queries) SameBasketLine(ctx context.Context, arg SameBasketLineParams) (BasketLine, error) {
-	row := q.db.QueryRow(ctx, sameBasketLine,
-		arg.TableID,
-		arg.ItemID,
-		arg.SizeID,
-		arg.OptionIds,
-		arg.Note,
-	)
-	var i BasketLine
-	err := row.Scan(
-		&i.ID,
-		&i.Seq,
-		&i.TableID,
-		&i.ItemID,
-		&i.SizeID,
-		&i.OptionIds,
-		&i.Note,
-		&i.Quantity,
-		&i.Name,
-		&i.NameAm,
-		&i.SizeName,
-		&i.SizeNameAm,
-		&i.Options,
-		&i.UnitPriceCents,
-		&i.AddedBy,
-		&i.AddedAt,
-	)
-	return i, err
-}
-
-const setBasketQuantity = `-- name: SetBasketQuantity :execrows
-UPDATE basket_lines SET quantity = $1 WHERE id = $2 AND table_id = $3
-`
-
-type SetBasketQuantityParams struct {
-	Quantity int32
-	ID       uuid.UUID
-	TableID  uuid.UUID
-}
-
-func (q *Queries) SetBasketQuantity(ctx context.Context, arg SetBasketQuantityParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setBasketQuantity, arg.Quantity, arg.ID, arg.TableID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const setQuantity = `-- name: SetQuantity :exec
@@ -2550,40 +2328,6 @@ func (q *Queries) TableOrders(ctx context.Context, arg TableOrdersParams) ([]Ord
 	return items, nil
 }
 
-const tablePhones = `-- name: TablePhones :many
-SELECT d.id FROM guest_devices d
-JOIN tables t ON t.id = d.table_id AND t.sticker_code = d.sticker_code
-WHERE d.table_id = $1 AND d.seen_at > $2
-ORDER BY d.id
-`
-
-type TablePhonesParams struct {
-	TableID uuid.UUID
-	Since   time.Time
-}
-
-// Every phone at a table that may still act there: those its basket's
-// changes are told to.
-func (q *Queries) TablePhones(ctx context.Context, arg TablePhonesParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, tablePhones, arg.TableID, arg.Since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const tableRequests = `-- name: TableRequests :many
 SELECT id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by FROM requests WHERE table_id = $1 AND state <> 'ended' ORDER BY opened_at, id
 `
@@ -2746,27 +2490,6 @@ func (q *Queries) TogetherOrders(ctx context.Context, visitID uuid.UUID) ([]Orde
 		return nil, err
 	}
 	return items, nil
-}
-
-const touchBasket = `-- name: TouchBasket :one
-INSERT INTO table_baskets (table_id, branch_id, version, touched_at)
-VALUES ($1, $2, 1, $3)
-ON CONFLICT (table_id) DO UPDATE SET version = table_baskets.version + 1, touched_at = $3
-RETURNING version
-`
-
-type TouchBasketParams struct {
-	TableID  uuid.UUID
-	BranchID uuid.UUID
-	Now      time.Time
-}
-
-// A change: the basket's version goes up. Makes the basket the first time.
-func (q *Queries) TouchBasket(ctx context.Context, arg TouchBasketParams) (int64, error) {
-	row := q.db.QueryRow(ctx, touchBasket, arg.TableID, arg.BranchID, arg.Now)
-	var version int64
-	err := row.Scan(&version)
-	return version, err
 }
 
 const visitPaysTogether = `-- name: VisitPaysTogether :one

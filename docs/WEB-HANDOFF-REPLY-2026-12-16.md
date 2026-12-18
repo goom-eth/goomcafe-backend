@@ -13,7 +13,7 @@ marked **done** is in **contract 0.28.0** and built in the server, with tests. S
 | B3 | **Done** | `GET /manage/orders` now answers `choices: {waiters, paid_with, tables}`, taken from every order of the days asked, whatever the other filters. The second call with `limit=200` can go |
 | C1 | **Done** | `code` on each guest order: `null` until a person confirms it, then the order's code. The server makes it (4 letters, no I or O), unique per branch per Addis day, as you suggested |
 | C2 | **Done** | `item_id` on each guest order item |
-| C3 | **Done, changed** | One basket per table, the same on every phone. Shapes differ from the practice server; see below |
+| C3 | **Taken out** (18 December 2026, contract 0.29.0) | Built in 0.28.0, then removed: not needed for now. See below |
 | C4 | **Done** | `GET /guest/tables/{code}`: `cafe.logo_url`, `branch.name_am`, `branch.cover_url`. The cover is set with `PUT` / `DELETE /branches/{id}/cover` (a manager, own branch; the owner, any). `name_am` is set with `PATCH /branches/{id}` (owner) and is on `GET /branches` |
 | C5 | **Done** | Before the table has a visit, every phone at the table sees every order there that is in no visit (waiting, or refused), with `mine` marking its own, and their requests. Each phone there gets the events too |
 | D1 | **Half done** | Guests are told at once: a `bank_accounts.changed` event to every guest phone of every branch, so the pay screen reads `GET /guest/bill` again. Old page: send back `changed_at` in `PUT /bank-accounts`; a list changed since is `409 accounts_changed`. Left out, the last save wins. The second step (PIN or SMS) and telling the owner are **not decided**: questions for the owner |
@@ -56,27 +56,13 @@ Open before building: the exact name of the new state and its Amharic wording, h
 report and the PDF and CSV list it (a line of its own under Not paid, we suggest), and whether a
 manager's tap on the table counts as activity.
 
-## C3: the table's shared basket
+## C3: the table's shared basket (taken out)
 
-Every phone at a table sees one basket, in `GET /guest/visit` (`basket: {version, lines,
-total_cents}`), and is told of each change by `basket.changed` on its line. Waiters, managers
-and the owner never see it: only what is sent is an order.
+Contract 0.28.0 had one basket per table, shared by every phone. It is **taken out in 0.29.0**
+(18 December 2026): not needed for now. Gone with it: the `basket` field of `GET /guest/visit`,
+`POST /guest/basket/lines`, `PUT` and `DELETE /guest/basket/lines/{line_id}`,
+`POST /guest/basket/send`, the `basket.changed` event and the `basket_changed` and
+`basket_empty` codes.
 
-- `POST /guest/basket/lines` puts a dish in, with the same body as an order's line (`item_id`,
-  `size_id`, `option_ids`, `quantity`, `note`). The same dish, size, options and note adds
-  to the line already there. A sold-out dish is refused (`item_sold_out`).
-- `PUT /guest/basket/lines/{line_id} {quantity}` and `DELETE /guest/basket/lines/{line_id}`:
-  any phone changes or takes out any line. A line already gone is 404.
-- `POST /guest/basket/send {client_id, version}` sends the whole basket as one order of the
-  sending phone's, waiting for the waiter as any guest order, and empties the basket for every
-  phone. A basket another phone changed or sent since the `version` the phone saw is refused
-  (`409 basket_changed`, with the version now): it is ordered once. An empty one is
-  `409 basket_empty`. The same `client_id` again answers the same order.
-- Each line has `mine` (this phone picked it first) and the names and price as picked; sending
-  prices it again against the menu.
-- A basket nobody changed for an hour is empty, and so are the lines picked before the table's
-  visit closed.
-
-**Different from the practice server:** lines are real lines with their own ID, not
-`[line key, quantity]` pairs with a `+n`/`-n` change, and sending is its own call, not
-`from_picks` on an order. The guest page's adapter (`guest/src/server.ts`) needs to map these.
+The guest page keeps each phone's picks on the phone and sends them with `POST /guest/orders`,
+as before. What every phone at the table shares is the orders once they are sent (C5).

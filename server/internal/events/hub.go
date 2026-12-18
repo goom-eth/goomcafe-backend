@@ -59,9 +59,6 @@ func (v Viewer) sees(e sent) bool {
 	if PagesOnly(e.Kind) && !v.Pages {
 		return false
 	}
-	if GuestsOnly(e.Kind) && v.GuestID == uuid.Nil {
-		return false
-	}
 	if v.GuestID != uuid.Nil {
 		return e.BranchID == v.BranchID && (e.AllGuests || slices.Contains(e.Guests, v.GuestID))
 	}

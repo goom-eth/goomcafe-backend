@@ -29,13 +29,6 @@ const (
 	KindOffline = "waiter.offline"
 )
 
-// GuestsOnly reports whether a kind of event goes to guest phones only:
-// a table's shared basket is the guests' own until they send it.
-func GuestsOnly(kind string) bool { return kind == KindBasket }
-
-// KindBasket is the kind of a change to a table's shared basket.
-const KindBasket = "basket.changed"
-
 // PagesOnly reports whether an event of that kind is for the staff pages'
 // line only.
 func PagesOnly(kind string) bool {

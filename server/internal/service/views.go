@@ -242,9 +242,6 @@ type GuestVisit struct {
 	// TogetherOrders are the other tables' orders, when the visit pays with
 	// them: the bill is theirs too.
 	TogetherOrders []GuestOrder `json:"together_orders"`
-	// Basket is the table's shared basket: what its phones picked and have
-	// not sent (the website's handoff, C3).
-	Basket GuestBasket `json:"basket"`
 }
 
 // GuestTable is the table, as the sticker shows it.
@@ -402,10 +399,6 @@ func readPhone(ctx context.Context, q *servicedb.Queries, phoneID uuid.UUID, now
 		for _, o := range orders {
 			out.TogetherOrders = append(out.TogetherOrders, guestOrder(o, phone.ID, nil))
 		}
-	}
-
-	if out.Basket, err = readBasket(ctx, q, phone.TableID, phone.ID, now); err != nil {
-		return GuestVisit{}, err
 	}
 
 	requests, err := q.PhoneRequests(ctx, servicedb.PhoneRequestsParams{TableID: phone.TableID, VisitID: phone.VisitID})
