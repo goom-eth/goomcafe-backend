@@ -223,6 +223,9 @@ func (s *Service) loginStaff(w http.ResponseWriter, r *http.Request) error {
 // counts against the login and the address.
 func (s *Service) login(w http.ResponseWriter, r *http.Request, a attempt) error {
 	ctx := r.Context()
+	if err := refuseOtherSites(r); err != nil {
+		return err
+	}
 	row, ok, err := s.try(r, a, func(row authdb.GetStaffByLoginRow) bool {
 		role := actor.Role(row.Role)
 		return role.Valid() && (role == actor.RoleOwner) == a.owner && role != actor.RoleWaiter
@@ -383,6 +386,18 @@ func (s *Service) Guard(level access.Level) httpx.Middleware {
 			return nil
 		})
 	}
+}
+
+// refuseOtherSites refuses a login that a browser says another site sent
+// (httpx.CrossSite), as a request that carries the login cookie is refused.
+// It comes first, before the password or the PIN is read: a refused login
+// counts as no wrong try, and says nothing of whether the password was right.
+// The waiter app and programs send no Sec-Fetch-Site, and pass.
+func refuseOtherSites(r *http.Request) error {
+	if httpx.CrossSite(r) {
+		return apierr.Forbidden("Another site may not log in here.")
+	}
+	return nil
 }
 
 // authenticate reads the token and asks the database whether it still holds.

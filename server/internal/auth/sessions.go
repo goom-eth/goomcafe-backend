@@ -75,6 +75,9 @@ type signInRequest struct {
 // signIn signs a waiter in from their phone. An unknown code and a wrong PIN
 // take the same time, and both count against the code and the address.
 func (s *Service) signIn(w http.ResponseWriter, r *http.Request) error {
+	if err := refuseOtherSites(r); err != nil {
+		return err
+	}
 	var req signInRequest
 	if err := httpx.DecodeApp(w, r, &req); err != nil {
 		return err

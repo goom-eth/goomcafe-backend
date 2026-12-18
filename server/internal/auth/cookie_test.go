@@ -125,6 +125,51 @@ func TestAPageKeepsItsLoginInACookie(t *testing.T) {
 	}
 }
 
+// Another site may not log in: a login a browser says another site sent is
+// refused before its password or PIN is read, sets no cookie, and counts as
+// no wrong try. The waiter app and programs send no Sec-Fetch-Site.
+func TestAnotherSiteMayNotLogIn(t *testing.T) {
+	w := newWorld(t)
+	doors := map[string]request{
+		"the owner's":      {method: "POST", path: "/auth/login/owner", body: map[string]any{"phone": "0911234567", "password": ownerPassword, "cookie": true}},
+		"a manager's":      {method: "POST", path: "/auth/login/staff", body: map[string]any{"code": "M01", "pin": pin, "cookie": true}},
+		"the waiter app's": {method: "POST", path: "/sessions", body: map[string]string{"staff_code": "1042", "pin": pin, "device_id": "phone-1"}},
+	}
+	for door, q := range doors {
+		for _, site := range []string{"cross-site", "same-site", "none"} {
+			q.site = site
+			a := w.send(q)
+			if a.status != http.StatusForbidden || !bytes.Contains(a.body, []byte(`"forbidden"`)) {
+				t.Errorf("%s login from %s: %d %s", door, site, a.status, a.body)
+			}
+			if c := a.header.Values("Set-Cookie"); len(c) != 0 {
+				t.Errorf("%s login from %s sets %v", door, site, c)
+			}
+		}
+		// The site's own pages, and the app or a program, still log in.
+		for _, site := range []string{"same-origin", ""} {
+			q.site = site
+			if a := w.send(q); a.status != http.StatusOK {
+				t.Errorf("%s login, Sec-Fetch-Site %q: %d %s", door, site, a.status, a.body)
+			}
+		}
+	}
+
+	// Ten refused tries with a wrong password are no wrong tries: the right
+	// password logs in at once after them, with no wait.
+	for range 10 {
+		a := w.send(request{method: "POST", path: "/auth/login/owner", site: "cross-site",
+			body: map[string]any{"phone": "0911234567", "password": "a guess", "cookie": true}})
+		if a.status != http.StatusForbidden {
+			t.Fatalf("a guess from another site: %d %s", a.status, a.body)
+		}
+	}
+	if a := w.send(request{method: "POST", path: "/auth/login/owner", site: "same-origin",
+		body: map[string]any{"phone": "0911234567", "password": ownerPassword, "cookie": true}}); a.status != http.StatusOK {
+		t.Errorf("the owner after ten refused guesses from another site: %d %s", a.status, a.body)
+	}
+}
+
 func TestTheAppKeepsItsToken(t *testing.T) {
 	w := newWorld(t)
 	a := w.loginOwner("0911234567", ownerPassword)

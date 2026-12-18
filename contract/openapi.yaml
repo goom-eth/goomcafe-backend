@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.29.0
+  version: 0.29.1
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -181,6 +181,12 @@ info:
       cannot send, and its `token` is `null`. The browser then sends the cookie with every
       request, the open line included (`GET /events`), which cannot carry a header.
       `POST /auth/logout` ends it. The waiter app keeps its token and sends the header.
+    - **Another site may not use a login, nor log in.** A request that a browser marks as
+      sent by another site (`Sec-Fetch-Site` other than `same-origin`) is refused with 403
+      `forbidden`: a request carrying the login cookie, and a login itself
+      (`POST /auth/login/owner`, `POST /auth/login/staff`, `POST /sessions`), before its
+      password or PIN is read, so it counts as no wrong try (0.29.1). A request with no
+      `Sec-Fetch-Site` (the waiter app, a program) is not refused for it.
     - The token names the caller; the server's database decides. On every request the
       server checks that the person is still active and still has the role and the branch
       the token was made for. A token therefore stops working **at once** when the person
