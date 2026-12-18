@@ -27,15 +27,21 @@ goomcafe-server ──► goomcafe-relay ──► Google ──► the waiter's
 waiter app ──► goomcafe-server /api/v1/app/latest ──► "Open in Telegram" ──► t.me/GoomCafe/<post>
 ```
 
-**The database is empty:** no cafe and no owner yet (section 3.2). The two stored keys (Goom
-Verify's and the relay's) and Goom Verify's bank list are kept.
+**The database holds a test cafe, "Goom Test Cafe"** (seeded 18 December, to be wiped before the
+real cafe is created): an owner, branch Bole with a manager and a waiter, tables T1 to T4 with their
+stickers, a Day shift and 10 dishes; no bank accounts. Its sign-ins were given in the chat, not
+written here. **Wiping it** keeps `cafe_keys`, `banks`, `banks_heard` and `goose_db_version`
+(the two stored keys and Goom Verify's bank list): in one transaction, disable the trigger
+`audit_log_no_truncate`, `TRUNCATE` every other table `RESTART IDENTITY CASCADE`, enable the
+trigger again. Then create the real cafe (section 3.2).
 
 **The address people use is https://goomcafe.goom.et.** Its front page opens the staff pages
 (`/` redirects to `/staff/`); guests arrive through their table's sticker, `/t/<code>`, and the
 server prints `https://goomcafe.goom.et/t/<code>` on the stickers (`GOOMCAFE_PUBLIC_URL`).
 
-**No app release is set yet:** `/api/v1/app/latest` answers 204 until the first APK is posted on
-t.me/GoomCafe and the `APP_*` settings name it (section 3.5).
+**No app update is announced yet:** `/api/v1/app/latest` answers 204 until the `APP_*` settings
+name a post (section 3.5). Post https://t.me/GoomCafe/6 holds the first APK, 1.0.0+1; the next
+release, 1.0.2+3, is built and waits for its post.
 
 **A second, older test server exists:** `goomcafe-backend-production.up.railway.app`. It is not in
 the `goomcafe-test` project, and it redeploys by itself from `goomcafe-backend` `main`. The
@@ -149,7 +155,7 @@ Every waiter's app offers it within 10 minutes. Step by step: [APP-RELEASE.md](A
 
 ```
 powershell -File tool/build_cafe.ps1 -ServerUrl https://goomcafe.goom.et -CafeName "Goom Cafe" `
-    -Version 1.0.1 -Build 2 -Notes "What is new"
+    -Version 1.0.2 -Build 3 -Notes "What is new"
 ```
 
 The build number must go up with every release: phones compare it. The script writes
@@ -202,7 +208,11 @@ Creating a service with `railway add` links the current folder to the new servic
 | **App updates through Telegram** (contract 0.30.0): the server's `APP_*` settings; the app's "Open in Telegram"; [APP-RELEASE.md](APP-RELEASE.md) | backend `7740d99` (`main`); app `2761776` | Pushed; the server deployed |
 | The app's `main` takes Bisrat's branch `goomdevelopers/goo-30-flutter-waiter-app-project` (Firebase buzzes, paying from the table, Telegram updates), a fast-forward | app `2761776` | Pushed |
 | The release signing key (3.7), and the first production APK: `goomcafe-goomcafe.goom.et-1.0.0+1.apk`, 63.3 MB, package `et.goomcafe.app`, against `https://goomcafe.goom.et`, SHA-256 `28b3f1e72a26259daecfd9b233328bdbd711cb865e588ac350bea9cbac1215bd` | built from app `main` at `368a8ad` (Flutter 3.47.5's lock and Gradle flags); the file is in the app's `dist/goomcafe.goom.et/` | Built and checked (the release key's signature, the server built in); superseded by 1.0.1+2 |
-| **The app's icon**: Goom Verify's g (its exact shape), neon lime `#CBFF3D` on black `#111111`; an adaptive icon with a themed (monochrome) layer; `tool/make_app_icon.py` makes it, `assets/brand/` holds the SVG and a 512 px picture for the Telegram channel. **APK 1.0.1+2** carries it: `goomcafe-goomcafe.goom.et-1.0.1+2.apk`, 63.3 MB, SHA-256 `26968b68c99d31267c370405da0cfca18cf2bf818ebd7980e46c24ad5a605b67` | built from app `main` at `5795069` | Built and checked (the release key, the adaptive icon); installs over 1.0.0+1; **to post on t.me/GoomCafe** |
+| **The app's icon**: Goom Verify's g (its exact shape), neon lime `#CBFF3D` on black `#111111`; an adaptive icon with a themed (monochrome) layer; `tool/make_app_icon.py` makes it, `assets/brand/` holds the SVG and a 512 px picture for the Telegram channel. **APK 1.0.1+2** carries it: `goomcafe-goomcafe.goom.et-1.0.1+2.apk`, 63.3 MB, SHA-256 `26968b68c99d31267c370405da0cfca18cf2bf818ebd7980e46c24ad5a605b67` | built from app `main` at `5795069` | Built and checked (the release key, the adaptive icon); never posted: superseded by 1.0.2+3 |
+| **The mark on the app's sign-in screen** (`GoomMark`, drawn from the icon's own shape, above "Goom Cafe"), and **APK 1.0.2+3**: `goomcafe-goomcafe.goom.et-1.0.2+3.apk`, 63.3 MB, SHA-256 `445cb7aee5af3d68bd0988ab4d646d85d2ffb5b2704f878ed3a3df075546aeb3` | app `main` at `0cb461c` | Built and checked (package `et.goomcafe.app`, version code 3, the release key); **to post on t.me/GoomCafe**, then name the post in the `APP_*` settings (3.5) |
+| **The website's mark**: the same g beside the cafe's name (when the cafe has no logo of its own) and as the favicon of the staff and guest pages | website `db88d4a` (`main`) | Pushed, deployed |
+| **Orders numbered 1, 2, 3…** instead of the order code; the row or its number opens the order, whose panel is titled "Order {code}"; the code stays searchable | website `db88d4a` (`main`) | Pushed, deployed |
+| A test cafe, "Goom Test Cafe", seeded on the live database (section 1) | live database | To wipe before the real cafe |
 | The stickers open https://goomcafe.goom.et | Railway setting `GOOMCAFE_PUBLIC_URL` | Set and live |
 | goomcafe.goom.et's front page opens the staff pages | website `b660f60` (`main`) | Pushed, deployed |
 | Goom Verify: the partner API explained for its developer | [GOOMVERIFY-PARTNER-INTEGRATION.md](GOOMVERIFY-PARTNER-INTEGRATION.md) | Pushed with this document |
@@ -292,11 +302,11 @@ In order. The first group makes goomcafe.goom.et usable for a pilot with real st
 3. ✅ **The Telegram update work is pushed and the server deployed** (18 December): backend
    `7740d99`; the app's `main` at `2761776` (Bisrat's branch merged), `368a8ad` with the build's
    lock and Gradle flags.
-4. ✅ **The waiter app is built** (18 December): `goomcafe-goomcafe.goom.et-1.0.1+2.apk`
-   (version 1.0.1, build 2, 63.3 MB, with the new icon; the first build was 1.0.0+1), against
-   `https://goomcafe.goom.et`, signed with the new release key (3.7). **To do:** post it on
-   **t.me/GoomCafe**, with its SHA-256 in the caption (`26968b68…605b67`, section 4); waiters
-   install it from there. The `APP_*` settings are for the next release, build 3 and on (3.5).
+4. ✅ **The waiter app is built** (18 December): 1.0.0+1 is on https://t.me/GoomCafe/6;
+   `goomcafe-goomcafe.goom.et-1.0.2+3.apk` (version 1.0.2, build 3, 63.3 MB, the new icon and the
+   mark on the sign-in screen) is the next release, signed with the release key (3.7). **To do:**
+   post it on **t.me/GoomCafe** with its SHA-256 in the caption (`445cb7ae…46aeb3`, section 4),
+   then set the `APP_*` settings to that post (3.5): every phone on build 1 offers the update.
 5. **Create the cafe and its owner** with `goomcafe setup` (3.2): the cafe's name, calendar and
    VAT, the owner's name and mobile.
 6. **First real tests:** a waiter signs in on an Android phone with Google Play; a guest orders
