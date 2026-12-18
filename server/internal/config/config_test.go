@@ -39,7 +39,8 @@ func TestDefaults(t *testing.T) {
 		DatabaseURL:     DevDatabaseURL,
 		DBMaxConns:      10,
 		AuthKey:         DevAuthKey,
-		AuthTokenTTL:    12 * time.Hour,
+		AuthTokenTTL:    15 * 24 * time.Hour,
+		WaiterTokenTTL:  30 * 24 * time.Hour,
 		SecretKey:       DevSecretKey,
 	}
 	if !reflect.DeepEqual(cfg, want) {
@@ -62,6 +63,7 @@ func TestOverrides(t *testing.T) {
 		"GOOMCAFE_DB_MAX_CONNS":     "25",
 		"GOOMCAFE_AUTH_KEY":         "0123456789abcdef0123456789abcdef",
 		"GOOMCAFE_AUTH_TOKEN_TTL":   "8h",
+		"GOOMCAFE_WAITER_TOKEN_TTL": "48h",
 		"GOOMCAFE_SECRET_KEY":       "fedcba9876543210fedcba9876543210",
 	}))
 	if err != nil {
@@ -71,7 +73,7 @@ func TestOverrides(t *testing.T) {
 		cfg.DataDir != dataDir || cfg.LogLevel != slog.LevelDebug ||
 		cfg.RequestTimeout != 45*time.Second || cfg.ShutdownTimeout != time.Minute ||
 		cfg.DatabaseURL.Reveal() != "postgresql://cafe:pw@db:5432/cafe" || cfg.DBMaxConns != 25 ||
-		cfg.AuthKey.Reveal() != "0123456789abcdef0123456789abcdef" || cfg.AuthTokenTTL != 8*time.Hour ||
+		cfg.AuthKey.Reveal() != "0123456789abcdef0123456789abcdef" || cfg.AuthTokenTTL != 8*time.Hour || cfg.WaiterTokenTTL != 48*time.Hour ||
 		cfg.SecretKey.Reveal() != "fedcba9876543210fedcba9876543210" {
 		t.Errorf("cfg = %+v", cfg)
 	}
@@ -128,6 +130,7 @@ func TestEveryProblemIsReportedAtOnce(t *testing.T) {
 		"GOOMCAFE_DB_MAX_CONNS":     "plenty",
 		"GOOMCAFE_AUTH_KEY":         "short",
 		"GOOMCAFE_AUTH_TOKEN_TTL":   "1s",
+		"GOOMCAFE_WAITER_TOKEN_TTL": "2400h",
 		"GOOMCAFE_SECRET_KEY":       "short",
 		"GOOMCAFE_BUZZ_URL":         "buzz.goomcafe.et",
 		"GOOMCAFE_GOOMVERIFY_URL":   "api.goomverify.et",

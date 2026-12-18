@@ -98,8 +98,11 @@ type Config struct {
 	// AuthKey signs the login tokens: a secret. Whoever has it can log in
 	// as anyone, and changing it logs everyone out.
 	AuthKey logx.Secret
-	// AuthTokenTTL is how long a login lasts by itself.
+	// AuthTokenTTL is how long a staff pages' login (owner, managers) lasts
+	// by itself.
 	AuthTokenTTL time.Duration
+	// WaiterTokenTTL is how long a waiter app's login lasts by itself.
+	WaiterTokenTTL time.Duration
 
 	// SecretKey seals the keys stored in the database: the cafe's keys at
 	// Goom Verify and at the buzz relay (package keys). Changing it makes
@@ -150,6 +153,7 @@ func Keys() []string {
 		"DB_MAX_CONNS",
 		"AUTH_KEY",
 		"AUTH_TOKEN_TTL",
+		"WAITER_TOKEN_TTL",
 		"SECRET_KEY",
 		"BUZZ_URL",
 		"GOOMVERIFY_URL",
@@ -269,7 +273,9 @@ func Load(lookup LookupFunc) (Config, error) {
 		RequestTimeout:  r.duration("REQUEST_TIMEOUT", 30*time.Second, time.Second, 5*time.Minute),
 		ShutdownTimeout: r.duration("SHUTDOWN_TIMEOUT", 20*time.Second, time.Second, 5*time.Minute),
 		DBMaxConns:      r.integer("DB_MAX_CONNS", 10, 2, 200),
-		AuthTokenTTL:    r.duration("AUTH_TOKEN_TTL", 12*time.Hour, 5*time.Minute, 30*24*time.Hour),
+		// The staff pages 15 days, the waiter app 30 (18 December 2026).
+		AuthTokenTTL:   r.duration("AUTH_TOKEN_TTL", 15*24*time.Hour, 5*time.Minute, 30*24*time.Hour),
+		WaiterTokenTTL: r.duration("WAITER_TOKEN_TTL", 30*24*time.Hour, 5*time.Minute, 90*24*time.Hour),
 	}
 
 	// Like the database, the key that signs tokens has a default in dev
@@ -355,6 +361,7 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("shutdown_timeout", c.ShutdownTimeout),
 		slog.Int("db_max_conns", c.DBMaxConns),
 		slog.Duration("auth_token_ttl", c.AuthTokenTTL),
+		slog.Duration("waiter_token_ttl", c.WaiterTokenTTL),
 		slog.String("buzz_url", c.BuzzURL),
 		slog.String("goomverify_url", c.GoomVerifyURL),
 		slog.Int("app_build", c.AppRelease.Build),

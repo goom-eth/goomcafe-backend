@@ -176,7 +176,8 @@ has a default, so the server runs with none set.
 | `GOOMCAFE_DATABASE_URL` | the database of `compose.yaml` in dev; **required** in test and prod | `postgres://user:password@host:5432/database`. A secret: it is never logged |
 | `GOOMCAFE_DB_MAX_CONNS` | `10` | The largest number of database connections kept open |
 | `GOOMCAFE_AUTH_KEY` | a public key in dev; **required** in test and prod | Signs the login tokens; at least 32 characters. A secret: whoever has it can log in as anyone, and changing it logs everyone out. Make one with `openssl rand -base64 48` |
-| `GOOMCAFE_AUTH_TOKEN_TTL` | `12h` | How long a login lasts by itself, from `5m` to `720h` |
+| `GOOMCAFE_AUTH_TOKEN_TTL` | `360h` (15 days) | How long a staff pages' login (owner, managers) lasts by itself, from `5m` to `720h` |
+| `GOOMCAFE_WAITER_TOKEN_TTL` | `720h` (30 days) | How long a waiter app's login lasts by itself, from `5m` to `2160h` |
 | `GOOMCAFE_SECRET_KEY` | a public key in dev; **required** in test and prod | Seals the keys the server stores (below); at least 32 characters. A secret. Changing it makes them unreadable: store them again. Make one with `openssl rand -base64 48` |
 | `GOOMCAFE_BUZZ_URL` | none: buzzes are off | The buzz relay's address, such as `https://buzz.goomcafe.et`. The cafe's key there is stored, below |
 | `GOOMCAFE_GOOMVERIFY_URL` | none: payment checks are off | Goom Verify's address, such as `https://api.goomverify.et`; on your machine the fake's, `http://localhost:8090`. The cafe's partner key there is stored, below. Without it there are no bank tiles, and the bank accounts are kept but not sent |

@@ -46,17 +46,21 @@ type claims struct {
 }
 
 type tokens struct {
-	key    []byte
-	ttl    time.Duration
-	clock  clock.Clock
-	parser *jwt.Parser
+	key []byte
+	ttl time.Duration
+	// waiterTTL is how long a waiter app's token works: longer, as a waiter
+	// signs in on their own phone and should not be stopped mid-shift.
+	waiterTTL time.Duration
+	clock     clock.Clock
+	parser    *jwt.Parser
 }
 
-func newTokens(key []byte, ttl time.Duration, clk clock.Clock) *tokens {
+func newTokens(key []byte, ttl, waiterTTL time.Duration, clk clock.Clock) *tokens {
 	return &tokens{
-		key:   key,
-		ttl:   ttl,
-		clock: clk,
+		key:       key,
+		ttl:       ttl,
+		waiterTTL: waiterTTL,
+		clock:     clk,
 		parser: jwt.NewParser(
 			// Only our own way of signing. This is what refuses a token that
 			// says "no signature", or one signed in another way.
@@ -74,6 +78,9 @@ func newTokens(key []byte, ttl time.Duration, clk clock.Clock) *tokens {
 func (t *tokens) issue(d tokenData) (token string, expiresAt time.Time, err error) {
 	now := t.clock.Now().Truncate(time.Second)
 	expiresAt = now.Add(t.ttl)
+	if d.Role == actor.RoleWaiter {
+		expiresAt = now.Add(t.waiterTTL)
+	}
 	c := claims{
 		Role: string(d.Role),
 		Ver:  d.Version,

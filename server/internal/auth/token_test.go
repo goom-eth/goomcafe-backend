@@ -17,7 +17,7 @@ var testKey = []byte("a test key that is long enough..")
 
 func testTokens() (*tokens, *clock.Fake) {
 	clk := clock.NewFake(time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC))
-	return newTokens(testKey, 12*time.Hour, clk), clk
+	return newTokens(testKey, 12*time.Hour, 30*24*time.Hour, clk), clk
 }
 
 func TestTokenRoundTrip(t *testing.T) {
@@ -31,13 +31,32 @@ func TestTokenRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := clk.Now().Add(12 * time.Hour); !expires.Equal(want) {
-			t.Errorf("expires %v, want %v", expires, want)
+		// A waiter app's login lasts longer than the staff pages' one.
+		want := clk.Now().Add(12 * time.Hour)
+		if d.Role == actor.RoleWaiter {
+			want = clk.Now().Add(30 * 24 * time.Hour)
+		}
+		if !expires.Equal(want) {
+			t.Errorf("%s: expires %v, want %v", d.Role, expires, want)
 		}
 		got, err := tok.parse(raw)
 		if err != nil || got != d {
 			t.Errorf("parse = %+v, %v; want %+v", got, err, d)
 		}
+	}
+}
+
+// A waiter's token works for its whole time, then stops.
+func TestWaiterTokenLastsItsOwnTime(t *testing.T) {
+	tok, clk := testTokens()
+	raw, _, _ := tok.issue(tokenData{StaffID: uuid.New(), Role: actor.RoleWaiter, BranchID: uuid.New(), Version: 1, Device: uuid.New()})
+	clk.Advance(30*24*time.Hour - time.Second)
+	if _, err := tok.parse(raw); err != nil {
+		t.Errorf("one second before 30 days: %v", err)
+	}
+	clk.Advance(2 * time.Second)
+	if _, err := tok.parse(raw); err == nil {
+		t.Error("a waiter's token worked past 30 days")
 	}
 }
 

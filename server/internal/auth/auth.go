@@ -71,8 +71,12 @@ const triesPerAddress = 4
 type Options struct {
 	// Key signs the tokens. At least MinKeyLen bytes; config checks it.
 	Key []byte
-	// TokenTTL is how long a token works by itself.
+	// TokenTTL is how long a token works by itself: the staff pages' logins
+	// (owner and managers).
 	TokenTTL time.Duration
+	// WaiterTokenTTL is how long a waiter app's login works by itself. Zero
+	// means TokenTTL.
+	WaiterTokenTTL time.Duration
 	// Clock tells the time. Nil means the real clock.
 	Clock clock.Clock
 	// Audit writes the audit entries of the owner's own changes. Nil means
@@ -104,6 +108,9 @@ func New(database *db.DB, opts Options) *Service {
 	if opts.TokenTTL <= 0 {
 		panic("auth.New: the token lifetime must be positive")
 	}
+	if opts.WaiterTokenTTL <= 0 {
+		opts.WaiterTokenTTL = opts.TokenTTL
+	}
 	if opts.Clock == nil {
 		opts.Clock = clock.System()
 	}
@@ -116,7 +123,7 @@ func New(database *db.DB, opts Options) *Service {
 	return &Service{
 		db:              database,
 		q:               authdb.New(database),
-		tokens:          newTokens(opts.Key, opts.TokenTTL, opts.Clock),
+		tokens:          newTokens(opts.Key, opts.TokenTTL, opts.WaiterTokenTTL, opts.Clock),
 		audit:           opts.Audit,
 		clock:           opts.Clock,
 		proxies:         opts.Proxies,

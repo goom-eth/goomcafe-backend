@@ -111,11 +111,12 @@ func New(cfg config.Config, log *slog.Logger, deps Deps) *App {
 	a.audit = audit.New(a.clock)
 	a.keys = keys.New(a.db, secretbox.New(cfg.SecretKey.Reveal()))
 	a.auth = auth.New(a.db, auth.Options{
-		Key:      []byte(cfg.AuthKey.Reveal()),
-		TokenTTL: cfg.AuthTokenTTL,
-		Clock:    a.clock,
-		Audit:    a.audit,
-		Proxies:  cfg.TrustedProxies,
+		Key:            []byte(cfg.AuthKey.Reveal()),
+		TokenTTL:       cfg.AuthTokenTTL,
+		WaiterTokenTTL: cfg.WaiterTokenTTL,
+		Clock:          a.clock,
+		Audit:          a.audit,
+		Proxies:        cfg.TrustedProxies,
 	})
 	a.events = events.New(a.clock)
 	a.hub = events.NewHub(a.db, a.log, events.Options{Clock: a.clock})
