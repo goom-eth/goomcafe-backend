@@ -1,0 +1,306 @@
+# Goom Cafe: where it stands, and the plan
+
+**As of 18 December 2026.** What is deployed, how to run it, what was decided, what the security
+and performance review found, and what is left, in order. Secrets are named here, never written.
+
+---
+
+## 1. What is live
+
+| Part | Address | Where it runs | Built from |
+|---|---|---|---|
+| **The website** (guest page and staff pages) | **https://goomcafe.goom.et** (also `goomcafe-test.vercel.app`) | Vercel, team **Goom**, project `goomcafe-test`, production | `goomcafe-Website`, branch `main` |
+| **The cafe server** (API) | `https://goomcafe-server-production.up.railway.app` | Railway, project `goomcafe-test`, service `goomcafe-server` | `goomcafe-backend/server`, deployed from a developer's machine |
+| **The database** | private (no public address) | Railway, service `Postgres` (PostgreSQL 18), with its own volume | Railway's template |
+| **The buzz relay** | `https://goomcafe-relay-production.up.railway.app` | Railway, service `goomcafe-relay` | `goomcafe-backend/relay` |
+| **Goom Verify** (payment checks) | `https://api.goomverify.et` | Goom Verify's own servers | — |
+| **Google (Firebase)** (wakes the waiters' phones) | — | Firebase project `goom-cafe` | — |
+| **App releases** | **https://t.me/GoomCafe** | Telegram | — |
+
+**How a request travels:**
+
+```
+guest's phone / manager's browser ──► goomcafe.goom.et (Vercel) ──/api/…──► goomcafe-server (Railway) ──► Postgres (Railway)
+waiter app ────────────────────────────────────────────────────────────────► goomcafe-server
+goomcafe-server ──► api.goomverify.et      (payment checks, bank list every minute)
+goomcafe-server ──► goomcafe-relay ──► Google ──► the waiter's locked phone   (buzzes)
+waiter app ──► goomcafe-server /api/v1/app/latest ──► "Open in Telegram" ──► t.me/GoomCafe/<post>
+```
+
+**The database is empty:** no cafe and no owner yet (section 3.2). The two stored keys (Goom
+Verify's and the relay's) and Goom Verify's bank list are kept.
+
+**The address people use is https://goomcafe.goom.et.** Its front page opens the staff pages
+(`/` redirects to `/staff/`); guests arrive through their table's sticker, `/t/<code>`, and the
+server prints `https://goomcafe.goom.et/t/<code>` on the stickers (`GOOMCAFE_PUBLIC_URL`).
+
+**No app release is set yet:** `/api/v1/app/latest` answers 204 until the first APK is posted on
+t.me/GoomCafe and the `APP_*` settings name it (section 3.5).
+
+**A second, older test server exists:** `goomcafe-backend-production.up.railway.app`. It is not in
+the `goomcafe-test` project, and it redeploys by itself from `goomcafe-backend` `main`. The
+website's `staging` branch still points at it.
+
+### Tested end to end on 18 December 2026
+
+A whole visit, through the website and the server: owner and manager logins with cookies, a
+branch, menu, waiter, table and shift; a guest's order through the sticker; the live line through
+Vercel (an order on screen in about 0.4 s, the line held 5 minutes); the waiter's confirmation; a
+made-up receipt answered by the real Goom Verify; cash; stars; a report that balances; logout. A
+buzz went server → relay → Google, which refused the made-up phone as it should. 54 of 56 checks
+passed; the 2 failures were one gap, now fixed (section 4).
+
+**Not yet tested:** a real waiter app (APK) against this server, a real phone buzzing, a real bank
+receipt.
+
+---
+
+## 2. Settings and secrets
+
+Names only. The values are in Railway (and Vercel); never in git or chat.
+
+| Service | Settings |
+|---|---|
+| `goomcafe-server` | `GOOMCAFE_ENV=prod`, `GOOMCAFE_HTTP_ADDR=:8080`, `PORT=8080`, `GOOMCAFE_DATABASE_URL` (Railway's reference to `Postgres`), `GOOMCAFE_PUBLIC_URL=https://goomcafe.goom.et` (the stickers' address), `GOOMCAFE_TRUSTED_PROXY` (Railway's private ranges), `GOOMCAFE_DATA_DIR=/data` (a volume), `GOOMCAFE_GOOMVERIFY_URL`, `GOOMCAFE_BUZZ_URL`, **secrets** `GOOMCAFE_AUTH_KEY`, `GOOMCAFE_SECRET_KEY` |
+| `goomcafe-relay` | `RELAY_SENDER=fcm`, `PORT=8091`, `RELAY_TRUSTED_PROXY`, `RELAY_CAFES` (the cafe's key's SHA-256, from any address), **secret** `RELAY_GOOGLE_KEY` (Google's service account key) |
+| Deploy settings (`goomcafe-server`) | Pre-deploy command `/goomcafe migrate up`; health check `/readyz` |
+
+**Stored in the database, sealed with `GOOMCAFE_SECRET_KEY`:** the Goom Verify partner key and the
+cafe's buzz key (`goomcafe keys status` lists them). Changing `GOOMCAFE_SECRET_KEY` makes them
+unreadable: store them again.
+
+**Secrets that were shared in chat, to replace** (section 6, step 9): the Railway account
+password, the Goom Verify partner key, and Google's service account key.
+
+---
+
+## 3. How to run it
+
+### 3.1 Deploy a new version of the server
+
+From `goomcafe-backend/server`, linked to `goomcafe-server` (`railway status` shows it):
+
+```
+railway up --service goomcafe-server --ci
+```
+
+Railway builds `server/Dockerfile`, runs the migrations first (the pre-deploy command), and only
+sends traffic once `/readyz` answers. **Push to `main` first**: the code on Railway should be the
+code on GitHub.
+
+### 3.2 Create the cafe and its owner (once)
+
+Decided on 18 December 2026: the first account is made with the existing command,
+`goomcafe setup`; there is no sign-up page. It creates the cafe and the owner, and prints the
+owner's password **once**.
+
+The database has no public address, so open one for the few seconds it takes:
+
+1. Make a temporary address for `Postgres` (Railway's API, `tcpProxyCreate`, port 5432), or in the
+   dashboard: *Postgres → Settings → Networking → TCP proxy*.
+2. From `goomcafe-backend/server`, with the database's password from Railway (never printed):
+   ```
+   GOOMCAFE_DATABASE_URL="postgres://postgres:<password>@<proxy host>:<port>/railway?sslmode=require" \
+     go run ./cmd/goomcafe setup -cafe "<the cafe's name>" -calendar ethiopian -vat 15 \
+       -owner "<the owner's name>" -phone <the owner's mobile>
+   ```
+3. **Delete the temporary address** at once, and check that it no longer connects.
+4. Give the owner the printed phone and password, and nobody else. The owner should change it
+   (`PUT /me/password`, on the staff pages' Settings).
+
+The owner then adds branches, managers and waiters on the staff pages.
+
+### 3.3 Store or replace a key
+
+Same temporary address, with the server's `GOOMCAFE_SECRET_KEY` from Railway, and **`GOOMCAFE_ENV=prod`**
+(without it the command quietly uses the public development key, and the server cannot open the
+stored key):
+
+```
+GOOMCAFE_ENV=prod GOOMCAFE_DATABASE_URL=… GOOMCAFE_SECRET_KEY=… go run ./cmd/goomcafe keys set goomverify < gv.key
+GOOMCAFE_ENV=prod GOOMCAFE_DATABASE_URL=… GOOMCAFE_SECRET_KEY=… go run ./cmd/goomcafe keys set buzz < buzz.key
+```
+
+A new buzz key also needs its SHA-256 in the relay's `RELAY_CAFES`. On Windows, make keys with
+`openssl rand -base64 48 | tr -d '\r\n'`: a stray carriage return breaks the key.
+
+### 3.4 Deploy the website
+
+Pushes to `main` do **not** deploy by themselves: on Vercel's free plan a push whose author is not
+the Vercel account is blocked. Deploy from a clean copy of the commit, as the Vercel account:
+
+```
+git archive <commit> | tar -x -C <empty folder>
+cd <empty folder>
+vercel link --yes --project goomcafe-test --scope goom5
+vercel deploy --prod --yes --scope goom5
+```
+
+`main`'s `vercel.json` sends `/api` and `/photos` to `goomcafe-server`; `staging`'s to the older
+server. Keep the two addresses apart when merging `staging` into `main` (`DEPLOY.md`).
+
+### 3.5 Release the waiter app
+
+Through **t.me/GoomCafe**: post the APK, then set `GOOMCAFE_APP_VERSION`, `GOOMCAFE_APP_BUILD`,
+`GOOMCAFE_APP_CHANNEL_URL` (the post) and optionally `GOOMCAFE_APP_NOTES` on `goomcafe-server`.
+Every waiter's app offers it within 10 minutes. Step by step: [APP-RELEASE.md](APP-RELEASE.md).
+
+### 3.6 Deploy the relay
+
+From `goomcafe-backend/server` (or any folder linked to the project):
+
+```
+railway up ../relay --path-as-root --service goomcafe-relay --ci
+```
+
+Creating a service with `railway add` links the current folder to the new service: link
+`server/` back to `goomcafe-server` afterwards (`railway service link goomcafe-server`).
+
+---
+
+## 4. What changed on 18 December 2026
+
+| What | Where | State |
+|---|---|---|
+| The shared basket taken out (contract 0.29.0), migration 00043 drops its tables | backend `ff3eec3` | Pushed, deployed |
+| The relay reads Google's key from a setting (`RELAY_GOOGLE_KEY`), for Railway | backend `4379220` | Pushed, deployed |
+| Another website may not log in (contract 0.29.1) | backend `b55549a` | Pushed, deployed on both servers |
+| The website's production (`main`) points at `goomcafe-server` | website `3476730` | Pushed, deployed |
+| **App updates through Telegram** (contract 0.30.0): the server's `APP_*` settings; the app's "Open in Telegram"; [APP-RELEASE.md](APP-RELEASE.md) | backend `7740d99` (`main`); app `2761776` (branch `goomdevelopers/goo-30-flutter-waiter-app-project`) | Pushed; the server deployed. The app reaches waiters with its next build |
+| The stickers open https://goomcafe.goom.et | Railway setting `GOOMCAFE_PUBLIC_URL` | Set and live |
+| goomcafe.goom.et's front page opens the staff pages | website `b660f60` (`main`) | Pushed, deployed |
+| Goom Verify: the partner API explained for its developer | [GOOMVERIFY-PARTNER-INTEGRATION.md](GOOMVERIFY-PARTNER-INTEGRATION.md) | Pushed with this document |
+| This document | `docs/STATUS-AND-PLAN.md` | Pushed |
+
+**Decisions:**
+
+- No shared basket for now: each phone keeps its own picks; every phone sees an order once sent.
+- The waiter app is released on **t.me/GoomCafe** only; no direct download from the server for
+  now.
+- The first owner is made with `goomcafe setup`; no sign-up page for now.
+- **goomcafe.goom.et** is the cafe's address; its front page opens the staff pages.
+- **The review's money rules and login fixes are not changed for now** (section 5, items 1 to 7):
+  kept here, to decide later. That covers a printed receipt below the order's total, a waiter
+  cancelling served food, "paid, not checked" in the cash check, and the PIN and login rules.
+
+---
+
+## 5. The review of 18 December: what is open
+
+A security and performance review of the backend, the deployment and the money flows. **Fixed:**
+another site logging in. Everything below is open. Severity is the review's.
+
+### Before real customers and real money
+
+**Money: a waiter can take money unseen**
+
+1. A payment on a bill that owes nothing becomes the waiter's tip, and closes the table
+   (`payments/payee.go`). Proved.
+2. A waiter can set the bill to any amount with a "printed receipt", without a manager
+   (`payments/receipt.go`). Proved.
+3. A waiter can cancel food already served, without a manager, and no report shows it.
+4. Cash recorded as "paid, not checked" never reaches the shift's cash check.
+
+**Logins**
+
+5. Waiter PINs can be guessed: 4-digit codes, the sign-in tells a real code from a wrong one, and
+   the limits spread over many addresses. Proved.
+6. Anyone can fill the server's memory with very long login codes. Proved; a one-line fix.
+7. Anyone who knows the owner's phone can keep the owner locked out of logging in. Proved.
+
+**On Railway and Vercel**
+
+8. **The limits per address are shared by every website user**: through Vercel, every visitor
+   reaches the server from Vercel's address. 120 guest requests a minute for everyone together,
+   and a few wrong logins lock out every manager.
+9. **Backups:** what Railway's database keeps, and for how long, is not checked. The cafe
+   server's own backup (pgBackRest, `deploy/cafe`) is not used on Railway.
+10. **Fixed outgoing address:** Goom Verify's key, and the relay's cafe check, are tied to the
+    server's address. Railway's is not fixed without the Pro plan; the relay therefore accepts the
+    cafe's key from any address.
+11. The server connects to the database as its superuser.
+
+**Performance (measured on a year of data)**
+
+12. The staff pages' Orders page loads the whole period on every click: 11 to 13 seconds for 3
+    months of two branches.
+13. The Live board reads the whole audit log (no index), slower every month.
+14. The waiter's tables and the Live board work out each table's bill one by one.
+15. Two guest queries read every guest phone and order ever: missing indexes.
+
+### Later
+
+Guest live lines without a limit per phone; full-size menu photos; Caddy compressing the live
+lines (on a cafe's own server); buzzes sent inside a database transaction; slow queries not
+logged; the guest-phone table never cleaned; logout from another site; no limit on wrong current
+passwords; the receipt-once lock following the bank tile the waiter picked. For cafes on their own
+servers (`deploy/cafe`): the database disk filling when the backup server is down, an update that
+drops the database before restoring it, and no firewall or SSH hardening.
+
+**Earlier findings, still open:** a phone that opened the page before the waiter's first order is
+not told of it until it reloads; a guest phone can act at its table again 2 hours after its visit
+closed, without scanning the sticker.
+
+---
+
+## 6. The plan
+
+In order. The first group makes goomcafe.goom.et usable for a pilot with real staff.
+
+### Now: a pilot on goomcafe.goom.et
+
+1. ✅ **The stickers point at the website** (18 December): `GOOMCAFE_PUBLIC_URL=https://goomcafe.goom.et`.
+2. ✅ **The front page opens the staff pages** (18 December): website `b660f60`, deployed.
+3. ✅ **The Telegram update work is pushed and the server deployed** (18 December): backend
+   `7740d99`, app `2761776` on `goomdevelopers/goo-30-flutter-waiter-app-project` (to merge into
+   the app's `main` when that branch is).
+4. **Build the waiter app** against the server (`--dart-define=CAFE_SERVER_URL=…`), signed with
+   the release key, with the Firebase file already in the app. Post it on **t.me/GoomCafe**, and
+   set the `APP_*` settings (3.5).
+5. **Create the cafe and its owner** with `goomcafe setup` (3.2): the cafe's name, calendar and
+   VAT, the owner's name and mobile.
+6. **First real tests:** a waiter signs in on an Android phone with Google Play; a guest orders
+   from a sticker; the locked phone buzzes; one real receipt is checked through Goom Verify.
+7. **The fixes that are a few lines each:** long login codes (5.6), payments when nothing is owed
+   (5.1), and the missing indexes (5.13, 5.15).
+8. **The money rules and login rules** (5.2 to 5.5, 5.7): deferred on 18 December; decide when the
+   pilot shows how the cafe works. The options: a manager's PIN for a printed receipt below the
+   order's total and for cancelling served food; "paid, not checked" in the cash check; one answer
+   for a wrong code or PIN; weak PINs refused everywhere; a code locked after many wrong tries.
+9. **Replace the secrets shared in chat:** the Railway password, the Goom Verify partner key (ask
+   its developer), Google's service account key (IAM → Service accounts → goom-cafe-relay → Keys).
+   Turn on two-step login for the Vercel, Railway and Telegram channel accounts.
+
+### Before more cafes
+
+10. **The limits behind Vercel** (5.8): read the visitor's address from what Vercel forwards, or
+    give the server its own name (for example `api.goomcafe.goom.et`) for the waiter app.
+11. **Backups on Railway** (5.9): turn on and test Railway's database backups, and restore one.
+12. **A fixed outgoing address** (5.10), with Railway's Pro plan, registered with Goom Verify and
+    the relay.
+13. **Performance** (5.12, 5.14): the Orders page a page at a time in the database; the bills of
+    all tables at once.
+14. **A way back in for an owner who forgets the password:** a command that sets a new temporary
+    one.
+
+### Later
+
+15. One waiter app for every cafe (the server chosen at first sign-in), instead of one build per
+    cafe; a minimum build the server can require; the rest of section 5.
+
+---
+
+## 7. Where things are
+
+| What | Where |
+|---|---|
+| How the server is built | `server/ARCHITECTURE.md` |
+| The API contract | `contract/openapi.yaml` (0.30.0) |
+| Running the server, tests | `server/README.md` |
+| A cafe on its own Ubuntu server | `deploy/cafe/README.md` |
+| The relay | `relay/README.md` |
+| Releasing the app | `docs/APP-RELEASE.md` |
+| Goom Verify's partner API | `contract/partner-v1.yaml`, `docs/GOOMVERIFY-PARTNER-INTEGRATION.md` |
+| The security pass of 12 December | `docs/SECURITY-PASS.md` |
+| The backend plan (phases B1 to B6) | `docs/BACKEND-PLAN.md` |
+| The website's deployment | `goomcafe-Website/DEPLOY.md` |
