@@ -214,6 +214,37 @@ func TestWorkingAllDay(t *testing.T) {
 	}
 }
 
+// A waiter who worked all day and was switched off, moved to another branch or
+// made a manager is no longer offered, as with their tables: the page sends
+// back what it was given, and that must save (19 December 2026).
+func TestAnAllDayWaiterWhoIsGone(t *testing.T) {
+	for name, gone := range map[string]string{
+		"switched off": `UPDATE staff SET active = false WHERE id = $1`,
+		"moved":        `UPDATE staff SET branch_id = (SELECT id FROM branches WHERE name = 'Piassa') WHERE id = $1`,
+		"a manager":    `UPDATE staff SET role = 'manager' WHERE id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCafe(t)
+			c.savePlan(c.sara, "morning", c.planBody("07:00", "15:00", map[int]*actor.Actor{1: c.dawit, 2: c.abel}, c.dawit, c.abel), 200)
+			c.exec(gone, c.dawit.StaffID)
+			for _, shift := range []string{"morning", "afternoon"} {
+				p := c.readPlan(shift)
+				if !slices.Equal(p.AllDay, []uuid.UUID{c.abel.StaffID}) {
+					t.Errorf("%s: all day %v, want only Abel", shift, p.AllDay)
+				}
+				// As the page does: what it read, with one more table for Abel.
+				p.Assignments[c.table[3]] = c.abel.StaffID
+				c.savePlan(c.sara, shift, map[string]any{
+					"start": p.Start, "end": p.End, "assignments": p.Assignments, "all_day": p.AllDay, "only_day": false,
+				}, 200)
+				if got := c.tablesOfPlan(c.readPlan(shift)); !slices.Equal(got, []string{"2:1043", "3:1043"}) {
+					t.Errorf("%s: %v", shift, got)
+				}
+			}
+		})
+	}
+}
+
 // The waiter app follows the open shift; the server opens and closes it as
 // the plans say.
 func TestTheClockFollowsThePlans(t *testing.T) {

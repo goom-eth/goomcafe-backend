@@ -114,8 +114,15 @@ RETURNING a.shift_id, a.branch_id, a.table_id, a.staff_id;
 SELECT id FROM branches WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: GetPlan :one
-SELECT p.branch_id, p.shift, p.start_minute, p.end_minute, p.all_day, p.saved_by, p.saved_at,
-       s.name AS saved_by_name
+-- The all-day waiters are those still switched on and still waiters of the
+-- branch, as with the plan's tables: the others are not offered, and the page
+-- sends back what it was given.
+SELECT p.branch_id, p.shift, p.start_minute, p.end_minute,
+       ARRAY(SELECT w.id
+             FROM unnest(p.all_day) WITH ORDINALITY AS a (id, place)
+             JOIN staff w ON w.id = a.id AND w.active AND w.role = 'waiter' AND w.branch_id = p.branch_id
+             ORDER BY a.place)::uuid[] AS all_day,
+       p.saved_by, p.saved_at, s.name AS saved_by_name
 FROM shift_plans p
 JOIN staff s ON s.id = p.saved_by
 WHERE p.branch_id = $1 AND p.shift = $2;
