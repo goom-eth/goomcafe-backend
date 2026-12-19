@@ -1585,15 +1585,23 @@ func TestSettingUpACafe(t *testing.T) {
 	if len(fromA.Code) != 4 || fromA.Total != 6400 || fromA.AddedBy != "Sara Haile" || fromA.Payment != "unpaid" {
 		t.Errorf("table A's order: %+v", fromA)
 	}
-	// Each order of the day has its own number, from 1.
-	numbers := map[int]string{}
-	for _, o := range orders {
-		if other, taken := numbers[o.Number]; o.Number < 1 || taken && other != o.Code {
-			t.Errorf("order %s has number %d (%s has it too)", o.Code, o.Number, other)
+	numberAt := func(table string) (n int) {
+		for _, o := range orders {
+			if o.Number < 1 {
+				t.Errorf("order %s has number %d", o.Code, o.Number)
+			}
+			if o.TableID == table {
+				n = o.Number
+			}
 		}
-		numbers[o.Number] = o.Code
+		return n
 	}
-	// One of A's drinks goes to B, with the same code.
+	// Two tables' guests have two numbers.
+	numberB := numberAt(tb)
+	if numberB == 0 || numberB == fromA.Number {
+		t.Errorf("table A's number is %d, B's %d", fromA.Number, numberB)
+	}
+	// One of A's drinks goes to B, with the same code, and B's number.
 	api.ok(sara, "POST", live+"/"+ta+"/move-items", map[string]any{"to": tb, "lines": []map[string]any{
 		{"order_id": fromA.ID, "line": 0, "qty": 1},
 	}}, 200).decode(&board)
@@ -1605,8 +1613,8 @@ func TestSettingUpACafe(t *testing.T) {
 	for _, o := range orders {
 		if o.Code == fromA.Code {
 			codes++
-			if o.Number != fromA.Number {
-				t.Errorf("the moved drink's order has number %d, want A's %d", o.Number, fromA.Number)
+			if want := map[string]int{ta: fromA.Number, tb: numberB}[o.TableID]; o.Number != want {
+				t.Errorf("A's order at %s has number %d, want its table's %d", o.TableID, o.Number, want)
 			}
 		}
 	}
@@ -1757,10 +1765,10 @@ func TestSettingUpACafe(t *testing.T) {
 	if page.Count != 2 {
 		t.Errorf("orders with A's code %s: %+v", fromA.Code, page)
 	}
-	// Its number finds the same two, with or without "#".
+	// Its number finds every order of A's guests, with or without "#".
 	for _, q := range []string{strconv.Itoa(fromA.Number), url.QueryEscape("#" + strconv.Itoa(fromA.Number))} {
 		api.ok(sara, "GET", "/manage/orders?branch_id="+bole+"&q="+q, nil, 200).decode(&page)
-		if page.Count != 2 || page.Items[0].Code != fromA.Code {
+		if page.Count != 1 || page.Items[0].ID != fromA.ID {
 			t.Errorf("orders numbered %s: %+v", q, page)
 		}
 	}
@@ -1916,6 +1924,21 @@ func TestSettingUpACafe(t *testing.T) {
 	api.nobodyReaches(bole, map[string]person{"Piassa's manager": meron, "a waiter of Piassa": tigist, "a guest's phone": guest})
 	if after := api.lastSeq(); after != seqBefore {
 		t.Errorf("calls from outside Bole left %d audit entries", after-seqBefore)
+	}
+
+	// Whatever was done above, the orders of a visit have one number, and no
+	// two visits of a branch's day have the same.
+	for what, sql := range map[string]string{
+		"visits with two numbers": `SELECT count(*) FROM (SELECT visit_id FROM orders WHERE visit_id IS NOT NULL
+			GROUP BY visit_id HAVING count(DISTINCT day_number) > 1) x`,
+		"numbers of two visits": `SELECT count(*) FROM (SELECT o.branch_id, o.day_number FROM orders o JOIN table_visits v ON v.id = o.visit_id
+			GROUP BY o.branch_id, o.day_number, ((v.opened_at AT TIME ZONE 'UTC') + interval '3 hours')::date
+			HAVING count(DISTINCT o.visit_id) > 1) x`,
+	} {
+		var n int
+		if err := api.db.QueryRow(context.Background(), sql).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s: %d, %v", what, n, err)
+		}
 	}
 
 	api.everyChangeLeftATrace()

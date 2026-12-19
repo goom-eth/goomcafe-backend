@@ -132,9 +132,9 @@ func (q *Queries) AddItem(ctx context.Context, arg AddItemParams) (uuid.UUID, er
 }
 
 const addMovedOrder = `-- name: AddMovedOrder :one
-INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at, code, day_number)
+INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at, code)
 VALUES ($1, $2, $3::uuid, 'waiter', $4, $5::uuid, 'confirmed', $6,
-        $7::uuid, $6, $8, $9)
+        $7::uuid, $6, $8)
 RETURNING id, branch_id, table_id, visit_id, source, client_id, guest_device_id, sent_by, state, sent_at, handled_by, handled_at, handled_request, code, day_number
 `
 
@@ -147,11 +147,11 @@ type AddMovedOrderParams struct {
 	Now       time.Time
 	HandledBy *uuid.UUID
 	Code      string
-	DayNumber int32
 }
 
-// Items moved from another table: a confirmed order with the code, the day's
-// number, the waiter's confirmation and the prices of the one they come from.
+// Items moved from another table: a confirmed order with the code, the
+// waiter's confirmation and the prices of the one they come from. Its number is
+// the visit's that it joins.
 func (q *Queries) AddMovedOrder(ctx context.Context, arg AddMovedOrderParams) (Order, error) {
 	row := q.db.QueryRow(ctx, addMovedOrder,
 		arg.BranchID,
@@ -162,7 +162,6 @@ func (q *Queries) AddMovedOrder(ctx context.Context, arg AddMovedOrderParams) (O
 		arg.Now,
 		arg.HandledBy,
 		arg.Code,
-		arg.DayNumber,
 	)
 	var i Order
 	err := row.Scan(

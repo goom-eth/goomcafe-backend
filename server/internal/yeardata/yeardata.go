@@ -254,12 +254,13 @@ SELECT o.id, o.branch_id, t.id, o.visit_id, o.source, md5(random()::text)::uuid,
        -- The replica role skips the trigger that gives the code: four
        -- letters from the order's ID (not unique in a day, as test data).
        translate(upper(substr(md5(o.id::text), 1, 4)), '0123456789', 'GHJKLMNPQR'),
-       -- and the number: the branch's orders of the Addis day by when sent.
-       row_number() OVER (PARTITION BY o.branch_id, ((o.sent_at AT TIME ZONE 'UTC') + interval '3 hours')::date
-                          ORDER BY o.sent_at, o.id)::int
+       -- and the number: the branch's visits of the Addis day, as they opened.
+       dense_rank() OVER (PARTITION BY o.branch_id, ((v.opened_at AT TIME ZONE 'UTC') + interval '3 hours')::date
+                          ORDER BY v.opened_at, v.id)::int
 FROM yd_orders o
 JOIN yd_tables t ON t.branch_id = o.branch_id AND t.n = o.table_n
-JOIN yd_staff w ON w.branch_id = o.branch_id AND w.n = o.waiter_n`},
+JOIN yd_staff w ON w.branch_id = o.branch_id AND w.n = o.waiter_n
+JOIN yd_visits v ON v.id = o.visit_id`},
 
 	// One to four lines an order, one to three of each; one confirmed line
 	// in fifty cancelled by the manager.

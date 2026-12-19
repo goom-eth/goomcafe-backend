@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.33.0
+  version: 0.34.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -7400,7 +7400,8 @@ paths:
           in: query
           description: |
             Part of the order code, whatever its capitals; or digits (with or without a `#`
-            before them), the order's number of its day (0.31.0): "57" finds order 57.
+            before them), the number of its visit (0.31.0): "57" finds
+            every order of the guests numbered 57.
           schema: {type: string}
         - name: codes
           in: query
@@ -10351,10 +10352,11 @@ components:
           format: int32
           minimum: 1
           description: |
-            The order's number of its day in its branch (0.31.0), for people to say aloud
-            ("order 57"): 1 for the branch's first order of the Addis day, then 2, 3 and on,
-            from 1 again the next day. Every order sent counts, refused ones too, so numbers
-            can skip. Items moved to another table keep their order's number, as its code.
+            The number of the order's visit in its branch's day (0.31.0), for people to say aloud
+            ("order 57"). Since 0.34.0 every order of a table's visit has the same one, from the
+            first until the bill is settled, also when the guests change tables: 1 for the
+            branch's first visit of the Addis day, then 2, 3 and on, from 1 again the next day.
+            Numbers can skip. Items moved to another table have that table's number.
         at:
           type: string
           format: date-time
@@ -10967,7 +10969,8 @@ components:
           minimum: 1
           nullable: true
           description: |
-            The order's number of its day in its branch (0.31.0), for the receipt: "Order 57".
+            The number of the order's visit in its branch's day (0.31.0), for the receipt: "Order
+            57". The same for every order of the visit (0.34.0).
             `null` until a person of staff confirms the order, as the code.
         mine:
           type: boolean
@@ -13405,10 +13408,11 @@ components:
           format: int32
           minimum: 1
           description: |
-            The order's number of its day in its branch (0.31.0), for people to say aloud
-            ("order 57"): 1 for the branch's first order of the Addis day, then 2, 3 and on,
-            from 1 again the next day. Every order sent counts, refused ones too, so numbers
-            can skip. Items moved to another table keep their order's number, as its code.
+            The number of the order's visit in its branch's day (0.31.0), for people to say aloud
+            ("order 57"). Since 0.34.0 every order of a table's visit has the same one, from the
+            first until the bill is settled, also when the guests change tables: 1 for the
+            branch's first visit of the Addis day, then 2, 3 and on, from 1 again the next day.
+            Numbers can skip. Items moved to another table have that table's number.
         table_id: {type: string, format: uuid}
         table_name: {type: string}
         placed_at: {type: string, format: date-time}
@@ -13670,10 +13674,11 @@ components:
           format: int32
           minimum: 1
           description: |
-            The order's number of its day in its branch (0.31.0), for people to say aloud
-            ("order 57"): 1 for the branch's first order of the Addis day, then 2, 3 and on,
-            from 1 again the next day. Every order sent counts, refused ones too, so numbers
-            can skip. Items moved to another table keep their order's number, as its code.
+            The number of the order's visit in its branch's day (0.31.0), for people to say aloud
+            ("order 57"). Since 0.34.0 every order of a table's visit has the same one, from the
+            first until the bill is settled, also when the guests change tables: 1 for the
+            branch's first visit of the Addis day, then 2, 3 and on, from 1 again the next day.
+            Numbers can skip. Items moved to another table have that table's number.
         table_id: {type: string, format: uuid}
         table_name: {type: string}
         placed_at: {type: string, format: date-time}
@@ -13811,10 +13816,11 @@ components:
           format: int32
           minimum: 1
           description: |
-            The order's number of its day in its branch (0.31.0), for people to say aloud
-            ("order 57"): 1 for the branch's first order of the Addis day, then 2, 3 and on,
-            from 1 again the next day. Every order sent counts, refused ones too, so numbers
-            can skip. Items moved to another table keep their order's number, as its code.
+            The number of the order's visit in its branch's day (0.31.0), for people to say aloud
+            ("order 57"). Since 0.34.0 every order of a table's visit has the same one, from the
+            first until the bill is settled, also when the guests change tables: 1 for the
+            branch's first visit of the Addis day, then 2, 3 and on, from 1 again the next day.
+            Numbers can skip. Items moved to another table have that table's number.
         lines:
           type: array
           description: |

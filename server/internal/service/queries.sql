@@ -545,9 +545,10 @@ WHERE order_id = $1 AND state IN ('waiting', 'confirmed')
 ORDER BY position;
 
 -- name: AddMovedOrder :one
--- Items moved from another table: a confirmed order with the code, the day's
--- number, the waiter's confirmation and the prices of the one they come from.
-INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at, code, day_number)
+-- Items moved from another table: a confirmed order with the code, the
+-- waiter's confirmation and the prices of the one they come from. Its number is
+-- the visit's that it joins.
+INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at, code)
 VALUES (@branch_id, @table_id, @visit_id::uuid, 'waiter', @client_id, @sent_by::uuid, 'confirmed', @now,
-        sqlc.narg(handled_by)::uuid, @now, @code, @day_number)
+        sqlc.narg(handled_by)::uuid, @now, @code)
 RETURNING *;
