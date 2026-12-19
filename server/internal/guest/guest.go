@@ -94,20 +94,21 @@ type MenuCategory struct {
 
 // MenuItem matches the GuestMenuItem schema.
 type MenuItem struct {
-	ID            uuid.UUID  `json:"id"`
-	CategoryID    uuid.UUID  `json:"category_id"`
-	Name          string     `json:"name"`
-	NameAm        *string    `json:"name_am"`
-	Description   *string    `json:"description"`
-	DescriptionAm *string    `json:"description_am"`
-	PriceCents    int64      `json:"price_cents"`
-	PhotoURL      *string    `json:"photo_url"`
-	SoldOut       bool       `json:"sold_out"`
-	Fasting       bool       `json:"fasting"`
-	Popular       bool       `json:"popular"`
-	Sizes         []ItemSize `json:"sizes"`
-	Options       []Option   `json:"options"`
-	OptionChoice  string     `json:"option_choice"`
+	ID            uuid.UUID `json:"id"`
+	CategoryID    uuid.UUID `json:"category_id"`
+	Name          string    `json:"name"`
+	NameAm        *string   `json:"name_am"`
+	Description   *string   `json:"description"`
+	DescriptionAm *string   `json:"description_am"`
+	PriceCents    int64     `json:"price_cents"`
+	PhotoURL      *string   `json:"photo_url"`
+	SoldOut       bool      `json:"sold_out"`
+	// Fasting is null on a drink, which is neither.
+	Fasting      *bool      `json:"fasting"`
+	Popular      bool       `json:"popular"`
+	Sizes        []ItemSize `json:"sizes"`
+	Options      []Option   `json:"options"`
+	OptionChoice string     `json:"option_choice"`
 }
 
 // ItemSize matches the GuestItemSize schema.
@@ -199,8 +200,11 @@ func readMenu(ctx context.Context, q *guestdb.Queries, branch uuid.UUID) (Menu, 
 	for _, i := range items {
 		item := MenuItem{
 			ID: i.ID, CategoryID: i.CategoryID, Name: i.Name, NameAm: i.NameAm, PriceCents: i.PriceCents, SoldOut: i.SoldOut,
-			Description: i.Description, DescriptionAm: i.DescriptionAm, Fasting: i.Fasting, Popular: i.Popular,
+			Description: i.Description, DescriptionAm: i.DescriptionAm, Popular: i.Popular,
 			Sizes: sizesOf[i.ID], Options: optionsOf[i.ID], OptionChoice: i.OptionChoice,
+		}
+		if i.Kind != "drink" {
+			item.Fasting = &i.Fasting
 		}
 		if item.Sizes == nil {
 			item.Sizes = []ItemSize{}

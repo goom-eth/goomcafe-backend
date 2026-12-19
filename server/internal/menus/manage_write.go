@@ -589,24 +589,33 @@ func emptyMenu() ManageMenu {
 type categoryNames struct {
 	Name   string  `json:"name"`
 	NameAm *string `json:"name_am"`
+	// Kind left out: food for a new category, as it was for one that is there.
+	Kind *string `json:"kind"`
 }
 
-func readNames(w http.ResponseWriter, r *http.Request) (string, *string, error) {
+func readCategory(w http.ResponseWriter, r *http.Request) (categoryNames, error) {
 	var req categoryNames
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
-		return "", nil, err
+		return req, err
 	}
 	var v valid.Fields
-	name := v.Name("name", req.Name)
-	nameAm := v.OptionalName("name_am", req.NameAm)
-	return name, nameAm, v.Err()
+	req.Name = v.Name("name", req.Name)
+	req.NameAm = v.OptionalName("name_am", req.NameAm)
+	if req.Kind != nil && *req.Kind != kindFood && *req.Kind != kindDrink {
+		v.Add("kind", "invalid", "Must be food or drink.")
+	}
+	return req, v.Err()
 }
 
 // addCategory adds a category last on the cafe menu, and on every copy.
 func (m *manage) addCategory(w http.ResponseWriter, r *http.Request) error {
-	name, nameAm, err := readNames(w, r)
+	asked, err := readCategory(w, r)
 	if err != nil {
 		return err
+	}
+	kind := kindFood
+	if asked.Kind != nil {
+		kind = *asked.Kind
 	}
 	return m.cafeWrite(w, r, http.StatusCreated, func(ctx context.Context, tx db.Tx, cafe uuid.UUID) (uuid.UUID, error) {
 		q := menusdb.New(tx)
@@ -614,8 +623,11 @@ func (m *manage) addCategory(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return uuid.Nil, err
 		}
-		c, err := q.CreateCategory(ctx, menusdb.CreateCategoryParams{MenuID: cafe, Name: name, NameAm: nameAm, SortOrder: order})
+		c, err := q.CreateCategory(ctx, menusdb.CreateCategoryParams{MenuID: cafe, Name: asked.Name, NameAm: asked.NameAm, SortOrder: order})
 		if err != nil {
+			return uuid.Nil, err
+		}
+		if err := q.SetCategoryKind(ctx, menusdb.SetCategoryKindParams{ID: c.ID, Kind: kind}); err != nil {
 			return uuid.Nil, err
 		}
 		copies, err := m.copies(ctx, tx, cafe)
@@ -627,21 +639,22 @@ func (m *manage) addCategory(w http.ResponseWriter, r *http.Request) error {
 				return uuid.Nil, err
 			}
 		}
-		details := audit.Details{}.Change("menu_id", nil, cafe).Change("name", nil, c.Name).Change("sort_order", nil, c.SortOrder)
-		if nameAm != nil {
-			details.Change("name_am", nil, *nameAm)
+		details := audit.Details{}.Change("menu_id", nil, cafe).Change("name", nil, c.Name).Change("sort_order", nil, c.SortOrder).Change("kind", nil, kind)
+		if asked.NameAm != nil {
+			details.Change("name_am", nil, *asked.NameAm)
 		}
 		return uuid.Nil, m.audit.Record(ctx, tx, audit.Entry{Action: actionCategoryCreated, ThingType: thingCategory, ThingID: c.ID, Details: details})
 	})
 }
 
-// renameCategory renames a cafe category, in every branch.
+// renameCategory renames a cafe category, or says whether it holds food or
+// drinks, in every branch.
 func (m *manage) renameCategory(w http.ResponseWriter, r *http.Request) error {
 	id, err := access.PathID(r, "category_id")
 	if err != nil {
 		return err
 	}
-	name, nameAm, err := readNames(w, r)
+	asked, err := readCategory(w, r)
 	if err != nil {
 		return err
 	}
@@ -652,8 +665,14 @@ func (m *manage) renameCategory(w http.ResponseWriter, r *http.Request) error {
 			return uuid.Nil, err
 		}
 		before := c
-		c.Name, c.NameAm = name, nameAm
+		c.Name, c.NameAm = asked.Name, asked.NameAm
+		if asked.Kind != nil {
+			c.Kind = *asked.Kind
+		}
 		if err := saveCategory(ctx, q, c); err != nil {
+			return uuid.Nil, err
+		}
+		if err := q.SetCategoryKind(ctx, menusdb.SetCategoryKindParams{ID: c.ID, Kind: c.Kind}); err != nil {
 			return uuid.Nil, err
 		}
 		copies, err := m.copies(ctx, tx, cafe)
@@ -665,7 +684,8 @@ func (m *manage) renameCategory(w http.ResponseWriter, r *http.Request) error {
 		}
 		return uuid.Nil, m.audit.Record(ctx, tx, audit.Entry{
 			Action: actionCategoryUpdated, ThingType: thingCategory, ThingID: c.ID,
-			Details: audit.Details{}.Change("name", before.Name, c.Name).Change("name_am", before.NameAm, c.NameAm),
+			Details: audit.Details{}.Change("name", before.Name, c.Name).Change("name_am", before.NameAm, c.NameAm).
+				Change("kind", before.Kind, c.Kind),
 		})
 	})
 }

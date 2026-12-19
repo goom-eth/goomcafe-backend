@@ -18,5 +18,5 @@ VALUES ('Cafe menu', true)
 RETURNING id;
 
 -- name: CreateFirstCategory :exec
-INSERT INTO menu_categories (menu_id, name, name_am, sort_order)
-VALUES ($1, $2, $3, $4);
+INSERT INTO menu_categories (menu_id, name, name_am, sort_order, kind)
+VALUES ($1, $2, $3, $4, $5);

@@ -267,8 +267,8 @@ func (q *Queries) CopyNewCafeItems(ctx context.Context, arg CopyNewCafeItemsPara
 }
 
 const copyNewCategories = `-- name: CopyNewCategories :exec
-INSERT INTO menu_categories (menu_id, source_id, name, name_am, sort_order)
-SELECT $1::uuid, c.id, c.name, c.name_am, c.sort_order
+INSERT INTO menu_categories (menu_id, source_id, name, name_am, sort_order, kind)
+SELECT $1::uuid, c.id, c.name, c.name_am, c.sort_order, c.kind
 FROM menu_categories c
 WHERE c.menu_id = $2::uuid
   AND c.active
@@ -1270,7 +1270,7 @@ func (q *Queries) MakeCafeMenu(ctx context.Context, name string) (int64, error) 
 }
 
 const manageCategories = `-- name: ManageCategories :many
-SELECT id, source_id, name, name_am, sort_order, active
+SELECT id, source_id, name, name_am, sort_order, active, kind
 FROM menu_categories
 WHERE menu_id = $1
 ORDER BY sort_order, name, id
@@ -1283,6 +1283,7 @@ type ManageCategoriesRow struct {
 	NameAm    *string
 	SortOrder int32
 	Active    bool
+	Kind      string
 }
 
 func (q *Queries) ManageCategories(ctx context.Context, menuID uuid.UUID) ([]ManageCategoriesRow, error) {
@@ -1301,6 +1302,7 @@ func (q *Queries) ManageCategories(ctx context.Context, menuID uuid.UUID) ([]Man
 			&i.NameAm,
 			&i.SortOrder,
 			&i.Active,
+			&i.Kind,
 		); err != nil {
 			return nil, err
 		}
@@ -1908,6 +1910,23 @@ func (q *Queries) NextSizeSortOrder(ctx context.Context, itemID uuid.UUID) (int3
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const setCategoryKind = `-- name: SetCategoryKind :exec
+UPDATE menu_categories
+SET kind = $1
+WHERE (id = $2::uuid OR source_id = $2::uuid) AND kind <> $1
+`
+
+type SetCategoryKindParams struct {
+	Kind string
+	ID   uuid.UUID
+}
+
+// A cafe category, and every copy of it, holds food or drinks.
+func (q *Queries) SetCategoryKind(ctx context.Context, arg SetCategoryKindParams) error {
+	_, err := q.db.Exec(ctx, setCategoryKind, arg.Kind, arg.ID)
+	return err
 }
 
 const setItemPhoto = `-- name: SetItemPhoto :one

@@ -32,7 +32,7 @@ ORDER BY c.sort_order, c.name, c.id;
 
 -- name: ListItems :many
 SELECT i.id, i.category_id, i.name, i.name_am, i.description, i.description_am, i.price_cents, i.photo, i.sold_out,
-       i.fasting, i.popular, i.option_choice
+       i.fasting, i.popular, i.option_choice, c.kind
 FROM menu_items i
 JOIN menu_categories c ON c.id = i.category_id
 JOIN menus m           ON m.id = i.menu_id

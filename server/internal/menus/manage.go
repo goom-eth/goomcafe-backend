@@ -6,7 +6,7 @@ package menus
 //
 //	GET     /api/v1/manage/menu                                          manager  the cafe menu
 //	POST    /api/v1/manage/menu/categories                               owner    add a category, in every branch
-//	PATCH   /api/v1/manage/menu/categories/{category_id}                 owner    rename it, in every branch
+//	PATCH   /api/v1/manage/menu/categories/{category_id}                 owner    change it, in every branch
 //	DELETE  /api/v1/manage/menu/categories/{category_id}                 owner    take it off, its dishes moved
 //	PUT     /api/v1/manage/menu/category-order                           owner    order the categories
 //	POST    /api/v1/manage/menu/items                                    owner    add a cafe dish
@@ -154,7 +154,15 @@ type ManageCategory struct {
 	ID     uuid.UUID `json:"id"`
 	Name   string    `json:"name"`
 	NameAm *string   `json:"name_am"`
+	// Kind is kindFood or kindDrink. Fasting means nothing for a drink.
+	Kind string `json:"kind"`
 }
+
+// What a category holds.
+const (
+	kindFood  = "food"
+	kindDrink = "drink"
+)
 
 // ManageSizeShown matches the ManageSizeShown schema.
 type ManageSizeShown struct {
@@ -463,7 +471,7 @@ func categoriesOf(ctx context.Context, q *menusdb.Queries, menu uuid.UUID) ([]Ma
 	out := make([]ManageCategory, 0, len(rows))
 	for _, c := range rows {
 		if c.Active {
-			out = append(out, ManageCategory{ID: c.ID, Name: c.Name, NameAm: c.NameAm})
+			out = append(out, ManageCategory{ID: c.ID, Name: c.Name, NameAm: c.NameAm, Kind: c.Kind})
 		}
 	}
 	return out, nil

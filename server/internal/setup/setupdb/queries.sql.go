@@ -54,8 +54,8 @@ func (q *Queries) CreateCafeMenu(ctx context.Context) (uuid.UUID, error) {
 }
 
 const createFirstCategory = `-- name: CreateFirstCategory :exec
-INSERT INTO menu_categories (menu_id, name, name_am, sort_order)
-VALUES ($1, $2, $3, $4)
+INSERT INTO menu_categories (menu_id, name, name_am, sort_order, kind)
+VALUES ($1, $2, $3, $4, $5)
 `
 
 type CreateFirstCategoryParams struct {
@@ -63,6 +63,7 @@ type CreateFirstCategoryParams struct {
 	Name      string
 	NameAm    *string
 	SortOrder int32
+	Kind      string
 }
 
 func (q *Queries) CreateFirstCategory(ctx context.Context, arg CreateFirstCategoryParams) error {
@@ -71,6 +72,7 @@ func (q *Queries) CreateFirstCategory(ctx context.Context, arg CreateFirstCatego
 		arg.Name,
 		arg.NameAm,
 		arg.SortOrder,
+		arg.Kind,
 	)
 	return err
 }

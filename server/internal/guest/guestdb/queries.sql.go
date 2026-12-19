@@ -104,7 +104,7 @@ func (q *Queries) ListCategories(ctx context.Context, branchID *uuid.UUID) ([]Li
 
 const listItems = `-- name: ListItems :many
 SELECT i.id, i.category_id, i.name, i.name_am, i.description, i.description_am, i.price_cents, i.photo, i.sold_out,
-       i.fasting, i.popular, i.option_choice
+       i.fasting, i.popular, i.option_choice, c.kind
 FROM menu_items i
 JOIN menu_categories c ON c.id = i.category_id
 JOIN menus m           ON m.id = i.menu_id
@@ -126,6 +126,7 @@ type ListItemsRow struct {
 	Fasting       bool
 	Popular       bool
 	OptionChoice  string
+	Kind          string
 }
 
 func (q *Queries) ListItems(ctx context.Context, branchID *uuid.UUID) ([]ListItemsRow, error) {
@@ -150,6 +151,7 @@ func (q *Queries) ListItems(ctx context.Context, branchID *uuid.UUID) ([]ListIte
 			&i.Fasting,
 			&i.Popular,
 			&i.OptionChoice,
+			&i.Kind,
 		); err != nil {
 			return nil, err
 		}

@@ -743,3 +743,46 @@ func TestTheSingleRowsComeBack(t *testing.T) {
 		t.Errorf("already there: %d lists at version %d, %d cursors at %d; want them unchanged", lists, version, cursors, last)
 	}
 }
+
+// The categories already there are sorted by their names, in either language;
+// a branch's copy is what the cafe's category is, whatever its own name.
+func TestCategoriesThereAreFoodOrDrinks(t *testing.T) {
+	database := dbtest.New(t)
+	seedBranches(t, database)
+	m, err := migrate.New(database.Pool(), migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	for version := int64(0); version != 46; {
+		step, ok, err := m.Down(ctx(t))
+		if err != nil || !ok {
+			t.Fatalf("down to before 46: %+v %v %v", step, ok, err)
+		}
+		version = step.Version
+	}
+	const cafe, copied = "'00000000-0000-0000-0000-0000000000e1'", "'00000000-0000-0000-0000-0000000000e2'"
+	for _, sql := range []string{
+		fmt.Sprintf(`INSERT INTO menus (id, branch_id, name) VALUES (%s, NULL, 'Cafe'), (%s, %s, 'Bole')`, cafe, copied, bole),
+		fmt.Sprintf(`INSERT INTO menu_categories (menu_id, name, name_am) VALUES
+			(%[1]s, 'Drinks', 'መጠጥ'), (%[1]s, 'Hot drinks', 'ትኩስ መጠጦች'), (%[1]s, 'Juice', 'ቀዝቃዛ መጠጦች'), (%[1]s, 'COLD DRINK', NULL),
+			(%[1]s, 'Breakfast', 'ቁርስ'), (%[1]s, 'Lunch', 'ምሳ'), (%[1]s, 'Beer', NULL)`, cafe),
+		fmt.Sprintf(`INSERT INTO menu_categories (menu_id, source_id, name) SELECT %s, id, 'Bole ' || name FROM menu_categories WHERE name = 'Juice'`, copied),
+	} {
+		if _, err := database.Exec(ctx(t), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.Up(ctx(t)); err != nil {
+		t.Fatal(err)
+	}
+	var drinks, food string
+	if err := database.QueryRow(ctx(t), `SELECT string_agg(name, ', ' ORDER BY name) FILTER (WHERE kind = 'drink'),
+		string_agg(name, ', ' ORDER BY name) FILTER (WHERE kind = 'food') FROM menu_categories`).Scan(&drinks, &food); err != nil {
+		t.Fatal(err)
+	}
+	// "Beer" says neither word: the owner says it is drinks.
+	if drinks != "Bole Juice, COLD DRINK, Drinks, Hot drinks, Juice" || food != "Beer, Breakfast, Lunch" {
+		t.Errorf("drinks: %s; food: %s", drinks, food)
+	}
+}

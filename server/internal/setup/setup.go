@@ -137,11 +137,11 @@ func Run(ctx context.Context, database *db.DB, in Input) (Result, error) {
 
 // FirstCategories are the categories a new cafe's menu starts with, empty:
 // the owner renames or removes them on the staff pages.
-var FirstCategories = []struct{ Name, NameAm string }{
-	{"Breakfast", "ቁርስ"},
-	{"Lunch", "ምሳ"},
-	{"Hot drinks", "ትኩስ መጠጦች"},
-	{"Cold drinks", "ቀዝቃዛ መጠጦች"},
+var FirstCategories = []struct{ Name, NameAm, Kind string }{
+	{"Breakfast", "ቁርስ", "food"},
+	{"Lunch", "ምሳ", "food"},
+	{"Hot drinks", "ትኩስ መጠጦች", "drink"},
+	{"Cold drinks", "ቀዝቃዛ መጠጦች", "drink"},
 }
 
 // firstMenu makes the cafe menu with its first categories. Like the cafe
@@ -155,7 +155,7 @@ func firstMenu(ctx context.Context, q *setupdb.Queries) error {
 	for i, c := range FirstCategories {
 		nameAm := c.NameAm
 		if err := q.CreateFirstCategory(ctx, setupdb.CreateFirstCategoryParams{
-			MenuID: menu, Name: c.Name, NameAm: &nameAm, SortOrder: int32(i),
+			MenuID: menu, Name: c.Name, NameAm: &nameAm, SortOrder: int32(i), Kind: c.Kind,
 		}); err != nil {
 			return err
 		}

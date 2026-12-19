@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.32.0
+  version: 0.33.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -6401,6 +6401,7 @@ paths:
             example:
               name: Juices
               name_am: ጭማቂዎች
+              kind: drink
       responses:
         "201":
           description: The cafe menu, as it is now
@@ -6417,7 +6418,7 @@ paths:
     patch:
       tags: [manage]
       operationId: renameCafeCategory
-      summary: Rename a category of the cafe menu, in every branch
+      summary: Change a category of the cafe menu, in every branch
       x-access-level: owner
       requestBody:
         required: true
@@ -12109,7 +12110,10 @@ components:
           nullable: true
         fasting:
           type: boolean
-          description: A fasting (ጾም) dish (0.27.0)
+          nullable: true
+          description: |
+            A fasting (ጾም) dish, or not (ፍስክ) (0.27.0). `null` for a drink, which is
+            neither (0.33.0)
         popular:
           type: boolean
           description: Marked Popular by the cafe (0.27.0)
@@ -14031,7 +14035,7 @@ components:
     ManageCategory:
       type: object
       additionalProperties: false
-      required: [id, name, name_am]
+      required: [id, name, name_am, kind]
       properties:
         id:
           type: string
@@ -14042,6 +14046,14 @@ components:
         name_am:
           type: string
           nullable: true
+        kind:
+          $ref: "#/components/schemas/ManageCategoryKind"
+    ManageCategoryKind:
+      type: string
+      enum: [food, drink]
+      description: |
+        Whether the category holds food or drinks (0.33.0). Fasting or not is said of food
+        only: guests see no such label on a drink, and `fasting` means nothing on it
     ManageCategoryNames:
       type: object
       additionalProperties: false
@@ -14055,6 +14067,10 @@ components:
           type: string
           nullable: true
           maxLength: 80
+        kind:
+          allOf:
+            - $ref: "#/components/schemas/ManageCategoryKind"
+          description: Left out, a new category is food, and one that is there stays as it is (0.33.0)
     ManageCategoryOrder:
       type: object
       additionalProperties: false
@@ -14158,7 +14174,7 @@ components:
           description: VAT included. With sizes, the smallest size's price is used
         fasting:
           type: boolean
-          description: Fasting food (ጾም), or not (ፍስክ)
+          description: Fasting food (ጾም), or not (ፍስክ). Means nothing in a category of drinks (0.33.0)
         tags:
           type: array
           maxItems: 8

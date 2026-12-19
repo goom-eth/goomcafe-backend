@@ -3,6 +3,7 @@ package menus_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -412,5 +413,41 @@ func TestManageShowsTheStock(t *testing.T) {
 	got := c.mustFind(c.manage(c.sara, "GET", "/branches/"+c.bole.String()+"/menu", nil, 200), "Tibs")
 	if !got.HasRecipe || got.Stock == nil || *got.Stock.Left != 3 || len(got.Short) != 1 || got.Short[0].Name != "Berbere" {
 		t.Errorf("Bole's Tibs and the stock: %+v", got)
+	}
+}
+
+// A category holds food or drinks: food unless the owner says drinks, kept by
+// a rename that does not say, and the same on every branch's copy.
+func TestACategoryHoldsFoodOrDrinks(t *testing.T) {
+	c := newCafe(t)
+	food, drinks := c.cafeMenu()
+	kinds := func(m menus.ManageMenu) string {
+		var out []string
+		for _, k := range m.Categories {
+			out = append(out, k.Name+" "+k.Kind)
+		}
+		return strings.Join(out, ", ")
+	}
+	boleMenu := "/branches/" + c.bole.String() + "/menu"
+	c.manage(c.owner, "PUT", boleMenu+"/items/"+c.mustFind(c.manage(c.owner, "GET", boleMenu, nil, 200), "Tibs").ID.String(), dish(food, "Tibs", 33000), 200)
+
+	m := c.manage(c.owner, "PATCH", "/menu/categories/"+drinks.String(), map[string]any{"name": "Drinks", "kind": "drink"}, 200)
+	if got := kinds(m); got != "Food food, Drinks drink" {
+		t.Errorf("said drinks: %s", got)
+	}
+	m = c.manage(c.owner, "PATCH", "/menu/categories/"+drinks.String(), map[string]any{"name": "Beers"}, 200)
+	if got := kinds(m); got != "Food food, Beers drink" {
+		t.Errorf("renamed: %s", got)
+	}
+	m = c.manage(c.owner, "POST", "/menu/categories", map[string]any{"name": "Juices", "kind": "drink"}, 201)
+	if got := kinds(m); got != "Food food, Beers drink, Juices drink" {
+		t.Errorf("added: %s", got)
+	}
+	const copies = `SELECT count(*) FROM menu_categories k JOIN menu_categories s ON s.id = k.source_id`
+	if all, differ := c.count(copies), c.count(copies+` WHERE k.kind <> s.kind OR k.name <> s.name`); all < 3 || differ != 0 {
+		t.Errorf("of the branches' %d copies, %d are not as the cafe's", all, differ)
+	}
+	if a := c.do(c.owner, "POST", "/manage/menu/categories", map[string]any{"name": "Cakes", "kind": "cake"}); a.status != 422 {
+		t.Errorf("a kind that is none: %d, want 422", a.status)
 	}
 }

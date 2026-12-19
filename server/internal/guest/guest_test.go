@@ -165,6 +165,9 @@ func TestTheGuestsMenu(t *testing.T) {
 		($7, $14, $15, 'Shared item', 100, NULL,     false, 0, true)`,
 		macchiato, tea, hidden, tibs, ghost, oldItem, sharedItem, menu, oldMenu, drinks, food, gone, oldCat, shared, sharedCat)
 	exec(t, database, `UPDATE menu_items SET description = 'Spiced', description_am = 'ቅመም', fasting = true, popular = true, option_choice = 'one' WHERE id = $1`, tibs)
+	// A drink says nothing of fasting, whatever is stored on it.
+	exec(t, database, `UPDATE menu_categories SET kind = 'drink' WHERE id = $1`, drinks)
+	exec(t, database, `UPDATE menu_items SET fasting = true WHERE id = $1`, tea)
 	exec(t, database, `INSERT INTO item_sizes (id, menu_id, item_id, name, price_cents, sort_order, active) VALUES
 		($1, $4, $5, 'Large', 3500, 1, true),
 		($2, $4, $5, 'Small', 2500, 0, true),
@@ -181,7 +184,7 @@ func TestTheGuestsMenu(t *testing.T) {
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatal(err)
 	}
-	am, photo, spiced, spicedAm := "ትኩስ መጠጥ", "/photos/tea.jpg", "Spiced", "ቅመም"
+	am, photo, spiced, spicedAm, fasting := "ትኩስ መጠጥ", "/photos/tea.jpg", "Spiced", "ቅመም", true
 	want := guest.Menu{
 		Categories: []guest.MenuCategory{{ID: drinks, Name: "Hot drinks", NameAm: &am}, {ID: food, Name: "Food"}},
 		Items: []guest.MenuItem{
@@ -194,12 +197,15 @@ func TestTheGuestsMenu(t *testing.T) {
 			{ID: tea, CategoryID: drinks, Name: "Tea", PriceCents: 1500, PhotoURL: &photo, SoldOut: true, Sizes: []guest.ItemSize{}, Options: []guest.Option{}, OptionChoice: "many"},
 			{
 				ID: tibs, CategoryID: food, Name: "Tibs", PriceCents: 18000, Sizes: []guest.ItemSize{}, Options: []guest.Option{},
-				Description: &spiced, DescriptionAm: &spicedAm, Fasting: true, Popular: true, OptionChoice: "one",
+				Description: &spiced, DescriptionAm: &spicedAm, Fasting: &fasting, Popular: true, OptionChoice: "one",
 			},
 		},
 	}
 	if !reflect.DeepEqual(got.Menu, want) {
 		t.Errorf("the menu:\n got %+v\nwant %+v", got.Menu, want)
+	}
+	if n := strings.Count(string(body), `"fasting":null`); n != 2 {
+		t.Errorf("%d dishes say fasting null, want the 2 drinks: %s", n, body)
 	}
 
 	// A branch whose menu is switched off shows an empty menu; the table

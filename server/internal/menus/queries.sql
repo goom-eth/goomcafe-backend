@@ -212,8 +212,8 @@ RETURNING id;
 -- name: CopyNewCategories :exec
 -- Into a copy, the shared menu's categories that are switched on and that
 -- the copy does not have yet.
-INSERT INTO menu_categories (menu_id, source_id, name, name_am, sort_order)
-SELECT sqlc.arg(copy_id)::uuid, c.id, c.name, c.name_am, c.sort_order
+INSERT INTO menu_categories (menu_id, source_id, name, name_am, sort_order, kind)
+SELECT sqlc.arg(copy_id)::uuid, c.id, c.name, c.name_am, c.sort_order, c.kind
 FROM menu_categories c
 WHERE c.menu_id = sqlc.arg(shared_id)::uuid
   AND c.active
@@ -291,7 +291,7 @@ WHERE b.active
 ORDER BY b.id;
 
 -- name: ManageCategories :many
-SELECT id, source_id, name, name_am, sort_order, active
+SELECT id, source_id, name, name_am, sort_order, active, kind
 FROM menu_categories
 WHERE menu_id = $1
 ORDER BY sort_order, name, id;
@@ -301,6 +301,12 @@ ORDER BY sort_order, name, id;
 UPDATE menu_categories
 SET name = $2, name_am = $3, sort_order = $4, active = $5
 WHERE source_id = $1;
+
+-- name: SetCategoryKind :exec
+-- A cafe category, and every copy of it, holds food or drinks.
+UPDATE menu_categories
+SET kind = @kind
+WHERE (id = @id::uuid OR source_id = @id::uuid) AND kind <> @kind;
 
 -- name: CopyCategoryOf :one
 -- A menu's copy of a cafe category.
