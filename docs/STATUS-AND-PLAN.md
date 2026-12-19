@@ -49,8 +49,8 @@ accounts and look for "job failed" in the server's log: `/readyz` does not see t
 (`/` redirects to `/staff/`); guests arrive through their table's sticker, `/t/<code>`, and the
 server prints `https://goomcafe.goom.et/t/<code>` on the stickers (`GOOMCAFE_PUBLIC_URL`).
 
-**The app update is announced:** `/api/v1/app/latest` answers 1.0.3, build 4, post
-https://t.me/GoomCafe/7 (`GoomCafe-1.0.3.apk`, set 18 December). Post /6 holds the first APK,
+**The app update is announced:** `/api/v1/app/latest` answers 1.0.5, build 6, post
+https://t.me/GoomCafe/8 (`GoomCafe-1.0.5.apk`, set 19 December; before it 1.0.3, post /7). Post /6 holds the first APK,
 1.0.0+1; phones on it offer the update within 10 minutes (section 3.5).
 
 **A second, older test server exists:** `goomcafe-backend-production.up.railway.app`. It is not in
@@ -227,7 +227,7 @@ Creating a service with `railway add` links the current folder to the new servic
 | A test cafe, "Goom Test Cafe", seeded on the live database (section 1) | live database | Wiped on 18 December: the database is empty but for the keys and the bank list |
 | **One number for a table's whole visit** (contract 0.34.0, migration 00047): guests who order again keep it until the bill is settled; the next guests get the next | backend `ddae429`; website `b61515b`; app `9936d31` | Server and website deployed |
 | **A dish moved to another table keeps its own number**, and that table shows both, "Order #60, #57"; what it orders next has its own (contract 0.35.0, migration 00048) | backend `1e8ba85`; website `990d080`; app: nothing to change, a test only (`9c37641`) | Server and website deployed |
-| **APK 1.0.5+6**: the number stays in sight until the bill is settled; a bar of categories on the menu, a tap goes to one. `GoomCafe-1.0.5.apk`, SHA-256 `d81cf2ffecdd7c29be47e246eca1b237bcfe76b38e1e54de4166326da03b482c`. (1.0.4+5 was built and never posted) | app `9936d31` | Built and checked (the release key); **to post on t.me/GoomCafe**, then name the post in the `APP_*` settings (3.5) |
+| **APK 1.0.5+6**: the number stays in sight until the bill is settled; a bar of categories on the menu, a tap goes to one. `GoomCafe-1.0.5.apk`, SHA-256 `d81cf2ffecdd7c29be47e246eca1b237bcfe76b38e1e54de4166326da03b482c`. (1.0.4+5 was built and never posted) | app `9936d31` | Built and checked (the release key); **posted** on https://t.me/GoomCafe/8 and named in the `APP_*` settings (19 December) |
 | The guest's receipt and Live show the number, not the letter code | website `1f59659` | Deployed |
 | **Drinks are neither fasting nor non-fasting** (contract 0.33.0, migration 00046): a menu category holds food or drinks; guests see no label on a drink and the filter never hides one; the owner says which with Edit on a category | backend `fff3eb1`; website `39504b1` | Deployed; checked on the live menu |
 | **The guest page has no "How to pay"** and no account numbers: the waiter says how to pay | website `3e1066e` | Deployed |
