@@ -35,7 +35,7 @@ menu (72 dishes, also the cafe's menu), 26 tables with their stickers, one manag
 Its test orders and payments, and the whole "Main" branch, were wiped that day; the backup from just
 before is on the developer's machine (`goomcafe-backups`), not in the repo. Later that day every order,
 payment and stock record (ingredients and recipes too) and two switched-off waiters were cleared the
-same way, with a backup. Two bank accounts are set. The owner changes the name, calendar, phone and password
+same way, then the whole history (changes, events, daily reports); the owner had that backup deleted. Two bank accounts are set. The owner changes the name, calendar, phone and password
 on Settings; the owner's name and the VAT rate have no page yet (change them in the database).
 The stored keys and Goom Verify's bank list are kept. The test cafe was wiped before.
 
