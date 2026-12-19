@@ -26,6 +26,7 @@ type Order struct {
 	HandledRequest *uuid.UUID
 	Code           string
 	DayNumber      int32
+	Moved          bool
 }
 
 type OrderItem struct {

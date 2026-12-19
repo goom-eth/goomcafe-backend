@@ -213,7 +213,7 @@ func (s *Service) MoveItems(ctx context.Context, by, fromID, toID uuid.UUID, mov
 			}
 			n, err := q.AddMovedOrder(ctx, servicedb.AddMovedOrderParams{
 				BranchID: from.BranchID, TableID: to.ID, VisitID: target.ID, ClientID: uuid.New(),
-				SentBy: by, Now: now, HandledBy: o.HandledBy, Code: o.Code,
+				SentBy: by, Now: now, HandledBy: o.HandledBy, Code: o.Code, DayNumber: o.DayNumber,
 			})
 			if err != nil {
 				return err

@@ -2,9 +2,14 @@ package service_test
 
 import (
 	"context"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"goomcafe.et/server/internal/platform/actor"
+	"goomcafe.et/server/internal/service"
 )
 
 func (c *cafe) number(order uuid.UUID) int {
@@ -80,6 +85,81 @@ func TestATableHasOneNumberUntilItsBillIsSettled(t *testing.T) {
 	// The next guests of table 1.
 	next, _ := c.join(nil, c.sticker[1])
 	want("the next guests of table 1", c.sendOrder(next, tibs).ID, c.last())
+}
+
+// A dish moved to another table keeps its number, and the table shows both; what
+// that table orders next has the table's own (19 December 2026).
+func TestAMovedDishKeepsItsNumber(t *testing.T) {
+	c := newCafe(t)
+	c.svc.UseBills(bills{})
+	// Each a moment after what came before it.
+	send := func(p *phone) service.GuestOrder {
+		t.Helper()
+		c.clock.Advance(time.Second)
+		return c.sendOrder(p, order(line(c.tibs, 2, nil)))
+	}
+	numbersAt := func(n int) []int {
+		t.Helper()
+		var out []int
+		rows, err := c.db.Query(context.Background(), `SELECT o.day_number FROM orders o JOIN table_visits v ON v.id = o.visit_id
+			WHERE v.table_id = $1 AND v.state IN ('open', 'bill') ORDER BY o.sent_at, o.id`, c.table[n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var got int
+			if err := rows.Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, got)
+		}
+		return out
+	}
+	want := func(what string, table int, numbers ...int) {
+		t.Helper()
+		if got := numbersAt(table); !slices.Equal(got, numbers) {
+			t.Errorf("%s: table %d has %v, want %v", what, table, got, numbers)
+		}
+	}
+	confirm := func(order uuid.UUID) {
+		t.Helper()
+		c.as(c.dawit, "POST", "/orders/"+order.String()+"/confirm", map[string]any{}, 200)
+	}
+	move := func(from, to int, order uuid.UUID) {
+		t.Helper()
+		// One of its two dishes, by the manager.
+		c.clock.Advance(time.Second)
+		err := c.svc.MoveItems(actor.With(context.Background(), *c.sara), c.sara.StaffID, c.table[from], c.table[to],
+			[]service.Moved{{Order: order, Line: 0, Quantity: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	one, _ := c.join(nil, c.sticker[1])
+	two, _ := c.join(nil, c.sticker[2])
+	a, b := send(one), send(two)
+	confirm(a.ID)
+	confirm(b.ID)
+
+	move(1, 2, a.ID)
+	want("after the move", 1, 1)
+	want("after the move", 2, 2, 1)
+
+	// Both tables order again: each has its own number.
+	more, again := send(two), send(one)
+	confirm(more.ID)
+	confirm(again.ID)
+	want("table 2 orders again", 2, 2, 1, 2)
+	want("table 1 orders again", 1, 1, 1)
+
+	// To a free table: it shows the dish's, and its own guests get a new one.
+	move(1, 4, again.ID)
+	want("a free table with a dish moved to it", 4, 1)
+	four, _ := c.join(nil, c.sticker[4])
+	own := send(four)
+	confirm(own.ID)
+	want("its own guests order", 4, 1, 3)
 }
 
 // last is the newest number given today: a new table's.

@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.34.0
+  version: 0.35.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -10356,7 +10356,8 @@ components:
             ("order 57"). Since 0.34.0 every order of a table's visit has the same one, from the
             first until the bill is settled, also when the guests change tables: 1 for the
             branch's first visit of the Addis day, then 2, 3 and on, from 1 again the next day.
-            Numbers can skip. Items moved to another table have that table's number.
+            Numbers can skip. Items moved to another table keep their number, so that table shows
+            both: its own and theirs (0.35.0).
         at:
           type: string
           format: date-time
@@ -10970,7 +10971,8 @@ components:
           nullable: true
           description: |
             The number of the order's visit in its branch's day (0.31.0), for the receipt: "Order
-            57". The same for every order of the visit (0.34.0).
+            57". The same for every order of the visit (0.34.0), but for items moved to it, which
+            keep theirs (0.35.0).
             `null` until a person of staff confirms the order, as the code.
         mine:
           type: boolean
@@ -13412,7 +13414,8 @@ components:
             ("order 57"). Since 0.34.0 every order of a table's visit has the same one, from the
             first until the bill is settled, also when the guests change tables: 1 for the
             branch's first visit of the Addis day, then 2, 3 and on, from 1 again the next day.
-            Numbers can skip. Items moved to another table have that table's number.
+            Numbers can skip. Items moved to another table keep their number, so that table shows
+            both: its own and theirs (0.35.0).
         table_id: {type: string, format: uuid}
         table_name: {type: string}
         placed_at: {type: string, format: date-time}
@@ -13678,7 +13681,8 @@ components:
             ("order 57"). Since 0.34.0 every order of a table's visit has the same one, from the
             first until the bill is settled, also when the guests change tables: 1 for the
             branch's first visit of the Addis day, then 2, 3 and on, from 1 again the next day.
-            Numbers can skip. Items moved to another table have that table's number.
+            Numbers can skip. Items moved to another table keep their number, so that table shows
+            both: its own and theirs (0.35.0).
         table_id: {type: string, format: uuid}
         table_name: {type: string}
         placed_at: {type: string, format: date-time}
@@ -13820,7 +13824,8 @@ components:
             ("order 57"). Since 0.34.0 every order of a table's visit has the same one, from the
             first until the bill is settled, also when the guests change tables: 1 for the
             branch's first visit of the Addis day, then 2, 3 and on, from 1 again the next day.
-            Numbers can skip. Items moved to another table have that table's number.
+            Numbers can skip. Items moved to another table keep their number, so that table shows
+            both: its own and theirs (0.35.0).
         lines:
           type: array
           description: |
