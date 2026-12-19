@@ -55,16 +55,50 @@ func (q *Queries) CreateStaff(ctx context.Context, arg CreateStaffParams) (Creat
 	return i, err
 }
 
+const deleteStaff = `-- name: DeleteStaff :exec
+UPDATE staff
+SET deleted_at    = now(),
+    active        = false,
+    on_shift      = false,
+    token_version = token_version + 1
+WHERE id = $1
+`
+
+// Gone from every list, for good. The row stays for the orders, payments and
+// reports that name the person; their code is free again.
+func (q *Queries) DeleteStaff(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteStaff, id)
+	return err
+}
+
+const forgetPhones = `-- name: ForgetPhones :exec
+UPDATE staff_devices
+SET removed_at = coalesce(removed_at, now()), removed_by = coalesce(removed_by, $1::uuid), push_token = NULL
+WHERE staff_id = $2
+`
+
+type ForgetPhonesParams struct {
+	By      uuid.UUID
+	StaffID uuid.UUID
+}
+
+// The phones of a deleted person are signed out, and get no buzz.
+func (q *Queries) ForgetPhones(ctx context.Context, arg ForgetPhonesParams) error {
+	_, err := q.db.Exec(ctx, forgetPhones, arg.By, arg.StaffID)
+	return err
+}
+
 const getBranchState = `-- name: GetBranchState :one
 SELECT active
 FROM branches
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 FOR SHARE
 `
 
 // Whether a branch exists, and whether it is switched on. The row is
 // locked against a change until the transaction ends, so that a branch
-// cannot be switched off between the check and the move into it.
+// cannot be switched off between the check and the move into it. A deleted
+// branch is none.
 func (q *Queries) GetBranchState(ctx context.Context, id uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, getBranchState, id)
 	var active bool
@@ -75,7 +109,7 @@ func (q *Queries) GetBranchState(ctx context.Context, id uuid.UUID) (bool, error
 const getStaffForUpdate = `-- name: GetStaffForUpdate :one
 SELECT id, branch_id, role, name, login, active
 FROM staff
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE
 `
 
@@ -106,7 +140,7 @@ func (q *Queries) GetStaffForUpdate(ctx context.Context, id uuid.UUID) (GetStaff
 const listStaff = `-- name: ListStaff :many
 SELECT id, branch_id, role, name, login, active
 FROM staff
-WHERE branch_id = $1::uuid
+WHERE branch_id = $1::uuid AND deleted_at IS NULL
 ORDER BY lower(name), id
 `
 
@@ -119,7 +153,8 @@ type ListStaffRow struct {
 	Active   bool
 }
 
-// The managers and waiters of a branch, switched off or not, by name.
+// The managers and waiters of a branch, switched off or not, by name; not
+// those deleted.
 func (q *Queries) ListStaff(ctx context.Context, branchID uuid.UUID) ([]ListStaffRow, error) {
 	rows, err := q.db.Query(ctx, listStaff, branchID)
 	if err != nil {
@@ -201,6 +236,22 @@ type SetPINParams struct {
 func (q *Queries) SetPIN(ctx context.Context, arg SetPINParams) error {
 	_, err := q.db.Exec(ctx, setPIN, arg.SecretHash, arg.ID)
 	return err
+}
+
+const staffHasHistory = `-- name: StaffHasHistory :one
+SELECT (EXISTS (SELECT 1 FROM audit_log WHERE staff_id = $1::uuid)
+     OR EXISTS (SELECT 1 FROM orders WHERE sent_by = $1::uuid OR handled_by = $1::uuid)
+     OR EXISTS (SELECT 1 FROM table_visits WHERE opened_by = $1::uuid OR closed_by = $1::uuid)
+     OR EXISTS (SELECT 1 FROM requests WHERE waiter_id = $1::uuid OR ended_by = $1::uuid)
+     OR EXISTS (SELECT 1 FROM payments WHERE taken_by = $1::uuid OR moved_by = $1::uuid))::boolean AS found
+`
+
+// Whether anything names the person: something they did, or took part in.
+func (q *Queries) StaffHasHistory(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, staffHasHistory, id)
+	var found bool
+	err := row.Scan(&found)
+	return found, err
 }
 
 const updateStaff = `-- name: UpdateStaff :one

@@ -262,13 +262,14 @@ func TestBillPlease(t *testing.T) {
 	c.requestOf(c.dawit, waiting[1].ID, "handled", 409)
 }
 
-// A call needs no visit, and joins the visit that opens later.
+// A call needs no visit, and joins the visit that opens later. A manager
+// opens it here: what a waiter does at the table answers the call.
 func TestACallBeforeAnyOrder(t *testing.T) {
 	c := newCafe(t)
 	p, _ := c.join(nil, c.sticker[1])
 	call := c.tap(p, "call")
 	o := c.sendOrder(p, order(line(c.tibs, 1, nil)))
-	c.as(c.dawit, "POST", "/orders/"+o.ID.String()+"/confirm", map[string]any{}, 200)
+	c.as(c.sara, "POST", "/orders/"+o.ID.String()+"/confirm", map[string]any{}, 200)
 	now := c.tableNow(c.dawit, 1)
 	if len(now.Requests) != 1 || now.Requests[0].ID != call.ID || now.Requests[0].VisitID == nil || *now.Requests[0].VisitID != now.Visit.ID {
 		t.Errorf("the call after the visit opened: %+v", now.Requests)
@@ -771,5 +772,58 @@ func TestTheWaiterAppsPaths(t *testing.T) {
 	}
 	if a := c.as(c.hana, "POST", handled, nil, 404); a.code() != service.CodeNoTable {
 		t.Errorf("another branch's alert: %s", a.body)
+	}
+}
+
+// A call is over once the waiter says so, the first as the third, or does
+// something at the table; "bill please" ends with the bill (19 December 2026).
+func TestACallThatIsAnswered(t *testing.T) {
+	c := newCafe(t)
+	c.svc.UseBills(bills{})
+	want := func(what string, kinds ...string) {
+		t.Helper()
+		got := []string{}
+		for _, r := range c.tableNow(c.sara, 1).Requests {
+			got = append(got, r.Kind)
+		}
+		if !reflect.DeepEqual(got, append([]string{}, kinds...)) {
+			t.Errorf("%s: the table has %v, want %v", what, got, kinds)
+		}
+	}
+	p, _ := c.join(nil, c.sticker[1])
+	o := c.sendOrder(p, order(line(c.tibs, 1, nil)))
+
+	// "I handled it" on a first call. The order still waits.
+	c.clock.Advance(time.Second)
+	c.tap(p, "call")
+	want("called", "order", "call")
+	before := c.lastEvent()
+	c.as(c.dawit, "POST", "/alerts/"+c.table[1].String()+"/handled", nil, 204)
+	want("handled", "order")
+	if got := kinds(c.eventsAfter(before)); !reflect.DeepEqual(got, []string{"request.ended"}) {
+		t.Errorf("the events: %v", got)
+	}
+
+	// Called again; confirming the order answers it.
+	c.clock.Advance(3 * time.Minute)
+	c.tap(p, "call")
+	c.as(c.dawit, "POST", "/orders/"+o.ID.String()+"/confirm", map[string]any{}, 200)
+	want("confirmed")
+
+	// Called, with the bill asked for: adding a dish answers the call only.
+	c.clock.Advance(3 * time.Minute)
+	c.tap(p, "call")
+	c.clock.Advance(time.Second)
+	c.tap(p, "bill")
+	c.as(c.sara, "POST", "/tables/"+c.table[1].String()+"/orders", order(line(c.tibs, 1, nil)), 201)
+	want("a manager adds a dish", "call", "bill")
+	c.as(c.dawit, "POST", "/tables/"+c.table[1].String()+"/orders", order(line(c.tibs, 1, nil)), 201)
+	want("the waiter adds a dish", "bill")
+
+	var by string
+	var n int
+	if err := c.db.QueryRow(context.Background(), `SELECT count(*), min(ended_by::text) FROM requests
+		WHERE kind = 'call' AND end_reason = 'handled'`).Scan(&n, &by); err != nil || n != 3 || by != c.dawit.StaffID.String() {
+		t.Errorf("%d calls handled, by %s (%v)", n, by, err)
 	}
 }

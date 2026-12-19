@@ -34,7 +34,7 @@ func picture(t *testing.T) []byte {
 func (w *world) send(store *photos.Store, who *actor.Actor, method, path string, body []byte) answer {
 	w.t.Helper()
 	root := httpx.NewRouter()
-	cafe.RegisterWith(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), w.db, audit.New(nil), nil, store)
+	cafe.RegisterWith(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), w.db, audit.New(nil), nil, store, nil)
 	req := httptest.NewRequest(method, "/api/v1"+path, bytes.NewReader(body))
 	if body != nil {
 		req.Header.Set("Content-Type", "image/png")

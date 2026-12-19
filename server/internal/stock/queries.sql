@@ -239,13 +239,13 @@ WHERE branch_id = $1 AND active AND recorded;
 
 -- name: CafeIngredients :many
 -- The cafe's ingredients switched on, by name.
-SELECT id, name, name_am, unit, kind
+SELECT id, name, name_am, unit, kind, unit_name, unit_name_am, packs
 FROM cafe_ingredients
 WHERE active
 ORDER BY lower(name), id;
 
 -- name: CafeIngredientForUpdate :one
-SELECT id, name, name_am, unit, kind, active
+SELECT id, name, name_am, unit, kind, active, unit_name, unit_name_am, packs
 FROM cafe_ingredients
 WHERE id = $1
 FOR UPDATE;
@@ -257,12 +257,13 @@ FROM cafe_ingredients
 WHERE active AND lower(name) = lower(@name::text);
 
 -- name: CreateCafeIngredient :one
-INSERT INTO cafe_ingredients (name, name_am, unit, kind)
-VALUES (@name, sqlc.narg(name_am), @unit, @kind)
+INSERT INTO cafe_ingredients (name, name_am, unit, kind, unit_name, unit_name_am, packs)
+VALUES (@name, sqlc.narg(name_am), @unit, @kind, sqlc.narg(unit_name), sqlc.narg(unit_name_am), @packs)
 RETURNING id;
 
 -- name: UpdateCafeIngredient :exec
-UPDATE cafe_ingredients SET name = @name, name_am = sqlc.narg(name_am), unit = @unit
+UPDATE cafe_ingredients SET name = @name, name_am = sqlc.narg(name_am), unit = @unit,
+    unit_name = sqlc.narg(unit_name), unit_name_am = sqlc.narg(unit_name_am), packs = @packs
 WHERE id = @id;
 
 -- name: CafeIngredientUsed :one
@@ -405,6 +406,7 @@ SELECT DISTINCT item_id FROM cafe_recipe_lines WHERE item_id = ANY(@item_ids::uu
 -- was used (orders and by hand) in [use_from, use_to], and when its first
 -- movement was.
 SELECT c.id, c.name, coalesce(c.name_am, '')::text AS name_am, c.unit, c.kind,
+       c.unit_name, c.unit_name_am, c.packs,
        coalesce(g.stock, 0)::bigint AS stock, coalesce(g.recorded, false)::boolean AS recorded,
        coalesce(g.warn_at, 0)::bigint AS warn_at,
        coalesce((SELECT -sum(m.amount) FROM stock_movements m

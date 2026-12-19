@@ -1943,6 +1943,53 @@ func TestSettingUpACafe(t *testing.T) {
 		t.Errorf("calls from outside Bole left %d audit entries", after-seqBefore)
 	}
 
+	// --- Deleted for good, the history stays (0.36.0) -----------------------
+	// Dawit has served guests: switched off first. Then nobody lists him, and
+	// what he did is still told under his name.
+	if a := api.ok(sara, "DELETE", "/staff/"+dawit, nil, 409); !strings.Contains(string(a.body), "switch_off_first") {
+		t.Errorf("deleting a waiter at work: %s", a.body)
+	}
+	api.ok(sara, "PATCH", "/staff/"+dawit, map[string]any{"active": false}, 200)
+	api.ok(sara, "DELETE", "/staff/"+dawit, nil, 204)
+	if a := api.ok(sara, "GET", "/branches/"+bole+"/staff", nil, 200); strings.Contains(string(a.body), dawit) {
+		t.Errorf("Dawit is still listed: %s", a.body)
+	}
+	var his int
+	if err := api.db.QueryRow(context.Background(), `SELECT count(*) FROM orders o JOIN staff s ON s.id = o.handled_by WHERE s.id = $1 AND s.name <> ''`, dawit).Scan(&his); err != nil || his == 0 {
+		t.Errorf("%d orders still name Dawit (%v)", his, err)
+	}
+	// Bole, once its guests have gone: its orders stay in the owner's lists.
+	countOf := func(path string) int {
+		var page struct {
+			Count int `json:"count"`
+		}
+		api.ok(owner, "GET", path, nil, 200).decode(&page)
+		return page.Count
+	}
+	kept := countOf("/manage/orders")
+	if _, err := api.db.Exec(context.Background(), `UPDATE table_visits SET state = 'closed_unpaid', closed_at = now() WHERE state IN ('open', 'bill')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.db.Exec(context.Background(), `UPDATE orders SET state = 'refused', handled_at = now(), handled_by = $1 WHERE state = 'waiting'`, saraID); err != nil {
+		t.Fatal(err)
+	}
+	api.ok(owner, "POST", "/branches/"+bole+"/delete", map[string]any{"password": "not the password"}, 400)
+	api.ok(owner, "PATCH", "/branches/"+bole, map[string]any{"active": false}, 200)
+	api.ok(owner, "POST", "/branches/"+bole+"/delete", map[string]any{"password": "ቡና is served at nine"}, 204)
+	api.ok(sara, "GET", "/me", nil, 401)
+	if a := api.ok(owner, "GET", "/branches", nil, 200); strings.Contains(string(a.body), bole) {
+		t.Errorf("Bole is still listed: %s", a.body)
+	}
+	if a := api.ok(owner, "GET", "/branches?deleted=true", nil, 200); !strings.Contains(string(a.body), bole) {
+		t.Errorf("the history has no Bole: %s", a.body)
+	}
+	if now := countOf("/manage/orders"); kept == 0 || now == 0 || now < countOf("/manage/orders?branch_id="+bole) {
+		t.Errorf("the owner's orders: %d before, %d after", kept, now)
+	}
+	if a := api.ok(owner, "GET", "/manage/night-reports", nil, 200); !strings.Contains(string(a.body), bole) {
+		t.Error("the day's reports leave Bole out")
+	}
+
 	// Whatever was done above, the orders of a visit have one number, and no
 	// two visits of a branch's day have the same, but for items moved between.
 	for what, sql := range map[string]string{

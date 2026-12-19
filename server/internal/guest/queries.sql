@@ -18,6 +18,18 @@ CROSS JOIN cafe c
 WHERE t.sticker_code = $1
   AND t.active AND a.active AND b.active;
 
+-- name: GetBranch :one
+-- A branch whose menu anybody may read: one that is switched on.
+SELECT c.name      AS cafe_name,
+       c.languages AS cafe_languages,
+       c.logo      AS cafe_logo,
+       b.name      AS branch_name,
+       b.name_am   AS branch_name_am,
+       b.cover     AS branch_cover
+FROM branches b
+CROSS JOIN cafe c
+WHERE b.id = $1 AND b.active;
+
 -- The guest's menu is the branch's menu that is switched on, and on it only
 -- what is switched on: a category switched off hides its items. An item
 -- sold out is shown, marked.

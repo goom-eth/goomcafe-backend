@@ -275,6 +275,15 @@ func (p *Payments) take(ctx context.Context, tx db.Tx, pe payee, pay paymentsdb.
 			return row, nil, err
 		}
 		made = append(made, settled...)
+		return row, made, nil
+	}
+	// Paid in part: the waiter was at the tables all the same.
+	for _, v := range pe.visits {
+		calls, err := p.service.Answered(ctx, tx, v.TableID)
+		if err != nil {
+			return row, nil, err
+		}
+		made = append(made, calls...)
 	}
 	return row, made, nil
 }

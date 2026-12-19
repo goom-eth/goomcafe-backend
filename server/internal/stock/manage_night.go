@@ -23,6 +23,10 @@ type NightIngredient struct {
 	NameAm       string    `json:"name_am"`
 	Unit         string    `json:"unit"`
 	Kind         string    `json:"kind"`
+	// Its own measures, as ManageIngredient has them.
+	UnitName   *string `json:"unit_name"`
+	UnitNameAm *string `json:"unit_name_am"`
+	Packs      []Pack  `json:"packs"`
 }
 
 // NightMissing is a count that found less than there should have been.
@@ -120,7 +124,12 @@ func (s *Stock) NightStockOf(ctx context.Context, tx db.Tx, branch uuid.UUID, fr
 		if r.NameAm != nil {
 			nameAm = *r.NameAm
 		}
-		names[r.ID] = NightIngredient{IngredientID: r.ID, Name: r.Name, NameAm: nameAm, Unit: r.Unit, Kind: r.Kind}
+		packs, err := packsOf(r.Packs)
+		if err != nil {
+			return out, err
+		}
+		names[r.ID] = NightIngredient{IngredientID: r.ID, Name: r.Name, NameAm: nameAm, Unit: r.Unit, Kind: r.Kind,
+			UnitName: r.UnitName, UnitNameAm: r.UnitNameAm, Packs: packs}
 	}
 	if out.Counted, err = q.NightCounted(ctx, stockdb.NightCountedParams{BranchID: branch, FromAt: from, ToAt: until}); err != nil {
 		return out, err

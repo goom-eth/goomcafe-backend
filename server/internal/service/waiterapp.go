@@ -19,7 +19,7 @@ import (
 //
 //	POST   /api/v1/my-tables/{table_id}           staff  help at a table, for the rest of the shift
 //	DELETE /api/v1/my-tables/{table_id}           staff  stop helping there
-//	POST   /api/v1/alerts/{table_id}/handled      staff  "I handled it": the table's third call ends for everyone
+//	POST   /api/v1/alerts/{table_id}/handled      staff  "I handled it": the table's call ends for everyone, the first or the third
 
 // The waiter app's codes, in its contract.
 const (
@@ -89,9 +89,10 @@ func (s *Service) removeMyTable(w http.ResponseWriter, r *http.Request) error {
 	return httpx.NoContent(w)
 }
 
-// alertHandled is "I handled it" on a third call: the table's requests in
-// alert end for everyone, by the caller. An order's request stays open
-// while its order waits: only its alert ends.
+// alertHandled is "I handled it": the table's call ends for everyone, by the
+// caller, whether it is the first or the third; so does everything else of
+// the table in alert. An order's request stays open while its order waits:
+// only its alert ends.
 func (s *Service) alertHandled(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	a := actor.Must(ctx)
@@ -125,7 +126,11 @@ func (s *Service) alertHandled(w http.ResponseWriter, r *http.Request) error {
 			}
 			list = append(list, e)
 		}
-		return s.record(ctx, tx, list...)
+		calls, err := s.endCalls(ctx, q, table.ID, a.StaffID)
+		if err != nil {
+			return err
+		}
+		return s.record(ctx, tx, append(list, calls...)...)
 	})
 	if err != nil {
 		return appTable(err)

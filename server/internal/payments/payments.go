@@ -137,6 +137,9 @@ const (
 type Service interface {
 	// Audience is who is told of a change of the visit at the table.
 	Audience(ctx context.Context, tx db.Tx, table, visit uuid.UUID) (events.Audience, error)
+	// Answered ends the calls of a table where a waiter took a payment, and
+	// returns their events.
+	Answered(ctx context.Context, tx db.Tx, table uuid.UUID) ([]events.Event, error)
 	// Settle closes a visit that owes nothing, paid by by, and returns its
 	// events, for the caller to record last.
 	Settle(ctx context.Context, tx db.Tx, visit, by uuid.UUID) ([]events.Event, error)

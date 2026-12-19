@@ -374,6 +374,33 @@ func (s *Service) handled(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, http.StatusOK, out)
 }
 
+// endCalls ends the table's open calls, handled by by, and returns their
+// events for the caller to record last. The table's lock is held.
+func (s *Service) endCalls(ctx context.Context, q *servicedb.Queries, table, by uuid.UUID) ([]events.Event, error) {
+	ended, err := q.EndCalls(ctx, servicedb.EndCallsParams{Now: s.now(), EndedBy: by, TableID: table})
+	if err != nil {
+		return nil, err
+	}
+	list := make([]events.Event, len(ended))
+	for i, req := range ended {
+		if list[i], err = s.requestEvent(ctx, q, eventRequestEnded, req); err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
+}
+
+// answered ends the table's open calls when a waiter does something at it:
+// confirms or adds an order, or takes a payment (19 December 2026). What a
+// manager does from the staff pages answers nobody at the table.
+func (s *Service) answered(ctx context.Context, q *servicedb.Queries, table uuid.UUID) ([]events.Event, error) {
+	a, ok := actor.From(ctx)
+	if !ok || a.Role != actor.RoleWaiter {
+		return nil, nil
+	}
+	return s.endCalls(ctx, q, table, a.StaffID)
+}
+
 // clear is a manager clearing a request from the branch's page. An order's
 // request stays open while its order waits: only its alert ends.
 func (s *Service) clear(w http.ResponseWriter, r *http.Request) error {

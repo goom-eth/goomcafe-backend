@@ -5,6 +5,7 @@
 //	PATCH /api/v1/staff/{staff_id}            manager  rename, switch off or on
 //	PUT  /api/v1/staff/{staff_id}/pin         manager  give a new PIN
 //	POST /api/v1/staff/{staff_id}/move        manager  move to another branch
+//	DELETE /api/v1/staff/{staff_id}           manager  delete, once switched off
 //
 // Who may do what (decisions, sections 3 and 11):
 //
@@ -18,6 +19,10 @@
 // the person holds, at once: they raise the token version that the login
 // check compares (internal/auth). Every change writes an audit entry in its
 // own transaction.
+//
+// A person deleted is gone from every list, for good, and their code is free.
+// The orders, payments and reports that name them stay as they are: the row
+// is kept, marked (migration 00049).
 package staff
 
 import (
@@ -44,12 +49,17 @@ import (
 // the API contract.
 const CodeLoginTaken apierr.Code = "login_taken"
 
+// CodeSwitchOffFirst refuses to delete somebody who still works here: a
+// person with any history is switched off first. It is in the API contract.
+const CodeSwitchOffFirst apierr.Code = "switch_off_first"
+
 // The audit actions of this package, as the contract lists them.
 const (
 	actionCreated  = "staff.created"
 	actionUpdated  = "staff.updated"
 	actionPINReset = "staff.pin_reset"
 	actionMoved    = "staff.moved"
+	actionDeleted  = "staff.deleted"
 	thingStaff     = "staff"
 )
 
@@ -73,6 +83,7 @@ func Register(api *access.Router, database *db.DB, log *audit.Log, shifts Shifts
 	api.Patch(access.Manager, "/staff/{staff_id}", h.update)
 	api.Put(access.Manager, "/staff/{staff_id}/pin", h.resetPIN)
 	api.Post(access.Manager, "/staff/{staff_id}/move", h.move)
+	api.Delete(access.Manager, "/staff/{staff_id}", h.remove)
 }
 
 type handlers struct {
@@ -460,6 +471,46 @@ func (h *handlers) move(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return httpx.JSON(w, http.StatusOK, staffOf(moved))
+}
+
+// remove deletes a person who is switched off, or who never did anything
+// here (added by mistake).
+func (h *handlers) remove(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	err := h.db.InTx(ctx, func(tx db.Tx) error {
+		q := staffdb.New(tx)
+		person, err := target(ctx, q, r)
+		if err != nil {
+			return err
+		}
+		if person.Active {
+			found, err := q.StaffHasHistory(ctx, person.ID)
+			if err != nil {
+				return err
+			}
+			if found {
+				return apierr.Conflict(CodeSwitchOffFirst, "Switch them off first: they have worked here.")
+			}
+		}
+		if err := q.DeleteStaff(ctx, person.ID); err != nil {
+			return err
+		}
+		if err := q.ForgetPhones(ctx, staffdb.ForgetPhonesParams{By: actor.Must(ctx).StaffID, StaffID: person.ID}); err != nil {
+			return err
+		}
+		err = h.audit.Record(ctx, tx, audit.Entry{
+			Action: actionDeleted, ThingType: thingStaff, ThingID: person.ID, BranchID: *person.BranchID,
+			Details: audit.Details{}.Change("name", person.Name, nil).Change("role", person.Role, nil),
+		})
+		if err != nil {
+			return err
+		}
+		return h.shifts.TakeStaffOff(ctx, tx, person.ID)
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.NoContent(w)
 }
 
 func badBranch(code, message string) error {

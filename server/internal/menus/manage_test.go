@@ -127,18 +127,35 @@ func TestTheCafeMenu(t *testing.T) {
 	c.must(c.owner, "POST", "/manage/menu/items", body, 201).decode(&added)
 	firfir := c.mustFind(added.ManageMenu, "Firfir")
 	if firfir.ID != added.AddedID || firfir.Source != "shared" || *firfir.Description != "With injera" ||
-		!slices.Equal(firfir.Tags, []string{"spicy", "vegan"}) || !firfir.Fasting || !firfir.Popular ||
+		!slices.Equal(firfir.Tags, []string{"spicy", "vegan"}) || firfir.Fasting == nil || !*firfir.Fasting || !firfir.Popular ||
 		firfir.OptionChoice != "one" || len(firfir.Sizes) != 2 || firfir.Sizes[1].Name != "Full" ||
 		len(firfir.Options) != 1 || firfir.Options[0].ExtraPriceCents != 500 {
 		t.Errorf("the new dish: %+v", firfir)
 	}
+
+	// Injera is neither fasting nor not: it need not be said (19 December 2026).
+	injera := dish(food, "Injera", 1000)
+	delete(injera, "fasting")
+	var extra menus.ManageMenuAdded
+	c.must(c.owner, "POST", "/manage/menu/items", injera, 201).decode(&extra)
+	if got := c.mustFind(extra.ManageMenu, "Injera"); got.Fasting != nil {
+		t.Errorf("injera says fasting %v", *got.Fasting)
+	}
+	said := c.manage(c.owner, "PUT", "/menu/items/"+extra.AddedID.String(), with(injera, map[string]any{"fasting": true}), 200)
+	if got := c.mustFind(said, "Injera"); got.Fasting == nil || !*got.Fasting {
+		t.Errorf("injera said to be fasting: %v", got.Fasting)
+	}
+	unsaid := c.manage(c.owner, "PUT", "/menu/items/"+extra.AddedID.String(), with(injera, map[string]any{"fasting": nil}), 200)
+	if got := c.mustFind(unsaid, "Injera"); got.Fasting != nil {
+		t.Errorf("taken back, injera says fasting %v", *got.Fasting)
+	}
+	c.must(c.owner, "DELETE", "/manage/menu/items/"+extra.AddedID.String(), nil, 200)
 
 	// Wrong bodies.
 	for _, tc := range []struct {
 		body  map[string]any
 		field string
 	}{
-		{with(dish(food, "X", 100), map[string]any{"fasting": nil}), "fasting"},
 		{with(dish(food, "X", 100), map[string]any{"tags": []string{"tasty"}}), "tags"},
 		{with(dish(food, "X", 100), map[string]any{"tags": []string{"vegan", "vegan"}}), "tags"},
 		{with(dish(food, "X", 100), map[string]any{"option_choice": "some"}), "option_choice"},

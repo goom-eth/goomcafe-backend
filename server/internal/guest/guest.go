@@ -1,6 +1,7 @@
 // Package guest is what a guest's phone reads, with no login.
 //
-//	GET /api/v1/guest/tables/{sticker_code}   public   the table a sticker opens, and its menu
+//	GET /api/v1/guest/tables/{sticker_code}        public   the table a sticker opens, and its menu
+//	GET /api/v1/guest/branches/{branch_id}/menu    public   a branch's menu, to read: no table, no ordering
 //
 // A code that was replaced, a table, an area or a branch that is switched
 // off, and a code that never existed all answer not_found, in the same
@@ -38,6 +39,7 @@ const (
 func Register(api *access.Router, database *db.DB) {
 	h := &handlers{db: database}
 	api.Get(access.Public, "/guest/tables/{sticker_code}", h.table)
+	api.Get(access.Public, "/guest/branches/{branch_id}/menu", h.branchMenu)
 }
 
 type handlers struct {
@@ -53,6 +55,14 @@ type Table struct {
 	Branch Branch    `json:"branch"`
 	Table  TableInfo `json:"table"`
 	Menu   Menu      `json:"menu"`
+}
+
+// BranchMenu matches the GuestBranchMenu schema: a menu to read, with no
+// table.
+type BranchMenu struct {
+	Cafe   Cafe   `json:"cafe"`
+	Branch Branch `json:"branch"`
+	Menu   Menu   `json:"menu"`
 }
 
 // Cafe matches the GuestCafe schema.
@@ -103,7 +113,8 @@ type MenuItem struct {
 	PriceCents    int64     `json:"price_cents"`
 	PhotoURL      *string   `json:"photo_url"`
 	SoldOut       bool      `json:"sold_out"`
-	// Fasting is null on a drink, which is neither.
+	// Fasting is null on a drink, which is neither, and on a dish that does
+	// not say.
 	Fasting      *bool      `json:"fasting"`
 	Popular      bool       `json:"popular"`
 	Sizes        []ItemSize `json:"sizes"`
@@ -166,6 +177,42 @@ func (h *handlers) table(w http.ResponseWriter, r *http.Request) error {
 	return httpx.JSON(w, http.StatusOK, answer)
 }
 
+// branchMenu answers with a branch's menu as its guests see it, to read only:
+// "See what guests see" on the staff pages, or a link the cafe shares. It
+// opens no table, so nothing can be ordered from it.
+func (h *handlers) branchMenu(w http.ResponseWriter, r *http.Request) error {
+	id, err := access.PathID(r, "branch_id")
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	var answer BranchMenu
+	err = h.db.InSnapshot(ctx, func(tx db.Tx) error {
+		q := guestdb.New(tx)
+		row, err := q.GetBranch(ctx, id)
+		if db.IsNoRows(err) {
+			return apierr.NotFound("There is no such branch.")
+		}
+		if err != nil {
+			return err
+		}
+		menu, err := readMenu(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		answer = BranchMenu{
+			Cafe:   Cafe{Name: row.CafeName, Languages: row.CafeLanguages, LogoURL: photoURL(row.CafeLogo)},
+			Branch: Branch{Name: row.BranchName, NameAm: row.BranchNameAm, CoverURL: photoURL(row.BranchCover)},
+			Menu:   menu,
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, answer)
+}
+
 // readMenu reads what a guest sees of the branch's menu.
 func readMenu(ctx context.Context, q *guestdb.Queries, branch uuid.UUID) (Menu, error) {
 	cats, err := q.ListCategories(ctx, &branch)
@@ -204,7 +251,7 @@ func readMenu(ctx context.Context, q *guestdb.Queries, branch uuid.UUID) (Menu, 
 			Sizes: sizesOf[i.ID], Options: optionsOf[i.ID], OptionChoice: i.OptionChoice,
 		}
 		if i.Kind != "drink" {
-			item.Fasting = &i.Fasting
+			item.Fasting = i.Fasting
 		}
 		if item.Sizes == nil {
 			item.Sizes = []ItemSize{}

@@ -215,3 +215,52 @@ func TestTheGuestsMenu(t *testing.T) {
 		t.Errorf("no menu switched on: %d %s", status, body)
 	}
 }
+
+// A branch's menu to read, with no table ("See what guests see").
+func TestABranchsMenuToRead(t *testing.T) {
+	database := newCafe(t)
+	ask := func(path string) (int, []byte) {
+		root := httpx.NewRouter()
+		guest.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(nil)), database)
+		rr := httptest.NewRecorder()
+		root.ServeHTTP(rr, httptest.NewRequest("GET", "/api/v1/guest/branches/"+path+"/menu", nil))
+		return rr.Code, rr.Body.Bytes()
+	}
+	var bole uuid.UUID
+	if err := database.QueryRow(context.Background(), `SELECT id FROM branches`).Scan(&bole); err != nil {
+		t.Fatal(err)
+	}
+	menu, food := uuid.New(), uuid.New()
+	exec(t, database, `INSERT INTO menus (id, branch_id, name) VALUES ($1, $2, 'Bole menu')`, menu, bole)
+	exec(t, database, `INSERT INTO menu_categories (id, menu_id, name) VALUES ($1, $2, 'Food')`, food, menu)
+	exec(t, database, `INSERT INTO menu_items (menu_id, category_id, name, price_cents, fasting) VALUES
+		($1, $2, 'Shiro', 9000, true), ($1, $2, 'Injera', 1000, NULL)`, menu, food)
+
+	status, body := ask(bole.String())
+	var got guest.BranchMenu
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&got); status != 200 || err != nil {
+		t.Fatalf("%d %v: %s", status, err, body)
+	}
+	if got.Cafe.Name != "Entoto Cafe" || got.Branch.Name != "Bole" || len(got.Menu.Categories) != 1 || len(got.Menu.Items) != 2 {
+		t.Errorf("the menu: %s", body)
+	}
+	// Injera says nothing of fasting; Shiro does.
+	if i := got.Menu.Items; i[0].Name != "Injera" || i[0].Fasting != nil || i[1].Fasting == nil || !*i[1].Fasting {
+		t.Errorf("fasting: %s", body)
+	}
+	// The same menu as a table's.
+	_, sticker := open(t, database, sevenCode)
+	var table guest.Table
+	if err := json.Unmarshal(sticker, &table); err != nil || !reflect.DeepEqual(table.Menu, got.Menu) {
+		t.Errorf("a table shows another menu (%v): %s", err, sticker)
+	}
+
+	exec(t, database, `UPDATE branches SET active = false`)
+	for _, path := range []string{bole.String(), uuid.NewString(), "bole"} {
+		if status, body := ask(path); status != 404 {
+			t.Errorf("%s: %d %s", path, status, body)
+		}
+	}
+}

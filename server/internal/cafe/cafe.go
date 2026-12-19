@@ -25,6 +25,7 @@ package cafe
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/google/uuid"
 
@@ -40,11 +41,20 @@ import (
 // is in the API contract.
 const CodeNameTaken apierr.Code = "name_taken"
 
+// Why a branch is not deleted. They are in the API contract.
+const (
+	// CodeSwitchOffFirst is a branch with a history that is still switched on.
+	CodeSwitchOffFirst apierr.Code = "switch_off_first"
+	// CodeBranchBusy is a branch with an open bill, or an order that waits.
+	CodeBranchBusy apierr.Code = "branch_busy"
+)
+
 // The audit actions of this package, as the contract lists them.
 const (
 	actionCafeUpdated   = "cafe.updated"
 	actionBranchCreated = "branch.created"
 	actionBranchUpdated = "branch.updated"
+	actionBranchDeleted = "branch.deleted"
 	actionClosingTime   = "branch.closing_time_set"
 	thingBranch         = "branch"
 )
@@ -53,16 +63,21 @@ const (
 // adds it: app gives it the cafe menu's copy (package menus).
 type NewBranch func(ctx context.Context, tx db.Tx, branch uuid.UUID) error
 
+// Confirm checks the password of the owner who makes the request, for what
+// cannot be undone (package auth).
+type Confirm func(r *http.Request, password string) error
+
 // Register adds the cafe's routes.
 func Register(api *access.Router, database *db.DB, log *audit.Log) {
-	RegisterWith(api, database, log, nil, nil)
+	RegisterWith(api, database, log, nil, nil, nil)
 }
 
 // RegisterWith adds the cafe's routes; a new branch is also given what
 // newBranch gives, when it is not nil. The logo and the covers are kept in
-// store; without one they cannot be set.
-func RegisterWith(api *access.Router, database *db.DB, log *audit.Log, newBranch NewBranch, store *photos.Store) {
-	h := &handlers{db: database, q: cafedb.New(database), audit: log, newBranch: newBranch, photos: store}
+// store; without one they cannot be set. Without confirm, no branch can be
+// deleted.
+func RegisterWith(api *access.Router, database *db.DB, log *audit.Log, newBranch NewBranch, store *photos.Store, confirm Confirm) {
+	h := &handlers{db: database, q: cafedb.New(database), audit: log, newBranch: newBranch, photos: store, confirm: confirm}
 
 	api.Get(access.Staff, "/cafe", h.getCafe)
 	api.Patch(access.Owner, "/cafe", h.updateCafe)
@@ -72,6 +87,7 @@ func RegisterWith(api *access.Router, database *db.DB, log *audit.Log, newBranch
 	api.Get(access.Staff, "/branches", h.listBranches)
 	api.Post(access.Owner, "/branches", h.createBranch)
 	api.Patch(access.Owner, "/branches/{branch_id}", h.updateBranch)
+	api.Post(access.Owner, "/branches/{branch_id}/delete", h.deleteBranch)
 	api.Put(access.Manager, "/branches/{branch_id}/closing-time", h.setClosingTime)
 	api.Put(access.Manager, "/branches/{branch_id}/cover", h.setCover)
 	api.Delete(access.Manager, "/branches/{branch_id}/cover", h.removeCover)
@@ -84,4 +100,5 @@ type handlers struct {
 	audit     *audit.Log
 	newBranch NewBranch
 	photos    *photos.Store
+	confirm   Confirm
 }

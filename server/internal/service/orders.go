@@ -407,6 +407,11 @@ func (s *Service) takeOrder(ctx context.Context, by, tableID, client uuid.UUID, 
 			list = append(list, events.Event{Kind: eventVisitOpened, BranchID: table.BranchID, TableID: table.ID, VisitID: visit.ID, To: to})
 		}
 		list = append(list, events.Event{Kind: eventOrderAdded, BranchID: table.BranchID, TableID: table.ID, VisitID: visit.ID, OrderID: order.ID, To: to})
+		calls, err := s.answered(ctx, q, table.ID)
+		if err != nil {
+			return err
+		}
+		list = append(list, calls...)
 		// The stock first: it records its own event, and an event is the
 		// last step.
 		if err := s.stock.Sell(ctx, tx, lines, by, now); err != nil {
@@ -785,6 +790,11 @@ func (c *confirming) finish(ctx context.Context) error {
 	if len(marked) > 0 {
 		list = append(list, events.Event{Kind: eventMenuChanged, BranchID: table.BranchID, To: events.Audience{AllWaiters: true, AllGuests: true}})
 	}
+	calls, err := s.answered(ctx, c.q, table.ID)
+	if err != nil {
+		return err
+	}
+	list = append(list, calls...)
 	// The stock first: it records its own event, and an event is the last
 	// step.
 	if len(c.sold) > 0 {

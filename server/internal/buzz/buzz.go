@@ -7,6 +7,10 @@
 //	PUT /api/v1/me/shift        staff  "Ready for my shift", on or off
 //	PUT /api/v1/me/push-token   staff  the phone's notification token
 //
+// A buzz whose request is over (handled, confirmed, settled) is taken off the
+// phone again: the app is told "done" for the table. One that is over before
+// its turn is never sent.
+//
 // What buzzes (the contract, "Buzzes"). Buzzes.Run reads the events in
 // order, from where it stopped, and turns those that are a waiter's into
 // buzzes:
@@ -147,6 +151,9 @@ func (b *Buzzes) setShift(w http.ResponseWriter, r *http.Request) error {
 
 type pushToken struct {
 	Token string `json:"token"`
+	// Clears says that the app takes a buzz away when it is told "done"
+	// (contract 0.36.0): an older app would show it as one more buzz.
+	Clears bool `json:"clears"`
 }
 
 // setPushToken keeps the token of the login's phone. Only a waiter's login
@@ -173,7 +180,7 @@ func (b *Buzzes) setPushToken(w http.ResponseWriter, r *http.Request) error {
 	}
 	err := b.db.InTx(ctx, func(tx db.Tx) error {
 		q := buzzdb.New(tx)
-		n, err := q.SetPushToken(ctx, buzzdb.SetPushTokenParams{Token: body.Token, DeviceID: a.DeviceID, StaffID: a.StaffID})
+		n, err := q.SetPushToken(ctx, buzzdb.SetPushTokenParams{Token: body.Token, Clears: body.Clears, DeviceID: a.DeviceID, StaffID: a.StaffID})
 		if err != nil {
 			return err
 		}

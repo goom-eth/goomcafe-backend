@@ -154,7 +154,8 @@ type ManageCategory struct {
 	ID     uuid.UUID `json:"id"`
 	Name   string    `json:"name"`
 	NameAm *string   `json:"name_am"`
-	// Kind is kindFood or kindDrink. Fasting means nothing for a drink.
+	// Kind is kindFood or kindDrink. Fasting means nothing for a drink, and
+	// may be left unsaid for food.
 	Kind string `json:"kind"`
 }
 
@@ -183,19 +184,20 @@ type ManageOptionShown struct {
 // ManageItemContent matches the ManageItemContent schema: a dish as a menu
 // has it.
 type ManageItemContent struct {
-	CategoryID    uuid.UUID           `json:"category_id"`
-	Name          string              `json:"name"`
-	NameAm        *string             `json:"name_am"`
-	Description   *string             `json:"description"`
-	DescriptionAm *string             `json:"description_am"`
-	PriceCents    int64               `json:"price_cents"`
-	Fasting       bool                `json:"fasting"`
-	Tags          []string            `json:"tags"`
-	Popular       bool                `json:"popular"`
-	Sizes         []ManageSizeShown   `json:"sizes"`
-	Options       []ManageOptionShown `json:"options"`
-	OptionChoice  string              `json:"option_choice"`
-	PhotoURL      *string             `json:"photo_url"`
+	CategoryID    uuid.UUID `json:"category_id"`
+	Name          string    `json:"name"`
+	NameAm        *string   `json:"name_am"`
+	Description   *string   `json:"description"`
+	DescriptionAm *string   `json:"description_am"`
+	PriceCents    int64     `json:"price_cents"`
+	// Fasting is null when it was not said.
+	Fasting      *bool               `json:"fasting"`
+	Tags         []string            `json:"tags"`
+	Popular      bool                `json:"popular"`
+	Sizes        []ManageSizeShown   `json:"sizes"`
+	Options      []ManageOptionShown `json:"options"`
+	OptionChoice string              `json:"option_choice"`
+	PhotoURL     *string             `json:"photo_url"`
 }
 
 // ManageItem matches the ManageItem schema.
@@ -254,7 +256,7 @@ type dish struct {
 	DescriptionAm   *string
 	PriceCents      int64
 	Photo           *string
-	Fasting         bool
+	Fasting         *bool
 	Tags            []string
 	Popular         bool
 	OptionChoice    string

@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Goom Cafe API
-  version: 0.35.0
+  version: 0.36.0
   description: |
     The API between the Goom Cafe core (Go) and its screens: the waiter app, the staff
     pages and the guest page.
@@ -27,7 +27,9 @@ info:
       it is. `null` is accepted only where a field says so, and clears it.
     - **Things are switched off, not deleted** (`active: false`), so that orders, payments
       and the log can still point at them. `DELETE` exists only for a phone, a photo, and
-      a waiter's help at a table.
+      a waiter's help at a table; and, since 0.36.0, for a person (`DELETE
+      /staff/{staff_id}`) and a branch (`POST /branches/{branch_id}/delete`), who leave every
+      list for good while their orders, payments and reports stay, under their name.
     - **Lists are whole.** Four lists are long enough to need pages: the audit log (and the
       staff pages' telling of it, `GET /manage/audit-log`), an ingredient's stock movements
       and the staff pages' orders (`GET /manage/orders`).
@@ -311,6 +313,13 @@ info:
       other than `changed`), `table_id`, `table_name` ("T7"), `count` (how many buzzes
       the minute's one stands for; the rest are of the last), and `text` (the English
       text above). An event no longer kept sends a notification with the text alone.
+    - **A buzz goes away when it is done** (0.36.0). An app that gave its token with `clears`
+      gets, after the minute's wait, one message for each table (`count` 1; `quiet` "1" on
+      every one but the first, which makes the sound); it shows one buzz a table, the last.
+      When what it was about is over (the call handled, the order confirmed, the bill
+      settled), it gets `kind` `done` with `table_id` and `table_name`: the table's buzz
+      goes, or shows `left`, the `kind` of what still waits there. A buzz that is over
+      before its turn is never sent.
     - **Decided (point 16):** whether a waiter with the app open is buzzed: the buzz is always sent, and the app hides it when it is on
       screen.
 
@@ -931,6 +940,16 @@ paths:
       description: |
         The owner gets every branch, switched off or not, ordered by name. A manager or a
         waiter gets one: their own.
+
+        A deleted branch is not in the list. The owner asks for those too with
+        `?deleted=true` (0.36.0): old orders and reports name them.
+      parameters:
+        - name: deleted
+          in: query
+          required: false
+          description: "`true` lists the deleted branches too, for the owner (0.36.0)"
+          schema:
+            type: boolean
       responses:
         "200":
           description: The branches
@@ -947,6 +966,7 @@ paths:
                     active: true
                     cover_url: /photos/2qkzv6f4xjw3r7cyb5ntmh2pda.webp
                     closing_time: "23:00"
+                    deleted: false
                   - id: 7f1e3d5c-9b8a-4c6d-8e2f-1a3b5c7d9e0f
                     name: Piassa
                     name_am: null
@@ -954,6 +974,7 @@ paths:
                     active: false
                     cover_url: null
                     closing_time: "00:00"
+                    deleted: false
         default:
           $ref: "#/components/responses/Error"
     post:
@@ -1223,12 +1244,16 @@ paths:
     post:
       tags: [waiter-app]
       operationId: handleAlert
-      summary: '"I handled it": the table''s third call ends for everyone'
+      summary: '"I handled it": the table''s call ends for everyone'
       x-access-level: staff
       description: |
-        The table's calls and "bill please" in alert end, handled by the caller. An order's
-        request stays open while its order waits: only its alert ends. A table with no
-        alert changes nothing.
+        The table's call ends, handled by the caller, whether it is the first or the third
+        (the first since 0.36.0), and so does "bill please" in alert. An order's request stays
+        open while its order waits: only its alert ends. A table with no call and no alert
+        changes nothing.
+
+        A call also ends by itself when a waiter does something at the table: confirms or adds
+        an order, or takes a payment (0.36.0). "Bill please" ends when the bill is settled.
 
         Own error codes:
 
@@ -1969,6 +1994,9 @@ paths:
         after each login, and again whenever Firebase gives it a new one. Buzzes go to the
         last token given. The server passes it to the buzz relay only, and never shows it.
 
+        `clears: true` says that the app takes a buzz away when it is told `done` (0.36.0; see
+        "Buzzes"). Left out, it is not told.
+
         Until the app has Firebase, its buzzes come over the open line alone. Only a waiter
         signed in on their phone has a phone: a manager or the owner gets 403 `forbidden`.
       requestBody:
@@ -2155,6 +2183,44 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Branch"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /branches/{branch_id}/delete:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    post:
+      tags: [branches]
+      operationId: deleteBranch
+      summary: Delete a branch, for good
+      x-access-level: owner
+      description: |
+        The branch leaves every list, with its people and its own bank accounts, and its name
+        is free again (0.36.0). **Its history stays**: its orders, payments and reports, under
+        its name (`GET /branches?deleted=true`). It cannot be brought back.
+
+        The owner types their password for it. A branch that ever served a guest is switched
+        off first (`PATCH`, `active: false`). Logged as `branch.deleted`. Wrong passwords are
+        limited like wrong logins, and count with them.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 400 | `invalid_credentials` | The password is wrong |
+        | 409 | `switch_off_first` | It is switched on, and has a history |
+        | 409 | `branch_busy` | A table has an open bill, or an order that waits |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BranchDelete"
+            example:
+              password: K7MP-2QXA-9RTD-HW4N
+      responses:
+        "204":
+          description: Deleted
         default:
           $ref: "#/components/responses/Error"
 
@@ -2346,6 +2412,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Staff"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [staff]
+      operationId: deleteStaff
+      summary: Delete a person, for good
+      x-access-level: manager
+      description: |
+        The person leaves every list, is signed out, and their code is free again (0.36.0).
+        **What they did stays**: the orders, payments and reports that name them. They cannot
+        be brought back.
+
+        Somebody who ever did anything here is switched off first (`PATCH`, `active: false`);
+        one added by mistake is deleted at once. A manager deletes the waiters of their
+        branch. **Only the owner deletes a manager.** Logged as `staff.deleted`.
+
+        Own error codes:
+
+        | Status | Code | Meaning |
+        |---|---|---|
+        | 409 | `switch_off_first` | They are switched on, and have worked here |
+      responses:
+        "204":
+          description: Deleted
         default:
           $ref: "#/components/responses/Error"
 
@@ -5676,9 +5766,11 @@ paths:
         | `cafe.logo_set`, `cafe.logo_removed` | `cafe` | The cafe's logo was set or removed (0.28.0) |
         | `branch.cover_set`, `branch.cover_removed` | `branch` | A branch's cover was set or removed (0.28.0) |
         | `branch.created`, `branch.updated` | `branch` | A branch was added, changed, or switched off or on |
+        | `branch.deleted` | `branch` | The owner deleted a branch; `details` has its `name`, and the `staff` who went with it (0.36.0) |
         | `owner.password_changed`, `owner.phone_changed`, `owner.settings_updated` | `staff` | The owner changed their password, the mobile number they log in with (0.32.0; `phone` from and to), or their own settings |
         | `staff.created`, `staff.updated` | `staff` | A person was added, renamed, or switched off or on |
         | `staff.pin_reset`, `staff.moved` | `staff` | A person got a new PIN, or moved to another branch |
+        | `staff.deleted` | `staff` | A person was deleted; `details` has their `name` and `role` (0.36.0) |
         | `staff.pin_changed` | `staff` | A waiter changed their own PIN |
         | `device.joined`, `device.removed` | `device` | A waiter signed in on a new phone, or a manager signed one out |
         | `area.created`, `area.updated` | `area` | |
@@ -5881,6 +5973,31 @@ paths:
                           name: Extra injera
                           name_am: ተጨማሪ እንጀራ
                           extra_price_cents: 1000
+        default:
+          $ref: "#/components/responses/Error"
+
+  /guest/branches/{branch_id}/menu:
+    parameters:
+      - $ref: "#/components/parameters/BranchID"
+    get:
+      tags: [guest]
+      operationId: getGuestBranchMenu
+      summary: A branch's menu, to read
+      x-access-level: public
+      description: |
+        The menu as the branch's guests see it, with no table: nothing can be ordered from it
+        (0.36.0). "See what guests see" on the staff pages opens it.
+
+        It needs no login, so it is limited like a sticker. A branch that is switched off or
+        deleted answers `not_found`.
+      security: []
+      responses:
+        "200":
+          description: The branch and its menu
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GuestBranchMenu"
         default:
           $ref: "#/components/responses/Error"
 
@@ -7525,7 +7642,9 @@ paths:
         One list of ingredients for the whole cafe (0.26.0, docs/WEB-MENU-STOCK.md, stage 2),
         switched on, by name. Each branch keeps its own stock of each (`GET
         /manage/branches/{branch_id}/stock`). `unit` is what people read and type; amounts
-        everywhere are whole numbers of its base unit: g for `kg`, ml for `l`.
+        everywhere are whole numbers of its base unit: g for `kg`, ml for `l`. The cafe's own
+        measures (`unit_name`, `packs`, 0.36.0) are how people call and type it: "2 boxes and 5
+        pieces" is sent as 53.
       responses:
         "200":
           description: The ingredients
@@ -7577,7 +7696,9 @@ paths:
       description: |
         The names and the unit, all three sent (0.26.0). Every branch's row of it takes the
         names (the waiter app's lists show them). `g` and `kg`, or `ml` and `l`, swap at any
-        time; another unit only while no branch counted it and no recipe uses it. Written to
+        time; another unit only while no branch counted it and no recipe uses it. `packs` left
+        out keeps the measures; sent, the three measure fields replace them (0.36.0): a pack
+        changed later changes no stock and no record. Written to
         the audit log (`cafe_ingredient.updated`).
 
         | Status | Code | When |
@@ -8437,7 +8558,7 @@ components:
     Branch:
       type: object
       additionalProperties: false
-      required: [id, name, name_am, address, active, cover_url, closing_time]
+      required: [id, name, name_am, address, active, cover_url, closing_time, deleted]
       properties:
         id:
           type: string
@@ -8467,6 +8588,21 @@ components:
             When the branch's day ends, `HH:MM` in Addis time (0.16.0). Before `12:00` is
             the next morning. `00:00`, midnight, until a manager sets it.
           example: "23:00"
+        deleted:
+          type: boolean
+          description: |
+            Kept only for the history that names it (0.36.0): in the list only with
+            `?deleted=true`
+
+    BranchDelete:
+      type: object
+      additionalProperties: false
+      required: [password]
+      properties:
+        password:
+          type: string
+          format: password
+          description: The owner's password
 
     BranchList:
       type: object
@@ -10148,6 +10284,10 @@ components:
           type: string
           minLength: 1
           maxLength: 4096
+        clears:
+          type: boolean
+          default: false
+          description: The app takes a buzz away when it is told `done` (0.36.0)
 
     EventKind:
       type: string
@@ -10667,7 +10807,7 @@ components:
     WaiterBank:
       type: object
       additionalProperties: false
-      required: [id, name, down]
+      required: [id, name, down, ours]
       properties:
         id:
           type: string
@@ -10679,6 +10819,11 @@ components:
         down:
           type: boolean
           description: Not working now; its tile is greyed
+        ours:
+          type: boolean
+          description: |
+            The branch or the cafe has an account there (0.36.0): only those can be the bank a
+            payment went into ("Bank to bank", `into_bank`)
 
     WaiterCheckRequest:
       type: object
@@ -11987,6 +12132,18 @@ components:
 
     # --- What a guest's phone reads ------------------------------------------
 
+    GuestBranchMenu:
+      type: object
+      additionalProperties: false
+      required: [cafe, branch, menu]
+      properties:
+        cafe:
+          $ref: "#/components/schemas/GuestCafe"
+        branch:
+          $ref: "#/components/schemas/GuestBranch"
+        menu:
+          $ref: "#/components/schemas/GuestMenu"
+
     GuestTable:
       type: object
       additionalProperties: false
@@ -12118,7 +12275,8 @@ components:
           nullable: true
           description: |
             A fasting (ጾም) dish, or not (ፍስክ) (0.27.0). `null` for a drink, which is
-            neither (0.33.0)
+            neither (0.33.0), and for food that does not say, such as injera (0.36.0): no
+            label, and shown whatever the guest filters by
         popular:
           type: boolean
           description: Marked Popular by the cafe (0.27.0)
@@ -14153,7 +14311,6 @@ components:
         - category_id
         - name
         - price_cents
-        - fasting
         - sizes
         - options
         - option_choice
@@ -14185,7 +14342,10 @@ components:
           description: VAT included. With sizes, the smallest size's price is used
         fasting:
           type: boolean
-          description: Fasting food (ጾም), or not (ፍስክ). Means nothing in a category of drinks (0.33.0)
+          nullable: true
+          description: |
+            Fasting food (ጾም), or not (ፍስክ). Left out or `null`: not said, as for injera
+            (0.36.0). Means nothing in a category of drinks (0.33.0)
         tags:
           type: array
           maxItems: 8
@@ -14247,6 +14407,8 @@ components:
           format: int64
         fasting:
           type: boolean
+          nullable: true
+          description: "`null` when it was not said (0.36.0)"
         tags:
           type: array
           items:
@@ -14388,7 +14550,7 @@ components:
     ManageIngredient:
       type: object
       additionalProperties: false
-      required: [id, name, name_am, unit, kind]
+      required: [id, name, name_am, unit, kind, unit_name, unit_name_am, packs]
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
@@ -14397,6 +14559,29 @@ components:
           $ref: "#/components/schemas/ManageIngredientUnit"
         kind:
           $ref: "#/components/schemas/ManageIngredientKind"
+        unit_name:
+          type: string
+          nullable: true
+          maxLength: 30
+          description: What one of it is called instead of "piece" ("tray"); only with `piece` (0.36.0)
+        unit_name_am: {type: string, nullable: true, maxLength: 30}
+        packs:
+          type: array
+          maxItems: 5
+          description: The larger measures it comes in (0.36.0)
+          items:
+            $ref: "#/components/schemas/ManageIngredientPack"
+    ManageIngredientPack:
+      type: object
+      additionalProperties: false
+      required: [name, size]
+      description: |
+        A larger measure, and how many of the base unit it holds: a box of 24 pieces, a sack
+        of 50000 g. Each measure of an ingredient has its own name.
+      properties:
+        name: {type: string, minLength: 1, maxLength: 30}
+        name_am: {type: string, nullable: true, maxLength: 30}
+        size: {type: integer, format: int64, minimum: 2, maximum: 10000000}
     ManageIngredientUnit:
       type: string
       enum: [g, kg, ml, l, piece, bottle]
@@ -14418,6 +14603,18 @@ components:
           $ref: "#/components/schemas/ManageIngredientUnit"
         kind:
           $ref: "#/components/schemas/ManageIngredientKind"
+        unit_name:
+          type: string
+          nullable: true
+          maxLength: 30
+          description: What one of it is called instead of "piece" ("tray"); only with `piece` (0.36.0)
+        unit_name_am: {type: string, nullable: true, maxLength: 30}
+        packs:
+          type: array
+          maxItems: 5
+          description: The larger measures it comes in (0.36.0)
+          items:
+            $ref: "#/components/schemas/ManageIngredientPack"
     ManageIngredientUpdate:
       type: object
       additionalProperties: false
@@ -14427,6 +14624,18 @@ components:
         name_am: {type: string, maxLength: 100, nullable: true}
         unit:
           $ref: "#/components/schemas/ManageIngredientUnit"
+        unit_name:
+          type: string
+          nullable: true
+          maxLength: 30
+          description: What one of it is called instead of "piece" ("tray"); only with `piece` (0.36.0)
+        unit_name_am: {type: string, nullable: true, maxLength: 30}
+        packs:
+          type: array
+          maxItems: 5
+          description: The larger measures it comes in (0.36.0)
+          items:
+            $ref: "#/components/schemas/ManageIngredientPack"
     ManageIngredientUse:
       type: object
       additionalProperties: false
@@ -14716,7 +14925,7 @@ components:
     ManageNightStockItem:
       type: object
       additionalProperties: false
-      required: [ingredient_id, name, name_am, unit, kind]
+      required: [ingredient_id, name, name_am, unit, kind, unit_name, unit_name_am, packs]
       properties:
         ingredient_id: {type: string, format: uuid}
         name: {type: string}
@@ -14725,6 +14934,12 @@ components:
           $ref: "#/components/schemas/ManageIngredientUnit"
         kind:
           $ref: "#/components/schemas/ManageIngredientKind"
+        unit_name: {type: string, nullable: true, description: As ManageIngredient (0.36.0)}
+        unit_name_am: {type: string, nullable: true}
+        packs:
+          type: array
+          items:
+            $ref: "#/components/schemas/ManageIngredientPack"
     ManageNightStock:
       type: object
       additionalProperties: false
@@ -14740,26 +14955,36 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [ingredient_id, name, name_am, unit, kind, amount]
+            required: [ingredient_id, name, name_am, unit, kind, unit_name, unit_name_am, packs, amount]
             properties:
               ingredient_id: {type: string, format: uuid}
               name: {type: string}
               name_am: {type: string}
               unit: {$ref: "#/components/schemas/ManageIngredientUnit"}
               kind: {$ref: "#/components/schemas/ManageIngredientKind"}
+              unit_name: {type: string, nullable: true}
+              unit_name_am: {type: string, nullable: true}
+              packs:
+                type: array
+                items: {$ref: "#/components/schemas/ManageIngredientPack"}
               amount: {type: integer, format: int64}
         waste:
           type: array
           items:
             type: object
             additionalProperties: false
-            required: [ingredient_id, name, name_am, unit, kind, amount, reason, note]
+            required: [ingredient_id, name, name_am, unit, kind, unit_name, unit_name_am, packs, amount, reason, note]
             properties:
               ingredient_id: {type: string, format: uuid}
               name: {type: string}
               name_am: {type: string}
               unit: {$ref: "#/components/schemas/ManageIngredientUnit"}
               kind: {$ref: "#/components/schemas/ManageIngredientKind"}
+              unit_name: {type: string, nullable: true}
+              unit_name_am: {type: string, nullable: true}
+              packs:
+                type: array
+                items: {$ref: "#/components/schemas/ManageIngredientPack"}
               amount: {type: integer, format: int64}
               reason: {$ref: "#/components/schemas/ManageWasteReason"}
               note: {type: string, nullable: true}
@@ -14790,13 +15015,18 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [ingredient_id, name, name_am, unit, kind, level, left, days_left]
+            required: [ingredient_id, name, name_am, unit, kind, unit_name, unit_name_am, packs, level, left, days_left]
             properties:
               ingredient_id: {type: string, format: uuid}
               name: {type: string}
               name_am: {type: string}
               unit: {$ref: "#/components/schemas/ManageIngredientUnit"}
               kind: {$ref: "#/components/schemas/ManageIngredientKind"}
+              unit_name: {type: string, nullable: true}
+              unit_name_am: {type: string, nullable: true}
+              packs:
+                type: array
+                items: {$ref: "#/components/schemas/ManageIngredientPack"}
               level:
                 type: string
                 enum: [low, out]

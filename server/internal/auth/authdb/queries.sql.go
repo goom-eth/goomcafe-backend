@@ -138,7 +138,7 @@ func (q *Queries) GetStaffByID(ctx context.Context, id uuid.UUID) (GetStaffByIDR
 const getStaffByLogin = `-- name: GetStaffByLogin :one
 SELECT id, branch_id, role, name, secret_hash, token_version, active
 FROM staff
-WHERE lower(login) = lower($1::text)
+WHERE lower(login) = lower($1::text) AND deleted_at IS NULL
 `
 
 type GetStaffByLoginRow struct {
@@ -152,7 +152,8 @@ type GetStaffByLoginRow struct {
 }
 
 // For a login. The login is the owner's phone number, or a manager's or a
-// waiter's code. Capital and small letters are the same (staff_login_key).
+// waiter's code. Capital and small letters are the same (staff_login_key). A
+// deleted person's code is free: it may be somebody else's now.
 func (q *Queries) GetStaffByLogin(ctx context.Context, login string) (GetStaffByLoginRow, error) {
 	row := q.db.QueryRow(ctx, getStaffByLogin, login)
 	var i GetStaffByLoginRow

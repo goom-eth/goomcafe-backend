@@ -204,8 +204,9 @@ WHERE o.branch_id = @branch_id::uuid AND o.state <> 'refused' AND o.visit_id IS 
   AND o.sent_at >= @from_at::timestamptz AND o.sent_at < @to_at::timestamptz;
 
 -- name: AllBranches :many
--- Every branch switched on, for the owner's lists across branches.
-SELECT id FROM branches WHERE active ORDER BY created_at, id;
+-- Every branch, for the owner's lists across branches: those switched off or
+-- deleted keep their place in the orders and reports of their days.
+SELECT id, active FROM branches ORDER BY created_at, id;
 
 -- name: ThirdCalls :one
 -- How many of the branch's calls reached every waiter in a time.

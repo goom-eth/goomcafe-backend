@@ -371,3 +371,75 @@ func TestTheNightReportsStock(t *testing.T) {
 		t.Errorf("to buy: %+v", night.Buy)
 	}
 }
+
+// The cafe's own measures (19 December 2026): a name for one, and packs.
+func TestTheCafesOwnMeasures(t *testing.T) {
+	c := newCafe(t)
+	var list []stock.ManageIngredient
+	find := func(name string) stock.ManageIngredient {
+		t.Helper()
+		for _, g := range list {
+			if g.Name == name {
+				return g
+			}
+		}
+		t.Fatalf("no %s in %+v", name, list)
+		return stock.ManageIngredient{}
+	}
+	pack := func(name string, size int) map[string]any { return map[string]any{"name": name, "size": size} }
+	c.must(c.asSara, "POST", "/manage/ingredients", map[string]any{"name": "Beer", "unit": "piece", "kind": "drink",
+		"packs": []any{map[string]any{"name": " Box ", "name_am": "ሳጥን", "size": 24}}}, 201).decode(&list)
+	beer := find("Beer")
+	if len(beer.Packs) != 1 || beer.Packs[0].Name != "Box" || *beer.Packs[0].NameAm != "ሳጥን" || beer.Packs[0].Size != 24 || beer.UnitName != nil {
+		t.Errorf("beer: %+v", beer)
+	}
+	c.must(c.asSara, "POST", "/manage/ingredients", map[string]any{"name": "Eggs", "unit": "piece", "kind": "food",
+		"unit_name": "tray", "unit_name_am": "ትሪ"}, 201).decode(&list)
+	if eggs := find("Eggs"); eggs.UnitName == nil || *eggs.UnitName != "tray" || *eggs.UnitNameAm != "ትሪ" || len(eggs.Packs) != 0 {
+		t.Errorf("eggs: %+v", eggs)
+	}
+
+	for _, tc := range []struct {
+		more  map[string]any
+		field string
+	}{
+		{map[string]any{"unit": "g", "unit_name": "cup"}, "unit_name"},
+		{map[string]any{"unit_name_am": "ትሪ"}, "unit_name"},
+		{map[string]any{"packs": []any{pack("box", 1)}}, "packs.0.size"},
+		{map[string]any{"packs": []any{pack("", 12)}}, "packs.0.name"},
+		{map[string]any{"packs": []any{pack("box", 12), pack("BOX", 24)}}, "packs.1.name"},
+		{map[string]any{"unit_name": "tray", "packs": []any{pack("Tray", 12)}}, "packs.0.name"},
+		{map[string]any{"packs": []any{pack("a", 2), pack("b", 3), pack("c", 4), pack("d", 5), pack("e", 6), pack("f", 7)}}, "packs"},
+	} {
+		body := map[string]any{"name": "Wrong", "unit": "piece", "kind": "food"}
+		for k, v := range tc.more {
+			body[k] = v
+		}
+		a := c.do(c.asSara, "POST", "/manage/ingredients", body)
+		if _, ok := a.fields()[tc.field]; a.status != 422 || !ok {
+			t.Errorf("%v: %d %s, want 422 on %s", tc.more, a.status, a.body, tc.field)
+		}
+	}
+
+	// Two boxes and five came: 53 pieces. The box is 12 from now on; what is
+	// written down stays.
+	path := "/manage/branches/" + c.bole.String() + "/stock"
+	c.must(c.asSara, "POST", path+"/moves", map[string]any{"ingredient_id": beer.ID, "kind": "delivered", "amount": 53}, 201)
+	one := "/manage/ingredients/" + beer.ID.String()
+	c.must(c.asSara, "PATCH", one, map[string]any{"name": "Beer", "unit": "piece", "packs": []any{pack("box", 12)}}, 200).decode(&list)
+	if got := find("Beer"); len(got.Packs) != 1 || got.Packs[0].Size != 12 {
+		t.Errorf("the new box: %+v", got)
+	}
+	if l := lineOf(c.branchStock("sara", c.bole), beer.ID); l.Quantity == nil || *l.Quantity != 53 {
+		t.Errorf("the stock after: %+v", l)
+	}
+	// A page from before names no packs: they stay. An empty list takes them off.
+	c.must(c.asSara, "PATCH", one, map[string]any{"name": "Cold beer", "unit": "piece"}, 200).decode(&list)
+	if got := find("Cold beer"); len(got.Packs) != 1 {
+		t.Errorf("an old page took the packs: %+v", got)
+	}
+	c.must(c.asSara, "PATCH", one, map[string]any{"name": "Beer", "unit": "piece", "packs": []any{}}, 200).decode(&list)
+	if got := find("Beer"); len(got.Packs) != 0 {
+		t.Errorf("no packs: %+v", got)
+	}
+}

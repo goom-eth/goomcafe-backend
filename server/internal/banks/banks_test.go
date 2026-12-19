@@ -378,10 +378,15 @@ func TestTheWaiterAppsBanks(t *testing.T) {
 	c.partner.SetStatus("dashen", "down")
 	c.partner.SetStatus("cbe_birr", "off")
 	c.refresh()
+	// Accounts: telebirr for the whole cafe, CBE for Bole (Dawit's branch),
+	// Dashen for another branch only.
+	c.exec(`DELETE FROM bank_accounts`)
+	c.exec(`INSERT INTO bank_accounts (position, branch_id, bank, number) VALUES (0, NULL, 'telebirr', '0911234567'),
+		(1, $1, 'cbe', '1000123456789'), (2, $2, 'dashen', '5000123456789')`, c.bole, c.piassa)
 	var got []banks.AppBank
 	c.must(c.dawit, "GET", "/banks", nil, 200).decode(&got)
 	want := []banks.AppBank{
-		{ID: "cbe", Name: got[0].Name}, {ID: "telebirr", Name: "Telebirr"},
+		{ID: "cbe", Name: got[0].Name, Ours: true}, {ID: "telebirr", Name: "Telebirr", Ours: true},
 		{ID: "cbe_birr", Name: got[2].Name, Down: true}, {ID: "dashen", Name: got[3].Name, Down: true},
 	}
 	if !reflect.DeepEqual(got, want) {

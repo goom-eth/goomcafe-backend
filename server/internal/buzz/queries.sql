@@ -13,7 +13,7 @@ UPDATE staff SET on_shift = @on_shift WHERE id = @id;
 
 -- name: SetPushToken :execrows
 -- The phone of the login keeps its token, if the phone is still joined.
-UPDATE staff_devices SET push_token = @token::text
+UPDATE staff_devices SET push_token = @token::text, push_clears = @clears
 WHERE id = @device_id AND staff_id = @staff_id AND removed_at IS NULL;
 
 -- name: ForgetPushToken :exec
@@ -38,7 +38,7 @@ UPDATE buzz_cursor SET last_event_id = @last_event_id;
 -- name: EventsAfter :many
 -- The events after the cursor, in order, with what deciding a buzz needs:
 -- the table's number, and the request's kind and waiter now.
-SELECT e.id, e.kind, e.at, e.branch_id, e.visit_id,
+SELECT e.id, e.kind, e.at, e.branch_id, e.visit_id, e.request_id, e.table_id, e.waiter_kind,
        t.number    AS table_number,
        r.kind      AS request_kind,
        r.waiter_id AS waiter_id
@@ -74,7 +74,8 @@ LEFT JOIN buzz_settings bs ON bs.staff_id = st.id
 WHERE st.id = $1 AND st.active AND st.on_shift;
 
 -- name: AddBuzz :exec
-INSERT INTO buzzes (staff_id, event_id, text, at) VALUES (@staff_id, @event_id, @text, @at);
+INSERT INTO buzzes (staff_id, event_id, text, at, request_id, table_id, kind)
+VALUES (@staff_id, @event_id, @text, @at, sqlc.narg(request_id), sqlc.narg(table_id), @kind);
 
 -- --- Sending ----------------------------------------------------------------------------------
 
@@ -86,18 +87,45 @@ INSERT INTO buzzes (staff_id, event_id, text, at) VALUES (@staff_id, @event_id, 
 SELECT b.id, b.staff_id, b.text, b.at, b.event_id,
        coalesce((SELECT max(s.sent_at) FROM buzzes s WHERE s.staff_id = b.staff_id AND s.outcome IN ('sent', 'failed')),
                 'epoch')::timestamptz AS last_sent,
-       e.waiter_kind, e.table_id, t.name AS table_name
+       e.waiter_kind, e.table_id, t.name AS table_name,
+       coalesce(r.state = 'ended', false)::boolean AS done
 FROM buzzes b
-LEFT JOIN events e ON e.id = b.event_id
-LEFT JOIN tables t ON t.id = e.table_id
+LEFT JOIN events e   ON e.id = b.event_id
+LEFT JOIN tables t   ON t.id = e.table_id
+LEFT JOIN requests r ON r.id = b.request_id
 WHERE b.sent_at IS NULL
 ORDER BY b.staff_id, b.id
 FOR UPDATE OF b SKIP LOCKED;
 
+-- name: DoneBuzzes :many
+-- The buzzes on a phone whose request is over since: handled, confirmed or
+-- settled. Each is told to its phone once.
+SELECT b.id, b.staff_id, b.table_id::uuid AS table_id, t.name AS table_name
+FROM buzzes b
+JOIN requests r ON r.id = b.request_id AND r.state = 'ended'
+JOIN tables t   ON t.id = b.table_id
+WHERE b.outcome = 'sent' AND b.cleared_at IS NULL
+ORDER BY b.staff_id, b.table_id, b.id
+FOR UPDATE OF b SKIP LOCKED;
+
+-- name: StillWaiting :one
+-- What else the person was buzzed for at the table and is not over: the last
+-- one's kind.
+SELECT b.kind::text AS kind
+FROM buzzes b
+JOIN requests r ON r.id = b.request_id AND r.state <> 'ended'
+WHERE b.staff_id = @staff_id AND b.table_id = @table_id::uuid AND b.outcome = 'sent' AND b.cleared_at IS NULL
+ORDER BY b.id DESC
+LIMIT 1;
+
+-- name: Cleared :exec
+UPDATE buzzes SET cleared_at = @at::timestamptz WHERE id = ANY (@ids::bigint[]);
+
 -- name: PushToken :one
 -- The token a person's buzzes go to: the phone they last logged in from,
--- if it is still joined and gave one.
-SELECT push_token::text FROM staff_devices
+-- if it is still joined and gave one; and whether its app takes a buzz away
+-- when it is told that it is done.
+SELECT push_token::text AS token, push_clears AS clears FROM staff_devices
 WHERE staff_id = $1 AND removed_at IS NULL AND push_token IS NOT NULL
 ORDER BY last_seen_at DESC NULLS LAST, created_at DESC
 LIMIT 1;

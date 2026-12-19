@@ -122,6 +122,9 @@ type AppBank struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Down bool   `json:"down"`
+	// Ours is a bank where the branch or the cafe has an account: only those
+	// are offered as the bank a payment went into ("Bank to bank").
+	Ours bool `json:"ours"`
 }
 
 // BankList matches the BankList schema.
@@ -190,13 +193,17 @@ func (b *Banks) tiles(w http.ResponseWriter, r *http.Request) error {
 // appBanks is GET /banks: Goom Verify's banks, in its order, as the
 // waiter app reads them. One that is not working now is down.
 func (b *Banks) appBanks(w http.ResponseWriter, r *http.Request) error {
-	rows, err := banksdb.New(b.db).AllBanks(r.Context())
+	var branch *uuid.UUID
+	if a := actor.Must(r.Context()); a.BranchID != uuid.Nil {
+		branch = &a.BranchID
+	}
+	rows, err := banksdb.New(b.db).AllBanks(r.Context(), branch)
 	if err != nil {
 		return err
 	}
 	out := make([]AppBank, len(rows))
 	for i, row := range rows {
-		out[i] = AppBank{ID: row.Code, Name: row.Name, Down: row.Down}
+		out[i] = AppBank{ID: row.Code, Name: row.Name, Down: row.Down, Ours: row.Ours}
 	}
 	return httpx.JSON(w, http.StatusOK, out)
 }

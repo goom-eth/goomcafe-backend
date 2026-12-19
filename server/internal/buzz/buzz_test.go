@@ -721,3 +721,104 @@ func TestTheRelay(t *testing.T) {
 		t.Errorf("no key: err %v, the relay got %q", err, got.path)
 	}
 }
+
+// --- Taking a buzz away (19 December 2026) ------------------------------------------------------------
+
+// end ends a request, as live service does.
+func (c *cafe) end(request uuid.UUID) {
+	c.t.Helper()
+	c.exec(`UPDATE requests SET state = 'ended', ended_at = $2, end_reason = 'handled' WHERE id = $1`, request, c.clock.Now())
+}
+
+// Once what it was about is done, a buzz leaves the phone: the app is told,
+// once, with what is left at the table. Only an app that knows it.
+func TestABuzzGoesWhenItIsDone(t *testing.T) {
+	c := newCafe(t)
+	if a := c.do(c.abel, "PUT", "/me/push-token", map[string]any{"token": "tok-abel", "clears": true}); a.status != 204 {
+		t.Fatalf("PUT: %d %s", a.status, a.body)
+	}
+	quiet := func(what string) {
+		t.Helper()
+		c.run()
+		if got := c.phones.takeData(); len(got) != 0 {
+			t.Errorf("%s: %v", what, got)
+		}
+	}
+	sent := c.request("order", 2)
+	c.happenAs("order.sent", 2, sent, events.ExtraOrder)
+	c.run()
+	if got := c.phones.takeData(); len(got) != 1 || got[0]["kind"] != "extra_order" || got[0]["quiet"] != "" {
+		t.Fatalf("the order: %v", got)
+	}
+	quiet("nothing new")
+	c.clock.Advance(time.Minute)
+	call := c.request("call", 2)
+	c.happenAs("request.opened", 2, call, events.Called)
+	c.run()
+	c.phones.takeData()
+
+	// The call is handled, the order still waits; then the order is confirmed.
+	c.end(call)
+	c.run()
+	table := map[string]string{"kind": "done", "table_id": c.table[2].String(), "table_name": "T2", "left": "extra_order"}
+	if got := c.phones.takeData(); len(got) != 1 || !reflect.DeepEqual(got[0], table) {
+		t.Errorf("the call handled: %v, want %v", got, table)
+	}
+	quiet("told once")
+	c.end(sent)
+	c.run()
+	delete(table, "left")
+	if got := c.phones.takeData(); len(got) != 1 || !reflect.DeepEqual(got[0], table) {
+		t.Errorf("the order confirmed: %v, want %v", got, table)
+	}
+	quiet("told once more")
+
+	// A third call reaches every waiter. The others' apps are older ones:
+	// they are not told, as they would show "done" as a buzz.
+	c.clock.Advance(time.Minute)
+	c.phones.take()
+	third := c.request("call", 1)
+	c.happenAs("request.alert", 1, third, events.ThirdCall)
+	c.run()
+	if got := c.phones.take(); len(got) < 2 {
+		t.Fatalf("the third call: %q", got)
+	}
+	c.end(third)
+	c.run()
+	if got := c.phones.take(); !reflect.DeepEqual(got, []string{"tok-abel: done"}) {
+		t.Errorf("the third call handled: %q", got)
+	}
+}
+
+// After a minute's wait, an app that takes buzzes away gets one for each
+// table, the first with the sound; what was done meanwhile is never sent.
+func TestAMinutesBuzzesForEachTable(t *testing.T) {
+	c := newCafe(t)
+	c.exec(`UPDATE staff_devices SET push_clears = true WHERE id = $1`, c.abelPhone)
+	c.exec(`UPDATE shift_assignments SET staff_id = $1`, c.abel.StaffID) // every table of the shift is Abel's
+	c.happenAs("request.opened", 2, c.request("bill", 2), events.BillPlease)
+	c.run()
+	c.phones.take()
+	c.phones.takeData()
+
+	c.clock.Advance(10 * time.Second)
+	gone := c.request("call", 3)
+	c.happenAs("request.opened", 3, gone, events.Called)
+	one := c.request("call", 1)
+	c.happenAs("request.opened", 1, one, events.Called)
+	c.happenAs("request.tapped", 1, one, events.Called)
+	c.happenAs("order.sent", 2, c.request("order", 2), events.ExtraOrder)
+	c.exec(`UPDATE requests SET waiter_id = $1`, c.abel.StaffID)
+	c.run()
+	c.end(gone)
+	c.clock.Advance(50 * time.Second)
+	c.run()
+	got := c.phones.takeData()
+	if len(got) != 2 || got[0]["table_name"] != "T2" || got[0]["kind"] != "extra_order" || got[0]["quiet"] != "" ||
+		got[1]["table_name"] != "T1" || got[1]["quiet"] != "1" || got[0]["count"] != "1" || got[1]["count"] != "1" {
+		t.Errorf("the minute's buzzes: %v", got)
+	}
+	if o := c.outcomes(); !reflect.DeepEqual(o, []string{"sent", "done", "sent", "sent", "sent"}) {
+		t.Errorf("how they ended: %v", o)
+	}
+}

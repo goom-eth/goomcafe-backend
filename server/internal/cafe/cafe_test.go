@@ -130,7 +130,7 @@ func TestListBranchesAnswersExactlyTheContract(t *testing.T) {
 		fields = append(fields, name)
 	}
 	sort.Strings(fields)
-	if want := []string{"active", "address", "closing_time", "cover_url", "id", "name", "name_am"}; !reflect.DeepEqual(fields, want) {
+	if want := []string{"active", "address", "closing_time", "cover_url", "deleted", "id", "name", "name_am"}; !reflect.DeepEqual(fields, want) {
 		t.Errorf("a branch has the fields %v, want %v", fields, want)
 	}
 	if got := rr.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {

@@ -13,23 +13,29 @@ import (
 )
 
 const allBranches = `-- name: AllBranches :many
-SELECT id FROM branches WHERE active ORDER BY created_at, id
+SELECT id, active FROM branches ORDER BY created_at, id
 `
 
-// Every branch switched on, for the owner's lists across branches.
-func (q *Queries) AllBranches(ctx context.Context) ([]uuid.UUID, error) {
+type AllBranchesRow struct {
+	ID     uuid.UUID
+	Active bool
+}
+
+// Every branch, for the owner's lists across branches: those switched off or
+// deleted keep their place in the orders and reports of their days.
+func (q *Queries) AllBranches(ctx context.Context) ([]AllBranchesRow, error) {
 	rows, err := q.db.Query(ctx, allBranches)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []uuid.UUID{}
+	items := []AllBranchesRow{}
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i AllBranchesRow
+		if err := rows.Scan(&i.ID, &i.Active); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

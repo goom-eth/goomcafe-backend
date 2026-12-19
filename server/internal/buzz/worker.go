@@ -39,6 +39,9 @@ func (b *Buzzes) Run(ctx context.Context) error {
 	if err := b.send(ctx); err != nil {
 		return fmt.Errorf("buzz: send: %w", err)
 	}
+	if err := b.clear(ctx); err != nil {
+		return fmt.Errorf("buzz: take away what is done: %w", err)
+	}
 	return nil
 }
 
@@ -151,7 +154,9 @@ func decide(ctx context.Context, q *buzzdb.Queries, e buzzdb.EventsAfterRow) err
 		if !lvl.buzzes(p.setting) {
 			continue
 		}
-		if err := q.AddBuzz(ctx, buzzdb.AddBuzzParams{StaffID: p.id, EventID: e.ID, Text: text, At: e.At}); err != nil {
+		if err := q.AddBuzz(ctx, buzzdb.AddBuzzParams{
+			StaffID: p.id, EventID: e.ID, Text: text, At: e.At, RequestID: e.RequestID, TableID: e.TableID, Kind: &e.WaiterKind,
+		}); err != nil {
 			return err
 		}
 	}
@@ -191,17 +196,24 @@ func (b *Buzzes) sendTo(ctx context.Context, q *buzzdb.Queries, list []buzzdb.Wa
 	if now.Before(list[0].LastSent.Add(minute)) {
 		return nil
 	}
-	var late, due []int64
-	var texts []string
-	var last buzzdb.WaitingBuzzesRow
+	var late, done, due []int64
+	var waiting []buzzdb.WaitingBuzzesRow
 	for _, w := range list {
+		if w.Done {
+			done = append(done, w.ID)
+			continue
+		}
 		if now.Sub(w.At) > tooOld {
 			late = append(late, w.ID)
 			continue
 		}
 		due = append(due, w.ID)
-		texts = append(texts, w.Text)
-		last = w
+		waiting = append(waiting, w)
+	}
+	if len(done) > 0 {
+		if err := q.Done(ctx, buzzdb.DoneParams{SentAt: now, Outcome: "done", Ids: done}); err != nil {
+			return err
+		}
 	}
 	if len(late) > 0 {
 		b.log.LogAttrs(ctx, slog.LevelWarn, "buzzes too old to send",
@@ -213,7 +225,7 @@ func (b *Buzzes) sendTo(ctx context.Context, q *buzzdb.Queries, list []buzzdb.Wa
 	if len(due) == 0 {
 		return nil
 	}
-	outcome, err := b.deliver(ctx, q, staff, texts, Data(last, len(texts)))
+	outcome, err := b.deliver(ctx, q, staff, waiting)
 	if err != nil {
 		return err
 	}
@@ -232,6 +244,14 @@ func (b *Buzzes) sendTo(ctx context.Context, q *buzzdb.Queries, list []buzzdb.Wa
 //	table_name
 //	count       how many buzzes this one is, after a minute's wait ("3 new
 //	            things"); the rest are of the last one
+//	quiet       "1" when it comes with another of the same minute, which made
+//	            the sound
+//
+// An app that takes buzzes away gets one for each table, with count 1, so that
+// each can go when its own table is done; and then:
+//
+//	kind        done: nothing the person was buzzed for at the table is left
+//	left        what is left instead, when something is: the kind to show
 //
 // No names and no amounts. Nil when the event is no longer kept, or is one
 // the open line does not buzz for: the app shows the text.
@@ -248,37 +268,128 @@ func Data(w buzzdb.WaitingBuzzesRow, count int) map[string]string {
 	}
 }
 
-// deliver sends one buzz for the texts to the person's phone, and returns
-// the outcome. Only a database error is an error: a relay that fails is an
-// outcome, logged.
-func (b *Buzzes) deliver(ctx context.Context, q *buzzdb.Queries, staff uuid.UUID, texts []string, data map[string]string) (string, error) {
-	token, err := q.PushToken(ctx, staff)
+// deliver sends a person's waiting buzzes to their phone, and returns the
+// outcome: one for all of them, or, for an app that takes them away again, one
+// for each table, the last one's. Only a database error is an error: a relay
+// that fails is an outcome, logged.
+func (b *Buzzes) deliver(ctx context.Context, q *buzzdb.Queries, staff uuid.UUID, list []buzzdb.WaitingBuzzesRow) (string, error) {
+	phone, err := q.PushToken(ctx, staff)
 	if db.IsNoRows(err) {
 		return "no_phone", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	text := texts[0]
-	if len(texts) > 1 {
-		text = fmt.Sprintf("%d new things", len(texts))
+	last := list[len(list)-1]
+	if !phone.Clears {
+		text := last.Text
+		if len(list) > 1 {
+			text = fmt.Sprintf("%d new things", len(list))
+		}
+		return b.push(ctx, q, staff, phone.Token, text, Data(last, len(list)), len(list))
 	}
+	outcome := "failed"
+	for i, w := range eachTable(list) {
+		data := Data(w, 1)
+		if i > 0 && data != nil {
+			data["quiet"] = "1"
+		}
+		got, err := b.push(ctx, q, staff, phone.Token, w.Text, data, 1)
+		if err != nil {
+			return "", err
+		}
+		if got != "sent" {
+			return got, nil
+		}
+		outcome = got
+	}
+	return outcome, nil
+}
+
+// eachTable is the last buzz of each table, the latest table first: that one
+// makes the sound.
+func eachTable(list []buzzdb.WaitingBuzzesRow) []buzzdb.WaitingBuzzesRow {
+	var out []buzzdb.WaitingBuzzesRow
+	seen := map[uuid.UUID]bool{}
+	for i := len(list) - 1; i >= 0; i-- {
+		w := list[i]
+		if w.TableID != nil {
+			if seen[*w.TableID] {
+				continue
+			}
+			seen[*w.TableID] = true
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// push hands one message for a phone to the relay, and returns the outcome.
+func (b *Buzzes) push(ctx context.Context, q *buzzdb.Queries, staff uuid.UUID, token, text string, data map[string]string, buzzes int) (string, error) {
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	if err := b.sender.Send(sendCtx, token, text, data); err != nil {
-		if errors.Is(err, ErrTokenGone) {
-			// Not sent again to a token Google has dropped: the phone has
-			// none until the app gives a new one.
-			if err := q.DropPushToken(ctx, token); err != nil {
-				return "", err
-			}
-			b.log.LogAttrs(ctx, slog.LevelWarn, "a phone's token is no longer valid: dropped until the app gives a new one",
-				slog.String("staff_id", staff.String()))
-			return "failed", nil
+	err := b.sender.Send(sendCtx, token, text, data)
+	switch {
+	case err == nil:
+		return "sent", nil
+	case errors.Is(err, ErrTokenGone):
+		// Not sent again to a token Google has dropped: the phone has none
+		// until the app gives a new one.
+		if err := q.DropPushToken(ctx, token); err != nil {
+			return "", err
 		}
+		b.log.LogAttrs(ctx, slog.LevelWarn, "a phone's token is no longer valid: dropped until the app gives a new one",
+			slog.String("staff_id", staff.String()))
+	default:
 		b.log.LogAttrs(ctx, slog.LevelError, "a buzz failed",
-			slog.String("staff_id", staff.String()), slog.Int("buzzes", len(texts)), slog.String("error", err.Error()))
-		return "failed", nil
+			slog.String("staff_id", staff.String()), slog.Int("buzzes", buzzes), slog.String("error", err.Error()))
 	}
-	return "sent", nil
+	return "failed", nil
+}
+
+// --- Taking away ----------------------------------------------------------------------
+
+// clear takes the buzzes whose request is over off the phones: one "done" for
+// each person and table, with what is left there. It is told once, whatever
+// the relay says: the app also looks for itself whenever it is open.
+func (b *Buzzes) clear(ctx context.Context) error {
+	now := b.clock.Now()
+	return b.db.InTx(ctx, func(tx db.Tx) error {
+		q := buzzdb.New(tx)
+		list, err := q.DoneBuzzes(ctx)
+		if err != nil || len(list) == 0 {
+			return err
+		}
+		ids := make([]int64, len(list))
+		for i, d := range list {
+			ids[i] = d.ID
+		}
+		if err := q.Cleared(ctx, buzzdb.ClearedParams{At: now, Ids: ids}); err != nil {
+			return err
+		}
+		for i, d := range list {
+			if i > 0 && list[i-1].StaffID == d.StaffID && list[i-1].TableID == d.TableID {
+				continue
+			}
+			phone, err := q.PushToken(ctx, d.StaffID)
+			if db.IsNoRows(err) || err == nil && !phone.Clears {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			data := map[string]string{"kind": "done", "table_id": d.TableID.String(), "table_name": d.TableName}
+			left, err := q.StillWaiting(ctx, buzzdb.StillWaitingParams{StaffID: d.StaffID, TableID: d.TableID})
+			switch {
+			case err == nil && left != "" && left != "changed":
+				data["left"] = left
+			case err != nil && !db.IsNoRows(err):
+				return err
+			}
+			if _, err := b.push(ctx, q, d.StaffID, phone.Token, "done", data, 1); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

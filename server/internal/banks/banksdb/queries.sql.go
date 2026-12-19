@@ -159,18 +159,27 @@ func (q *Queries) AddBank(ctx context.Context, arg AddBankParams) error {
 }
 
 const allBanks = `-- name: AllBanks :many
-SELECT code, name, down FROM banks ORDER BY position
+SELECT b.code, b.name, b.down,
+       EXISTS (SELECT 1
+               FROM bank_accounts a
+               WHERE a.bank = b.code
+                 AND (a.branch_id IS NULL OR $1::uuid IS NULL
+                      OR a.branch_id = $1::uuid)) AS ours
+FROM banks b
+ORDER BY b.position
 `
 
 type AllBanksRow struct {
 	Code string
 	Name string
 	Down bool
+	Ours bool
 }
 
-// Goom Verify's banks, in its order.
-func (q *Queries) AllBanks(ctx context.Context) ([]AllBanksRow, error) {
-	rows, err := q.db.Query(ctx, allBanks)
+// Goom Verify's banks, in its order, and whether the caller's branch or the
+// cafe has an account at each; for the owner, who has no branch, any account.
+func (q *Queries) AllBanks(ctx context.Context, branchID *uuid.UUID) ([]AllBanksRow, error) {
+	rows, err := q.db.Query(ctx, allBanks, branchID)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +187,12 @@ func (q *Queries) AllBanks(ctx context.Context) ([]AllBanksRow, error) {
 	items := []AllBanksRow{}
 	for rows.Next() {
 		var i AllBanksRow
-		if err := rows.Scan(&i.Code, &i.Name, &i.Down); err != nil {
+		if err := rows.Scan(
+			&i.Code,
+			&i.Name,
+			&i.Down,
+			&i.Ours,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

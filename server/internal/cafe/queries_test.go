@@ -56,7 +56,7 @@ func TestBranches(t *testing.T) {
 	q := cafedb.New(database)
 
 	// No branches is an empty list, never null: it goes straight into JSON.
-	list, err := q.ListBranches(ctx(t))
+	list, err := q.ListBranches(ctx(t), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestBranches(t *testing.T) {
 	}
 
 	// By name, whatever the letters' case, switched-off branches included.
-	list, err = q.ListBranches(ctx(t))
+	list, err = q.ListBranches(ctx(t), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestQueriesInsideATransaction(t *testing.T) {
 			return err
 		}
 		// Inside the transaction the new branch is there.
-		if list, err := q.ListBranches(ctx(t)); err != nil || len(list) != 1 {
+		if list, err := q.ListBranches(ctx(t), false); err != nil || len(list) != 1 {
 			t.Errorf("inside the transaction: %d branches, %v; want 1", len(list), err)
 		}
 		return boom
@@ -130,7 +130,7 @@ func TestQueriesInsideATransaction(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
-	if list, _ := cafedb.New(database).ListBranches(ctx(t)); len(list) != 0 {
+	if list, _ := cafedb.New(database).ListBranches(ctx(t), false); len(list) != 0 {
 		t.Errorf("after the failure there are %d branches, want 0", len(list))
 	}
 
@@ -141,7 +141,7 @@ func TestQueriesInsideATransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := cafedb.New(database).ListBranches(ctx(t)); len(list) != 1 {
+	if list, _ := cafedb.New(database).ListBranches(ctx(t), false); len(list) != 1 {
 		t.Errorf("after the commit there are %d branches, want 1", len(list))
 	}
 }

@@ -132,7 +132,7 @@ func (b *Board) listOrders(w http.ResponseWriter, r *http.Request) error {
 		return v.Err()
 	}
 
-	branches, err := b.reached(r, only)
+	branches, _, err := b.reached(r, only)
 	if err != nil {
 		return err
 	}
@@ -217,27 +217,39 @@ func newestFirst(a, b ListedOrder) int {
 }
 
 // reached is the branches the list covers: the one asked for, if the caller
-// reaches it, else every branch the caller reaches.
-func (b *Board) reached(r *http.Request, only *uuid.UUID) ([]uuid.UUID, error) {
+// reaches it, else every branch the caller reaches. off are those of them
+// switched off or deleted: they are there for their history only.
+func (b *Board) reached(r *http.Request, only *uuid.UUID) (ids []uuid.UUID, off map[uuid.UUID]bool, err error) {
 	ctx := r.Context()
 	if only != nil {
 		if err := access.RequireBranch(ctx, *only); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		exists, err := liveboarddb.New(b.db).BranchExists(ctx, *only)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !exists {
-			return nil, apierr.NotFound("There is no such branch.")
+			return nil, nil, apierr.NotFound("There is no such branch.")
 		}
-		return []uuid.UUID{*only}, nil
+		return []uuid.UUID{*only}, nil, nil
 	}
 	a, _ := actor.From(ctx)
 	if !a.IsOwner() {
-		return []uuid.UUID{a.BranchID}, nil
+		return []uuid.UUID{a.BranchID}, nil, nil
 	}
-	return liveboarddb.New(b.db).AllBranches(ctx)
+	rows, err := liveboarddb.New(b.db).AllBranches(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	off = map[uuid.UUID]bool{}
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		if !row.Active {
+			off[row.ID] = true
+		}
+	}
+	return ids, off, nil
 }
 
 // knownPaid reports whether the Orders page filters by paid: a state, a

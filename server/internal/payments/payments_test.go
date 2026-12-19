@@ -152,6 +152,15 @@ type settler struct {
 	mu      sync.Mutex
 	clock   *clock.Fake
 	settled map[uuid.UUID]uuid.UUID // visit → by
+	// answered are the tables where a payment ended the calls.
+	answered []uuid.UUID
+}
+
+func (s *settler) Answered(_ context.Context, _ db.Tx, table uuid.UUID) ([]events.Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answered = append(s.answered, table)
+	return nil, nil
 }
 
 func (s *settler) Audience(context.Context, db.Tx, uuid.UUID, uuid.UUID) (events.Audience, error) {

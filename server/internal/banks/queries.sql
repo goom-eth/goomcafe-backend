@@ -6,8 +6,16 @@ SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1);
 SELECT id FROM branches WHERE id = ANY (@ids::uuid[]);
 
 -- name: AllBanks :many
--- Goom Verify's banks, in its order.
-SELECT code, name, down FROM banks ORDER BY position;
+-- Goom Verify's banks, in its order, and whether the caller's branch or the
+-- cafe has an account at each; for the owner, who has no branch, any account.
+SELECT b.code, b.name, b.down,
+       EXISTS (SELECT 1
+               FROM bank_accounts a
+               WHERE a.bank = b.code
+                 AND (a.branch_id IS NULL OR sqlc.narg(branch_id)::uuid IS NULL
+                      OR a.branch_id = sqlc.narg(branch_id)::uuid)) AS ours
+FROM banks b
+ORDER BY b.position;
 
 -- name: Tiles :many
 -- Goom Verify's banks, in its order, and whether the branch or the cafe has

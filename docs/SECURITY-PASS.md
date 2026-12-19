@@ -74,6 +74,7 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | GET | `/api/v1/branches` | staff | From the login (rule 2) | reads | ✓ |
 | POST | `/api/v1/branches` | owner | The owner only | level | ✓ |
 | PATCH | `/api/v1/branches/{branch_id}` | owner | Refused: 403 or 404 | walk | ✓ |
+| POST | `/api/v1/branches/{branch_id}/delete` | owner | Refused: 403 or 404; the owner's password, limited like a login | walk | ✓ |
 | GET | `/api/v1/branches/{branch_id}/areas` | staff | Refused: 403 or 404 | walk | ✓ |
 | POST | `/api/v1/branches/{branch_id}/areas` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/branches/{branch_id}/audit-log` | manager | Refused: 403 or 404 | walk | ✓ |
@@ -115,6 +116,7 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | POST | `/api/v1/guest/rating/dishes` | guest | The phone's own visit, from its cookie (point 15) | guest | ✓ |
 | POST | `/api/v1/guest/rating/stars` | guest | The phone's own visit, from its cookie (point 15) | guest | ✓ |
 | GET | `/api/v1/guest/tables/{sticker_code}` | public | No branch: limited per address | limit | ✓ |
+| GET | `/api/v1/guest/branches/{branch_id}/menu` | public | The menu a guest sees, to read; limited per address | limit | ✓ |
 | POST | `/api/v1/guest/tables/{sticker_code}/join` | public | No branch: limited per address | limit | ✓ |
 | GET | `/api/v1/guest/visit` | guest | The phone's own visit, from its cookie (point 15) | guest | ✓ |
 | PATCH | `/api/v1/ingredients/{ingredient_id}` | manager | Refused: 403 or 404 | walk | ✓ |
@@ -238,6 +240,7 @@ level alone decides, and the caller acts on their own things. `guest`: the phone
 | POST | `/api/v1/shifts/{shift_id}/open` | manager | Refused: 403 or 404 | walk | ✓ |
 | PATCH | `/api/v1/staff/{staff_id}` | manager | Refused: 403 or 404 | walk | ✓ |
 | POST | `/api/v1/staff/{staff_id}/move` | manager | Refused: 403 or 404 | walk | ✓ |
+| DELETE | `/api/v1/staff/{staff_id}` | manager | Refused: 403 or 404 | walk | ✓ |
 | PUT | `/api/v1/staff/{staff_id}/pin` | manager | Refused: 403 or 404 | walk | ✓ |
 | GET | `/api/v1/stock-warnings` | staff | From the login (rule 2) | reads | ✓ |
 | GET | `/api/v1/tables` | staff | From the login (rule 2) | reads | ✓ |

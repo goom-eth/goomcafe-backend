@@ -23,6 +23,13 @@ func (s *Service) Audience(ctx context.Context, tx db.Tx, table, visit uuid.UUID
 	return to, err
 }
 
+// Answered ends the open calls of a table where a waiter took a payment, and
+// returns their events, for the caller to record last. The caller holds the
+// table's lock.
+func (s *Service) Answered(ctx context.Context, tx db.Tx, table uuid.UUID) ([]events.Event, error) {
+	return s.answered(ctx, servicedb.New(tx), table)
+}
+
 // Settle closes a visit that owes nothing, paid by the payment of by: it is
 // settled, and its call and "bill please" end. The caller holds the table's
 // lock, and records the events returned last, after its own.

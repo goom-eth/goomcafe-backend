@@ -13,14 +13,18 @@ import (
 )
 
 const addBuzz = `-- name: AddBuzz :exec
-INSERT INTO buzzes (staff_id, event_id, text, at) VALUES ($1, $2, $3, $4)
+INSERT INTO buzzes (staff_id, event_id, text, at, request_id, table_id, kind)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 `
 
 type AddBuzzParams struct {
-	StaffID uuid.UUID
-	EventID int64
-	Text    string
-	At      time.Time
+	StaffID   uuid.UUID
+	EventID   int64
+	Text      string
+	At        time.Time
+	RequestID *uuid.UUID
+	TableID   *uuid.UUID
+	Kind      *string
 }
 
 func (q *Queries) AddBuzz(ctx context.Context, arg AddBuzzParams) error {
@@ -29,6 +33,9 @@ func (q *Queries) AddBuzz(ctx context.Context, arg AddBuzzParams) error {
 		arg.EventID,
 		arg.Text,
 		arg.At,
+		arg.RequestID,
+		arg.TableID,
+		arg.Kind,
 	)
 	return err
 }
@@ -75,6 +82,20 @@ func (q *Queries) BranchWaiters(ctx context.Context, branchID uuid.UUID) ([]Bran
 	return items, nil
 }
 
+const cleared = `-- name: Cleared :exec
+UPDATE buzzes SET cleared_at = $1::timestamptz WHERE id = ANY ($2::bigint[])
+`
+
+type ClearedParams struct {
+	At  time.Time
+	Ids []int64
+}
+
+func (q *Queries) Cleared(ctx context.Context, arg ClearedParams) error {
+	_, err := q.db.Exec(ctx, cleared, arg.At, arg.Ids)
+	return err
+}
+
 const deleteOld = `-- name: DeleteOld :execrows
 DELETE FROM buzzes WHERE at < $1 AND sent_at IS NOT NULL
 `
@@ -102,6 +123,50 @@ func (q *Queries) Done(ctx context.Context, arg DoneParams) error {
 	return err
 }
 
+const doneBuzzes = `-- name: DoneBuzzes :many
+SELECT b.id, b.staff_id, b.table_id::uuid AS table_id, t.name AS table_name
+FROM buzzes b
+JOIN requests r ON r.id = b.request_id AND r.state = 'ended'
+JOIN tables t   ON t.id = b.table_id
+WHERE b.outcome = 'sent' AND b.cleared_at IS NULL
+ORDER BY b.staff_id, b.table_id, b.id
+FOR UPDATE OF b SKIP LOCKED
+`
+
+type DoneBuzzesRow struct {
+	ID        int64
+	StaffID   uuid.UUID
+	TableID   uuid.UUID
+	TableName string
+}
+
+// The buzzes on a phone whose request is over since: handled, confirmed or
+// settled. Each is told to its phone once.
+func (q *Queries) DoneBuzzes(ctx context.Context) ([]DoneBuzzesRow, error) {
+	rows, err := q.db.Query(ctx, doneBuzzes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DoneBuzzesRow{}
+	for rows.Next() {
+		var i DoneBuzzesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.StaffID,
+			&i.TableID,
+			&i.TableName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dropPushToken = `-- name: DropPushToken :exec
 UPDATE staff_devices SET push_token = NULL WHERE push_token = $1::text
 `
@@ -113,7 +178,7 @@ func (q *Queries) DropPushToken(ctx context.Context, token string) error {
 }
 
 const eventsAfter = `-- name: EventsAfter :many
-SELECT e.id, e.kind, e.at, e.branch_id, e.visit_id,
+SELECT e.id, e.kind, e.at, e.branch_id, e.visit_id, e.request_id, e.table_id, e.waiter_kind,
        t.number    AS table_number,
        r.kind      AS request_kind,
        r.waiter_id AS waiter_id
@@ -136,6 +201,9 @@ type EventsAfterRow struct {
 	At          time.Time
 	BranchID    uuid.UUID
 	VisitID     *uuid.UUID
+	RequestID   *uuid.UUID
+	TableID     *uuid.UUID
+	WaiterKind  string
 	TableNumber *int32
 	RequestKind *string
 	WaiterID    *uuid.UUID
@@ -158,6 +226,9 @@ func (q *Queries) EventsAfter(ctx context.Context, arg EventsAfterParams) ([]Eve
 			&i.At,
 			&i.BranchID,
 			&i.VisitID,
+			&i.RequestID,
+			&i.TableID,
+			&i.WaiterKind,
 			&i.TableNumber,
 			&i.RequestKind,
 			&i.WaiterID,
@@ -226,19 +297,25 @@ func (q *Queries) MoveCursor(ctx context.Context, lastEventID int64) error {
 }
 
 const pushToken = `-- name: PushToken :one
-SELECT push_token::text FROM staff_devices
+SELECT push_token::text AS token, push_clears AS clears FROM staff_devices
 WHERE staff_id = $1 AND removed_at IS NULL AND push_token IS NOT NULL
 ORDER BY last_seen_at DESC NULLS LAST, created_at DESC
 LIMIT 1
 `
 
+type PushTokenRow struct {
+	Token  string
+	Clears bool
+}
+
 // The token a person's buzzes go to: the phone they last logged in from,
-// if it is still joined and gave one.
-func (q *Queries) PushToken(ctx context.Context, staffID uuid.UUID) (string, error) {
+// if it is still joined and gave one; and whether its app takes a buzz away
+// when it is told that it is done.
+func (q *Queries) PushToken(ctx context.Context, staffID uuid.UUID) (PushTokenRow, error) {
 	row := q.db.QueryRow(ctx, pushToken, staffID)
-	var push_token string
-	err := row.Scan(&push_token)
-	return push_token, err
+	var i PushTokenRow
+	err := row.Scan(&i.Token, &i.Clears)
+	return i, err
 }
 
 const setOnShift = `-- name: SetOnShift :exec
@@ -257,19 +334,25 @@ func (q *Queries) SetOnShift(ctx context.Context, arg SetOnShiftParams) error {
 }
 
 const setPushToken = `-- name: SetPushToken :execrows
-UPDATE staff_devices SET push_token = $1::text
-WHERE id = $2 AND staff_id = $3 AND removed_at IS NULL
+UPDATE staff_devices SET push_token = $1::text, push_clears = $2
+WHERE id = $3 AND staff_id = $4 AND removed_at IS NULL
 `
 
 type SetPushTokenParams struct {
 	Token    string
+	Clears   bool
 	DeviceID uuid.UUID
 	StaffID  uuid.UUID
 }
 
 // The phone of the login keeps its token, if the phone is still joined.
 func (q *Queries) SetPushToken(ctx context.Context, arg SetPushTokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setPushToken, arg.Token, arg.DeviceID, arg.StaffID)
+	result, err := q.db.Exec(ctx, setPushToken,
+		arg.Token,
+		arg.Clears,
+		arg.DeviceID,
+		arg.StaffID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -289,6 +372,29 @@ type SetSettingParams struct {
 func (q *Queries) SetSetting(ctx context.Context, arg SetSettingParams) error {
 	_, err := q.db.Exec(ctx, setSetting, arg.StaffID, arg.Setting)
 	return err
+}
+
+const stillWaiting = `-- name: StillWaiting :one
+SELECT b.kind::text AS kind
+FROM buzzes b
+JOIN requests r ON r.id = b.request_id AND r.state <> 'ended'
+WHERE b.staff_id = $1 AND b.table_id = $2::uuid AND b.outcome = 'sent' AND b.cleared_at IS NULL
+ORDER BY b.id DESC
+LIMIT 1
+`
+
+type StillWaitingParams struct {
+	StaffID uuid.UUID
+	TableID uuid.UUID
+}
+
+// What else the person was buzzed for at the table and is not over: the last
+// one's kind.
+func (q *Queries) StillWaiting(ctx context.Context, arg StillWaitingParams) (string, error) {
+	row := q.db.QueryRow(ctx, stillWaiting, arg.StaffID, arg.TableID)
+	var kind string
+	err := row.Scan(&kind)
+	return kind, err
 }
 
 const waiterSetting = `-- name: WaiterSetting :one
@@ -317,10 +423,12 @@ const waitingBuzzes = `-- name: WaitingBuzzes :many
 SELECT b.id, b.staff_id, b.text, b.at, b.event_id,
        coalesce((SELECT max(s.sent_at) FROM buzzes s WHERE s.staff_id = b.staff_id AND s.outcome IN ('sent', 'failed')),
                 'epoch')::timestamptz AS last_sent,
-       e.waiter_kind, e.table_id, t.name AS table_name
+       e.waiter_kind, e.table_id, t.name AS table_name,
+       coalesce(r.state = 'ended', false)::boolean AS done
 FROM buzzes b
-LEFT JOIN events e ON e.id = b.event_id
-LEFT JOIN tables t ON t.id = e.table_id
+LEFT JOIN events e   ON e.id = b.event_id
+LEFT JOIN tables t   ON t.id = e.table_id
+LEFT JOIN requests r ON r.id = b.request_id
 WHERE b.sent_at IS NULL
 ORDER BY b.staff_id, b.id
 FOR UPDATE OF b SKIP LOCKED
@@ -336,6 +444,7 @@ type WaitingBuzzesRow struct {
 	WaiterKind *string
 	TableID    *uuid.UUID
 	TableName  *string
+	Done       bool
 }
 
 // --- Sending ----------------------------------------------------------------------------------
@@ -362,6 +471,7 @@ func (q *Queries) WaitingBuzzes(ctx context.Context) ([]WaitingBuzzesRow, error)
 			&i.WaiterKind,
 			&i.TableID,
 			&i.TableName,
+			&i.Done,
 		); err != nil {
 			return nil, err
 		}

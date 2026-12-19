@@ -618,3 +618,85 @@ func TestAMoveNeedsABranchThatIsOpen(t *testing.T) {
 		t.Errorf("%d entries for refused moves", n)
 	}
 }
+
+// --- Deleting (19 December 2026) --------------------------------------------------
+
+// A person is deleted once switched off, or at once when they never did
+// anything. What they did stays, under their name; their code is free.
+func TestDeletingAPerson(t *testing.T) {
+	c := newCafe(t)
+	order := uuid.New()
+	area, table, visit := uuid.New(), uuid.New(), uuid.New()
+	c.exec(`INSERT INTO areas (id, branch_id, name) VALUES ($1, $2, 'Hall')`, area, c.bole)
+	c.exec(`INSERT INTO tables (id, branch_id, area_id, number, sticker_code) VALUES ($1, $2, $3, 1, 'sticker-0000001')`, table, c.bole, area)
+	c.exec(`INSERT INTO table_visits (id, branch_id, table_id, state, opened_at, opened_by) VALUES ($1, $2, $3, 'open', now(), $4)`, visit, c.bole, table, c.dawit)
+	c.exec(`INSERT INTO orders (id, branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at)
+		VALUES ($1, $2, $3, $4, 'waiter', $5, $6, 'confirmed', now(), $6, now())`, order, c.bole, table, visit, uuid.New(), c.dawit)
+	c.exec(`INSERT INTO staff_devices (staff_id, phone_id, push_token) VALUES ($1, 'phone', 'token')`, c.dawit)
+
+	// Dawit has worked here and is switched on.
+	if a := c.do(c.asSara, "DELETE", "/staff/"+id(c.dawit), nil); a.status != 409 || a.code() != staff.CodeSwitchOffFirst {
+		t.Fatalf("a waiter at work: %d %s", a.status, a.body)
+	}
+	// Who may: a manager their waiters, the owner anybody but themselves.
+	for _, tc := range []struct {
+		who    *actor.Actor
+		person uuid.UUID
+		status int
+	}{{c.asDawit, c.abel, 403}, {c.asMeron, c.abel, 404}, {c.asSara, c.sara, 403}, {c.asOwner, c.owner, 404}} {
+		if a := c.do(tc.who, "DELETE", "/staff/"+id(tc.person), nil); a.status != tc.status {
+			t.Errorf("%s deletes %s: %d, want %d", tc.who.Role, tc.person, a.status, tc.status)
+		}
+	}
+
+	c.do(c.asSara, "PATCH", "/staff/"+id(c.dawit), map[string]any{"active": false})
+	if a := c.do(c.asSara, "DELETE", "/staff/"+id(c.dawit), nil); a.status != 204 {
+		t.Fatalf("switched off: %d %s", a.status, a.body)
+	}
+	// Abel never did anything: at once.
+	if a := c.do(c.asSara, "DELETE", "/staff/"+id(c.abel), nil); a.status != 204 {
+		t.Fatalf("never at work: %d %s", a.status, a.body)
+	}
+
+	var list staff.StaffList
+	if err := json.Unmarshal(c.do(c.asSara, "GET", "/branches/"+id(c.bole)+"/staff", nil).body, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Staff) != 1 || list.Staff[0].ID != c.sara {
+		t.Errorf("Bole's people: %+v", list.Staff)
+	}
+	gone := "/staff/" + id(c.dawit)
+	for what, a := range map[string]answer{
+		"delete again": c.do(c.asOwner, "DELETE", gone, nil),
+		"switch on":    c.do(c.asOwner, "PATCH", gone, map[string]any{"active": true}),
+		"a new PIN":    c.do(c.asOwner, "PUT", gone+"/pin", map[string]any{"pin": "7305"}),
+	} {
+		if a.status != 404 {
+			t.Errorf("%s: %d %s", what, a.status, a.body)
+		}
+	}
+	// His order still names him, and his phone is signed out.
+	var name string
+	var phones int
+	if err := c.db.QueryRow(context.Background(), `SELECT s.name, (SELECT count(*) FROM staff_devices WHERE staff_id = s.id AND (removed_at IS NULL OR push_token IS NOT NULL))
+		FROM orders o JOIN staff s ON s.id = o.handled_by WHERE o.id = $1`, order).Scan(&name, &phones); err != nil || name != "Dawit Bekele" || phones != 0 {
+		t.Errorf("the order's waiter is %q, %d phones still in (%v)", name, phones, err)
+	}
+	if !reflect.DeepEqual(c.shifts.staff, []uuid.UUID{c.dawit, c.dawit, c.abel}) {
+		t.Errorf("taken off the shifts: %v", c.shifts.staff)
+	}
+	// The code is free for somebody else.
+	a := c.do(c.asOwner, "POST", "/branches/"+id(c.bole)+"/staff", map[string]any{"name": "New Dawit", "role": "waiter", "code": "1042", "pin": "7305"})
+	if a.status != 201 {
+		t.Errorf("his code again: %d %s", a.status, a.body)
+	}
+	var deleted int
+	for _, e := range c.entries() {
+		if e.Action == "staff.deleted" {
+			deleted++
+		}
+	}
+	if deleted != 2 {
+		t.Errorf("%d deletions in the log, want 2", deleted)
+	}
+}

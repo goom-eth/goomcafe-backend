@@ -11,10 +11,58 @@ import (
 	"github.com/google/uuid"
 )
 
+const bankAccountsChanged = `-- name: BankAccountsChanged :exec
+UPDATE bank_account_list SET version = version + 1, changed_at = now(), changed_by = $1::uuid
+`
+
+// A new version of the list, which the banks' job sends to Goom Verify.
+func (q *Queries) BankAccountsChanged(ctx context.Context, by uuid.UUID) error {
+	_, err := q.db.Exec(ctx, bankAccountsChanged, by)
+	return err
+}
+
+const branchBusy = `-- name: BranchBusy :one
+SELECT (EXISTS (SELECT 1 FROM table_visits v WHERE v.branch_id = $1::uuid AND v.state IN ('open', 'bill'))
+     OR EXISTS (SELECT 1 FROM orders o WHERE o.branch_id = $1::uuid AND o.state = 'waiting'))::boolean AS busy
+`
+
+// Whether guests are at the branch's tables: an open bill, or an order that
+// waits for a waiter.
+func (q *Queries) BranchBusy(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, branchBusy, id)
+	var busy bool
+	err := row.Scan(&busy)
+	return busy, err
+}
+
+const branchHasHistory = `-- name: BranchHasHistory :one
+SELECT (EXISTS (SELECT 1 FROM orders WHERE branch_id = $1::uuid)
+     OR EXISTS (SELECT 1 FROM payments WHERE branch_id = $1::uuid)
+     OR EXISTS (SELECT 1 FROM stock_movements WHERE branch_id = $1::uuid))::boolean AS found
+`
+
+// Whether the branch ever served a guest, or its stock was ever written down.
+func (q *Queries) BranchHasHistory(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, branchHasHistory, id)
+	var found bool
+	err := row.Scan(&found)
+	return found, err
+}
+
+const closeBranchShifts = `-- name: CloseBranchShifts :exec
+UPDATE shifts SET state = 'closed', closed_at = now()
+WHERE branch_id = $1 AND state = 'open'
+`
+
+func (q *Queries) CloseBranchShifts(ctx context.Context, branchID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, closeBranchShifts, branchID)
+	return err
+}
+
 const createBranch = `-- name: CreateBranch :one
 INSERT INTO branches (name, address)
 VALUES ($1, $2)
-RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
+RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover, deleted_at
 `
 
 type CreateBranchParams struct {
@@ -36,12 +84,91 @@ func (q *Queries) CreateBranch(ctx context.Context, arg CreateBranchParams) (Bra
 		&i.ClosingMinute,
 		&i.NameAm,
 		&i.Cover,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
+const deleteBranch = `-- name: DeleteBranch :exec
+UPDATE branches
+SET deleted_at = now(), active = false
+WHERE id = $1
+`
+
+// Gone from every list, for good. The row stays for the orders, payments and
+// reports of the branch; its name is free again.
+func (q *Queries) DeleteBranch(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteBranch, id)
+	return err
+}
+
+const deleteBranchStaff = `-- name: DeleteBranchStaff :many
+UPDATE staff
+SET deleted_at    = now(),
+    active        = false,
+    on_shift      = false,
+    token_version = token_version + 1
+WHERE branch_id = $1::uuid AND deleted_at IS NULL
+RETURNING id, name
+`
+
+type DeleteBranchStaffRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// Its people go with it, as one person deleted does (package staff).
+func (q *Queries) DeleteBranchStaff(ctx context.Context, branchID uuid.UUID) ([]DeleteBranchStaffRow, error) {
+	rows, err := q.db.Query(ctx, deleteBranchStaff, branchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeleteBranchStaffRow{}
+	for rows.Next() {
+		var i DeleteBranchStaffRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const forgetBranchAccounts = `-- name: ForgetBranchAccounts :execrows
+DELETE FROM bank_accounts WHERE branch_id = $1::uuid
+`
+
+// Its own bank accounts: no payment is checked against them any more.
+func (q *Queries) ForgetBranchAccounts(ctx context.Context, branchID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, forgetBranchAccounts, branchID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const forgetPhones = `-- name: ForgetPhones :exec
+UPDATE staff_devices
+SET removed_at = coalesce(removed_at, now()), removed_by = coalesce(removed_by, $1::uuid), push_token = NULL
+WHERE staff_id = ANY ($2::uuid[])
+`
+
+type ForgetPhonesParams struct {
+	By       uuid.UUID
+	StaffIds []uuid.UUID
+}
+
+func (q *Queries) ForgetPhones(ctx context.Context, arg ForgetPhonesParams) error {
+	_, err := q.db.Exec(ctx, forgetPhones, arg.By, arg.StaffIds)
+	return err
+}
+
 const getBranch = `-- name: GetBranch :one
-SELECT id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
+SELECT id, name, address, active, created_at, updated_at, closing_minute, name_am, cover, deleted_at
 FROM branches
 WHERE id = $1
 `
@@ -59,14 +186,15 @@ func (q *Queries) GetBranch(ctx context.Context, id uuid.UUID) (Branch, error) {
 		&i.ClosingMinute,
 		&i.NameAm,
 		&i.Cover,
+		&i.DeletedAt,
 	)
 	return i, err
 }
 
 const getBranchForUpdate = `-- name: GetBranchForUpdate :one
-SELECT id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
+SELECT id, name, address, active, created_at, updated_at, closing_minute, name_am, cover, deleted_at
 FROM branches
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE
 `
 
@@ -83,6 +211,7 @@ func (q *Queries) GetBranchForUpdate(ctx context.Context, id uuid.UUID) (Branch,
 		&i.ClosingMinute,
 		&i.NameAm,
 		&i.Cover,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -169,14 +298,16 @@ func (q *Queries) ListActiveBranchNames(ctx context.Context) ([]ListActiveBranch
 }
 
 const listBranches = `-- name: ListBranches :many
-SELECT id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
+SELECT id, name, address, active, created_at, updated_at, closing_minute, name_am, cover, deleted_at
 FROM branches
-ORDER BY lower(name)
+WHERE deleted_at IS NULL OR $1::boolean
+ORDER BY lower(name), created_at
 `
 
-// Every branch, switched off or not, by name.
-func (q *Queries) ListBranches(ctx context.Context) ([]Branch, error) {
-	rows, err := q.db.Query(ctx, listBranches)
+// Every branch, switched off or not, by name. Those deleted only when they are
+// asked for: the history still needs their names.
+func (q *Queries) ListBranches(ctx context.Context, withDeleted bool) ([]Branch, error) {
+	rows, err := q.db.Query(ctx, listBranches, withDeleted)
 	if err != nil {
 		return nil, err
 	}
@@ -194,6 +325,7 @@ func (q *Queries) ListBranches(ctx context.Context) ([]Branch, error) {
 			&i.ClosingMinute,
 			&i.NameAm,
 			&i.Cover,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -209,7 +341,7 @@ const setBranchCover = `-- name: SetBranchCover :one
 UPDATE branches
 SET cover = $1
 WHERE id = $2
-RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
+RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover, deleted_at
 `
 
 type SetBranchCoverParams struct {
@@ -231,6 +363,7 @@ func (q *Queries) SetBranchCover(ctx context.Context, arg SetBranchCoverParams) 
 		&i.ClosingMinute,
 		&i.NameAm,
 		&i.Cover,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -263,7 +396,7 @@ const setClosingMinute = `-- name: SetClosingMinute :one
 UPDATE branches
 SET closing_minute = $1
 WHERE id = $2
-RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
+RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover, deleted_at
 `
 
 type SetClosingMinuteParams struct {
@@ -285,6 +418,7 @@ func (q *Queries) SetClosingMinute(ctx context.Context, arg SetClosingMinutePara
 		&i.ClosingMinute,
 		&i.NameAm,
 		&i.Cover,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -296,7 +430,7 @@ SET name    = $1,
     address = $3,
     active  = $4
 WHERE id = $5
-RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover
+RETURNING id, name, address, active, created_at, updated_at, closing_minute, name_am, cover, deleted_at
 `
 
 type UpdateBranchParams struct {
@@ -327,6 +461,7 @@ func (q *Queries) UpdateBranch(ctx context.Context, arg UpdateBranchParams) (Bra
 		&i.ClosingMinute,
 		&i.NameAm,
 		&i.Cover,
+		&i.DeletedAt,
 	)
 	return i, err
 }

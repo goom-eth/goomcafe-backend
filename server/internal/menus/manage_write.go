@@ -80,7 +80,7 @@ type fields struct {
 	description   *string
 	descriptionAm *string
 	price         int64
-	fasting       bool
+	fasting       *bool
 	tags          []string
 	popular       bool
 	sizes         []part
@@ -119,11 +119,8 @@ func readItem(w http.ResponseWriter, r *http.Request) (fields, error) {
 	if req.PriceCents != nil {
 		f.price = *req.PriceCents
 	}
-	if req.Fasting == nil {
-		v.Add("fasting", "required", "Say whether it is fasting food.")
-	} else {
-		f.fasting = *req.Fasting
-	}
+	// It need not be said: injera and other extras are neither.
+	f.fasting = req.Fasting
 	if len(req.Tags) > maxTags {
 		v.Range("tags", int64(len(req.Tags)), 0, maxTags)
 	}
@@ -1259,6 +1256,12 @@ func (m *manage) saveBranchItem(w http.ResponseWriter, r *http.Request) error {
 	})
 }
 
+// sameFasting reports whether two dishes say the same of fasting; nil says
+// nothing.
+func sameFasting(a, b *bool) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
 // differences are the fields of the asked dish that differ from the cafe
 // dish: the branch's changes. Its own photo stays a change.
 func differences(ctx context.Context, q *menusdb.Queries, cafe dish, f fields, before []string) ([]string, error) {
@@ -1274,7 +1277,7 @@ func differences(ctx context.Context, q *menusdb.Queries, cafe dish, f fields, b
 	add(fieldDescription, !eqText(f.description, cafe.Description))
 	add(fieldDescriptionAm, !eqText(f.descriptionAm, cafe.DescriptionAm))
 	add(fieldPrice, f.price != cafe.PriceCents)
-	add(fieldFasting, f.fasting != cafe.Fasting)
+	add(fieldFasting, !sameFasting(f.fasting, cafe.Fasting))
 	add(fieldTags, !slices.Equal(f.tags, orNone(cafe.Tags)))
 	add(fieldPopular, f.popular != cafe.Popular)
 	sizes, err := sizeStore(q).list(ctx, cafe.ID)

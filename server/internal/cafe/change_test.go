@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
@@ -55,6 +56,9 @@ func (w *world) exec(sql string, args ...any) {
 	}
 }
 
+// ownerPassword is the one the world's owner signs in with.
+const ownerPassword = "ቡና is served at nine"
+
 type answer struct {
 	status int
 	body   []byte
@@ -90,7 +94,13 @@ func (a answer) decode(t *testing.T, v any) {
 func (w *world) do(who *actor.Actor, method, path string, body any) answer {
 	w.t.Helper()
 	root := httpx.NewRouter()
-	cafe.Register(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), w.db, audit.New(nil))
+	confirm := func(_ *http.Request, password string) error {
+		if password != ownerPassword {
+			return apierr.New(http.StatusBadRequest, "invalid_credentials", "The password is wrong.")
+		}
+		return nil
+	}
+	cafe.RegisterWith(access.NewRouter(root.Group("/api/v1"), accesstest.As(who)), w.db, audit.New(nil), nil, nil, confirm)
 	var buf bytes.Buffer
 	if body != nil {
 		if s, ok := body.(string); ok {
@@ -402,5 +412,76 @@ func TestClosingTimesAreChecked(t *testing.T) {
 	}
 	if n := len(w.entries()); n != 0 {
 		t.Errorf("%d entries for refused changes", n)
+	}
+}
+
+// --- Deleting a branch (19 December 2026) -------------------------------------
+
+func TestDeleteABranch(t *testing.T) {
+	w := newWorld(t)
+	bole := "/branches/" + w.bole.String()
+	yes := map[string]any{"password": ownerPassword}
+	area, table, visit := uuid.New(), uuid.New(), uuid.New()
+	w.exec(`INSERT INTO areas (id, branch_id, name) VALUES ($1, $2, 'Hall')`, area, w.bole)
+	w.exec(`INSERT INTO tables (id, branch_id, area_id, number, sticker_code) VALUES ($1, $2, $3, 1, 'sticker-0000001')`, table, w.bole, area)
+	w.exec(`INSERT INTO table_visits (id, branch_id, table_id, state, opened_at, opened_by) VALUES ($1, $2, $3, 'open', now(), $4)`, visit, w.bole, table, w.waiter.StaffID)
+	w.exec(`INSERT INTO orders (branch_id, table_id, visit_id, source, client_id, sent_by, state, sent_at, handled_by, handled_at)
+		VALUES ($1, $2, $3, 'waiter', $4, $5, 'confirmed', now(), $5, now())`, w.bole, table, visit, uuid.New(), w.waiter.StaffID)
+	w.exec(`INSERT INTO shifts (branch_id, name, state, opened_at) VALUES ($1, 'Morning', 'open', now())`, w.bole)
+	w.exec(`INSERT INTO banks (code, name, kind, down, position) VALUES ('cbe', 'CBE', 'bank', false, 0)`)
+	w.exec(`INSERT INTO bank_accounts (position, branch_id, bank, number) VALUES (0, NULL, 'cbe', '1000'), (1, $1, 'cbe', '2000')`, w.bole)
+
+	// Only the owner, with their password.
+	if a := w.do(w.manager, "POST", bole+"/delete", yes); a.status != 403 {
+		t.Errorf("a manager: %d", a.status)
+	}
+	if a := w.do(w.owner, "POST", bole+"/delete", map[string]any{"password": "guess"}); a.status != 400 || a.code() != "invalid_credentials" {
+		t.Errorf("a wrong password: %d %s", a.status, a.body)
+	}
+	if a := w.do(w.owner, "POST", bole+"/delete", map[string]any{"password": ""}); a.status != 422 {
+		t.Errorf("no password: %d", a.status)
+	}
+	// Guests are there, switched off or not; then it has a history.
+	w.exec(`UPDATE branches SET active = false WHERE id = $1`, w.bole)
+	if a := w.do(w.owner, "POST", bole+"/delete", yes); a.status != 409 || a.code() != cafe.CodeBranchBusy {
+		t.Errorf("with an open bill: %d %s", a.status, a.body)
+	}
+	w.exec(`UPDATE table_visits SET state = 'settled', closed_at = now()`)
+	w.exec(`UPDATE branches SET active = true WHERE id = $1`, w.bole)
+	if a := w.do(w.owner, "POST", bole+"/delete", yes); a.status != 409 || a.code() != cafe.CodeSwitchOffFirst {
+		t.Errorf("switched on, with a history: %d %s", a.status, a.body)
+	}
+	w.do(w.owner, "PATCH", bole, map[string]any{"active": false})
+	if a := w.do(w.owner, "POST", bole+"/delete", yes); a.status != 204 {
+		t.Fatalf("deleting: %d %s", a.status, a.body)
+	}
+	// Piassa never served anybody: at once.
+	if a := w.do(w.owner, "POST", "/branches/"+w.piassa.String()+"/delete", yes); a.status != 204 {
+		t.Fatalf("an empty branch: %d %s", a.status, a.body)
+	}
+
+	// Gone from the list; there for the history, under its name.
+	var now, all cafe.BranchList
+	w.do(w.owner, "GET", "/branches", nil).decode(t, &now)
+	w.do(w.owner, "GET", "/branches?deleted=true", nil).decode(t, &all)
+	if len(now.Branches) != 0 || len(all.Branches) != 2 || !all.Branches[0].Deleted || all.Branches[0].Name != "Bole" {
+		t.Errorf("the lists: %+v; with the deleted: %+v", now.Branches, all.Branches)
+	}
+	var orders, people, shifts, accounts, version int
+	err := w.db.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM orders WHERE branch_id = $1),
+		(SELECT count(*) FROM staff WHERE branch_id = $1 AND deleted_at IS NULL), (SELECT count(*) FROM shifts WHERE state = 'open'),
+		(SELECT count(*) FROM bank_accounts), (SELECT version FROM bank_account_list)`, w.bole).Scan(&orders, &people, &shifts, &accounts, &version)
+	if err != nil || orders != 1 || people != 0 || shifts != 0 || accounts != 1 || version != 1 {
+		t.Errorf("orders %d (kept), people %d, open shifts %d, accounts %d (the cafe's), list version %d (%v)", orders, people, shifts, accounts, version, err)
+	}
+	if a := w.do(w.owner, "PATCH", bole, map[string]any{"active": true}); a.status != 404 {
+		t.Errorf("switching a deleted branch on: %d", a.status)
+	}
+	if a := w.do(w.owner, "POST", bole+"/delete", yes); a.status != 404 {
+		t.Errorf("deleting it again: %d", a.status)
+	}
+	// Its name is free.
+	if a := w.do(w.owner, "POST", "/branches", map[string]any{"name": "Bole"}); a.status != 201 {
+		t.Errorf("a new Bole: %d %s", a.status, a.body)
 	}
 }

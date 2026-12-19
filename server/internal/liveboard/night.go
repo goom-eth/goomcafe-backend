@@ -59,6 +59,11 @@ type NightReport struct {
 	Stock any `json:"stock"`
 }
 
+// empty reports whether nothing happened in the day.
+func (n NightReport) empty() bool {
+	return len(n.Orders) == 0 && len(n.Payments) == 0 && len(n.LeftUnpaid) == 0 && len(n.Ratings) == 0
+}
+
 // NightPayment is a payment taken in the day.
 type NightPayment struct {
 	ID         uuid.UUID `json:"id"`
@@ -154,7 +159,7 @@ func (b *Board) nightReports(w http.ResponseWriter, r *http.Request) error {
 		v.Add("to", "out_of_range", "Must be from the day of from to 91 days after it.")
 		return v.Err()
 	}
-	branches, err := b.reached(r, only)
+	branches, off, err := b.reached(r, only)
 	if err != nil {
 		return err
 	}
@@ -190,6 +195,10 @@ func (b *Board) nightReports(w http.ResponseWriter, r *http.Request) error {
 			})
 			if err != nil {
 				return err
+			}
+			// A branch switched off or deleted is in the list for the days it worked.
+			if off[branch] && rep.empty() {
+				continue
 			}
 			if !now.Before(d.End) {
 				end := d.End

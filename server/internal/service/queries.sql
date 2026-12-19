@@ -448,6 +448,14 @@ SET state = 'ended', ended_at = @now::timestamptz, end_reason = @end_reason::tex
 WHERE id = @id AND state <> 'ended'
 RETURNING *;
 
+-- name: EndCalls :many
+-- The table's open calls end, handled: a waiter said so, or did something at
+-- the table. "Bill please" ends with the bill.
+UPDATE requests
+SET state = 'ended', ended_at = @now::timestamptz, end_reason = 'handled', ended_by = @ended_by::uuid
+WHERE table_id = @table_id AND kind = 'call' AND state <> 'ended'
+RETURNING *;
+
 -- name: AskForBill :one
 -- The visit moves to the bill stage. Asking again changes nothing.
 UPDATE table_visits

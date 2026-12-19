@@ -11,6 +11,42 @@ import (
 	"github.com/google/uuid"
 )
 
+const getBranch = `-- name: GetBranch :one
+SELECT c.name      AS cafe_name,
+       c.languages AS cafe_languages,
+       c.logo      AS cafe_logo,
+       b.name      AS branch_name,
+       b.name_am   AS branch_name_am,
+       b.cover     AS branch_cover
+FROM branches b
+CROSS JOIN cafe c
+WHERE b.id = $1 AND b.active
+`
+
+type GetBranchRow struct {
+	CafeName      string
+	CafeLanguages []string
+	CafeLogo      *string
+	BranchName    string
+	BranchNameAm  *string
+	BranchCover   *string
+}
+
+// A branch whose menu anybody may read: one that is switched on.
+func (q *Queries) GetBranch(ctx context.Context, id uuid.UUID) (GetBranchRow, error) {
+	row := q.db.QueryRow(ctx, getBranch, id)
+	var i GetBranchRow
+	err := row.Scan(
+		&i.CafeName,
+		&i.CafeLanguages,
+		&i.CafeLogo,
+		&i.BranchName,
+		&i.BranchNameAm,
+		&i.BranchCover,
+	)
+	return i, err
+}
+
 const getTable = `-- name: GetTable :one
 SELECT c.name      AS cafe_name,
        c.languages AS cafe_languages,
@@ -123,7 +159,7 @@ type ListItemsRow struct {
 	PriceCents    int64
 	Photo         *string
 	SoldOut       bool
-	Fasting       bool
+	Fasting       *bool
 	Popular       bool
 	OptionChoice  string
 	Kind          string

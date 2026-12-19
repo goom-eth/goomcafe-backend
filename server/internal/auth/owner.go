@@ -113,6 +113,28 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) error {
 	})
 }
 
+// ConfirmOwner checks the password of the owner who makes the request, for
+// something that cannot be undone. Wrong ones are limited like a login, and
+// count with the logins, so that it is no way around their limit; a wrong one
+// answers 400 invalid_credentials.
+func (s *Service) ConfirmOwner(r *http.Request, password string) error {
+	caller := actor.Must(r.Context())
+	own, err := s.q.GetOwnerSettings(r.Context(), caller.StaffID)
+	if err != nil {
+		return err
+	}
+	_, ok, err := s.try(r, attempt{owner: true, login: own.Login, secret: password}, func(row authdb.GetStaffByLoginRow) bool {
+		return row.ID == caller.StaffID
+	})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return apierr.New(http.StatusBadRequest, CodeInvalidCredentials, "The password is wrong.")
+	}
+	return nil
+}
+
 // CodePhoneTaken: someone else already logs in with that number.
 const CodePhoneTaken apierr.Code = "phone_taken"
 

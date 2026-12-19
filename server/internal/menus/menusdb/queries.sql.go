@@ -153,7 +153,7 @@ type CopiesOfItemRow struct {
 	DescriptionAm   *string
 	PriceCents      int64
 	Photo           *string
-	Fasting         bool
+	Fasting         *bool
 	Tags            []string
 	Popular         bool
 	OptionChoice    string
@@ -1331,7 +1331,7 @@ type ManageCreateItemParams struct {
 	DescriptionAm *string
 	PriceCents    int64
 	Photo         *string
-	Fasting       bool
+	Fasting       *bool
 	Tags          []string
 	Popular       bool
 	OptionChoice  string
@@ -1440,7 +1440,7 @@ type ManageItemForUpdateRow struct {
 	DescriptionAm   *string
 	PriceCents      int64
 	Photo           *string
-	Fasting         bool
+	Fasting         *bool
 	Tags            []string
 	Popular         bool
 	OptionChoice    string
@@ -1502,7 +1502,7 @@ type ManageItemsRow struct {
 	DescriptionAm   *string
 	PriceCents      int64
 	Photo           *string
-	Fasting         bool
+	Fasting         *bool
 	Tags            []string
 	Popular         bool
 	OptionChoice    string
@@ -1751,7 +1751,7 @@ type ManageUpdateItemParams struct {
 	DescriptionAm *string
 	PriceCents    int64
 	Photo         *string
-	Fasting       bool
+	Fasting       *bool
 	Tags          []string
 	Popular       bool
 	OptionChoice  string

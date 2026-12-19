@@ -11,7 +11,8 @@ package stock
 // The unit is what people read and type: g or kg, ml or l, piece, bottle.
 // Amounts are always whole numbers of the base unit (g for kg, ml for l), so
 // that g and kg, or ml and l, may be swapped at any time; another unit only
-// while no branch counted the ingredient and no recipe uses it.
+// while no branch counted the ingredient and no recipe uses it. The cafe's own
+// measures of it are in measures.go.
 
 import (
 	"context"
@@ -58,6 +59,10 @@ type ManageIngredient struct {
 	NameAm *string   `json:"name_am"`
 	Unit   string    `json:"unit"`
 	Kind   string    `json:"kind"`
+	// UnitName is what one of it is called, when not "piece"; null for none.
+	UnitName   *string `json:"unit_name"`
+	UnitNameAm *string `json:"unit_name_am"`
+	Packs      []Pack  `json:"packs"`
 }
 
 func (s *Stock) registerManage(api *access.Router) {
@@ -88,7 +93,9 @@ func cafeIngredients(ctx context.Context, q *stockdb.Queries) ([]ManageIngredien
 	}
 	out := make([]ManageIngredient, len(rows))
 	for i, r := range rows {
-		out[i] = ManageIngredient(r)
+		if out[i], err = manageIngredientOf(r); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -111,6 +118,11 @@ type cafeIngredientWrite struct {
 	NameAm *string `json:"name_am"`
 	Unit   string  `json:"unit"`
 	Kind   string  `json:"kind"`
+	// The measures, all three together. A change that names no packs keeps
+	// them all: a page from before 0.36.0 does not know them.
+	UnitName   *string `json:"unit_name"`
+	UnitNameAm *string `json:"unit_name_am"`
+	Packs      []Pack  `json:"packs"`
 }
 
 // readIngredient checks a ManageIngredientCreate (kind) or a
@@ -129,6 +141,7 @@ func readIngredient(w http.ResponseWriter, r *http.Request, withKind bool) (cafe
 	case !pageUnits[req.Unit]:
 		v.Add("unit", "invalid", `Must be "g", "kg", "ml", "l", "piece" or "bottle".`)
 	}
+	readMeasures(&v, &req)
 	if withKind {
 		switch {
 		case req.Kind == "":
@@ -158,8 +171,13 @@ func (s *Stock) addCafeIngredient(w http.ResponseWriter, r *http.Request) error 
 		} else if !db.IsNoRows(err) {
 			return err
 		}
+		packs, err := packsJSON(req.Packs)
+		if err != nil {
+			return err
+		}
 		id, err := q.CreateCafeIngredient(ctx, stockdb.CreateCafeIngredientParams{
 			Name: req.Name, NameAm: req.NameAm, Unit: req.Unit, Kind: req.Kind,
+			UnitName: req.UnitName, UnitNameAm: req.UnitNameAm, Packs: packs,
 		})
 		if db.IsUnique(err, "cafe_ingredients_name_key") {
 			return nameTaken()
@@ -170,7 +188,8 @@ func (s *Stock) addCafeIngredient(w http.ResponseWriter, r *http.Request) error 
 		if err := s.audit.Record(ctx, tx, audit.Entry{
 			Action: actionCafeIngredientCreated, ThingType: thingCafeIngredient, ThingID: id,
 			Details: audit.Details{}.Change("name", nil, req.Name).Change("name_am", nil, req.NameAm).
-				Change("unit", nil, req.Unit).Change("kind", nil, req.Kind),
+				Change("unit", nil, req.Unit).Change("kind", nil, req.Kind).
+				Change("unit_name", nil, text(req.UnitName)).Change("packs", "", packWords(req.Packs)),
 		}); err != nil {
 			return err
 		}
@@ -208,6 +227,21 @@ func (s *Stock) changeCafeIngredient(w http.ResponseWriter, r *http.Request) err
 		if invalid != nil {
 			return invalid
 		}
+		had, err := packsOf(before.Packs)
+		if err != nil {
+			return err
+		}
+		if req.Packs == nil {
+			req.UnitName, req.UnitNameAm, req.Packs = before.UnitName, before.UnitNameAm, had
+			// Measures of another base unit mean nothing.
+			if baseUnit(req.Unit) != baseUnit(before.Unit) {
+				req.UnitName, req.UnitNameAm, req.Packs = nil, nil, nil
+			}
+		}
+		packs, err := packsJSON(req.Packs)
+		if err != nil {
+			return err
+		}
 		if baseUnit(req.Unit) != baseUnit(before.Unit) {
 			used, err := q.CafeIngredientUsed(ctx, id)
 			if err != nil {
@@ -223,7 +257,9 @@ func (s *Stock) changeCafeIngredient(w http.ResponseWriter, r *http.Request) err
 		} else if err != nil && !db.IsNoRows(err) {
 			return err
 		}
-		err = q.UpdateCafeIngredient(ctx, stockdb.UpdateCafeIngredientParams{ID: id, Name: req.Name, NameAm: req.NameAm, Unit: req.Unit})
+		err = q.UpdateCafeIngredient(ctx, stockdb.UpdateCafeIngredientParams{
+			ID: id, Name: req.Name, NameAm: req.NameAm, Unit: req.Unit, UnitName: req.UnitName, UnitNameAm: req.UnitNameAm, Packs: packs,
+		})
 		if db.IsUnique(err, "cafe_ingredients_name_key") {
 			return nameTaken()
 		}
@@ -241,7 +277,8 @@ func (s *Stock) changeCafeIngredient(w http.ResponseWriter, r *http.Request) err
 			return err
 		}
 		details := audit.Details{}.Change("name", before.Name, req.Name).Change("name_am", before.NameAm, req.NameAm).
-			Change("unit", before.Unit, req.Unit)
+			Change("unit", before.Unit, req.Unit).Change("unit_name", text(before.UnitName), text(req.UnitName)).
+			Change("packs", packWords(had), packWords(req.Packs))
 		if len(details) > 0 {
 			if err := s.audit.Record(ctx, tx, audit.Entry{
 				Action: actionCafeIngredientUpdated, ThingType: thingCafeIngredient, ThingID: id, Details: details,
@@ -278,7 +315,7 @@ func cafeIngredientFor(ctx context.Context, q *stockdb.Queries, name string, nam
 		if unit == "ml" || unit == "bottle" {
 			kind = "drink"
 		}
-		return q.CreateCafeIngredient(ctx, stockdb.CreateCafeIngredientParams{Name: n, NameAm: nameAm, Unit: unit, Kind: kind})
+		return q.CreateCafeIngredient(ctx, stockdb.CreateCafeIngredientParams{Name: n, NameAm: nameAm, Unit: unit, Kind: kind, Packs: []byte("[]")})
 	}
 	return uuid.Nil, apierr.Conflict(CodeNameTaken, "The cafe already has an ingredient of that name in another unit.")
 }

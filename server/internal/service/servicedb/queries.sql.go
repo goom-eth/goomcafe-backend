@@ -689,6 +689,58 @@ func (q *Queries) EndAlert(ctx context.Context, id uuid.UUID) (Request, error) {
 	return i, err
 }
 
+const endCalls = `-- name: EndCalls :many
+UPDATE requests
+SET state = 'ended', ended_at = $1::timestamptz, end_reason = 'handled', ended_by = $2::uuid
+WHERE table_id = $3 AND kind = 'call' AND state <> 'ended'
+RETURNING id, branch_id, table_id, visit_id, kind, order_id, waiter_id, taps, state, opened_at, last_tap_at, reminded_at, alert_at, ended_at, end_reason, ended_by
+`
+
+type EndCallsParams struct {
+	Now     time.Time
+	EndedBy uuid.UUID
+	TableID uuid.UUID
+}
+
+// The table's open calls end, handled: a waiter said so, or did something at
+// the table. "Bill please" ends with the bill.
+func (q *Queries) EndCalls(ctx context.Context, arg EndCallsParams) ([]Request, error) {
+	rows, err := q.db.Query(ctx, endCalls, arg.Now, arg.EndedBy, arg.TableID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Request{}
+	for rows.Next() {
+		var i Request
+		if err := rows.Scan(
+			&i.ID,
+			&i.BranchID,
+			&i.TableID,
+			&i.VisitID,
+			&i.Kind,
+			&i.OrderID,
+			&i.WaiterID,
+			&i.Taps,
+			&i.State,
+			&i.OpenedAt,
+			&i.LastTapAt,
+			&i.RemindedAt,
+			&i.AlertAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.EndedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const endOrderRequest = `-- name: EndOrderRequest :one
 UPDATE requests
 SET state = 'ended', ended_at = $1::timestamptz, end_reason = 'confirmed', ended_by = $2::uuid

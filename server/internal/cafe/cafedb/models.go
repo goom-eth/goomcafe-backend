@@ -20,6 +20,7 @@ type Branch struct {
 	ClosingMinute int16
 	NameAm        *string
 	Cover         *string
+	DeletedAt     *time.Time
 }
 
 type Cafe struct {

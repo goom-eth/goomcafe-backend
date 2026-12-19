@@ -30,6 +30,8 @@ type Branch struct {
 	CoverURL *string `json:"cover_url"`
 	// ClosingTime ends the branch's day: "HH:MM", Addis time (point 24).
 	ClosingTime string `json:"closing_time"`
+	// Deleted is a branch kept only for the history that names it.
+	Deleted bool `json:"deleted"`
 }
 
 // BranchList matches the BranchList schema in the contract.
@@ -52,6 +54,7 @@ func branchOf(b cafedb.Branch) Branch {
 	return Branch{
 		ID: b.ID, Name: b.Name, NameAm: b.NameAm, Address: b.Address, Active: b.Active,
 		CoverURL: PhotoURL(b.Cover), ClosingTime: clockTime(b.ClosingMinute),
+		Deleted: b.DeletedAt != nil,
 	}
 }
 
@@ -121,14 +124,15 @@ func (h *handlers) setClosingTime(w http.ResponseWriter, r *http.Request) error 
 
 // listBranches answers with the branches the caller works for: every branch
 // for the owner, his own for a manager or a waiter. The branch comes from
-// the login; the request cannot ask for another one.
+// the login; the request cannot ask for another one. The owner may ask for
+// the deleted ones too (?deleted=true): old orders and reports name them.
 func (h *handlers) listBranches(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	caller := actor.Must(ctx)
 
 	var rows []cafedb.Branch
 	if caller.IsOwner() {
-		all, err := h.q.ListBranches(ctx)
+		all, err := h.q.ListBranches(ctx, r.URL.Query().Get("deleted") == "true")
 		if err != nil {
 			return err
 		}
@@ -295,6 +299,102 @@ func (h *handlers) updateBranch(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return httpx.JSON(w, http.StatusOK, branchOf(b))
+}
+
+type branchDelete struct {
+	Password string `json:"password"`
+}
+
+// deleteBranch is POST /branches/{branch_id}/delete: the branch is gone from
+// every list, for good, with its people and its own bank accounts. Its
+// orders, payments and reports stay, under its name. The owner types their
+// password for it. The branch is switched off first, unless it never served
+// anybody; and no guest may be at its tables.
+func (h *handlers) deleteBranch(w http.ResponseWriter, r *http.Request) error {
+	id, err := access.PathID(r, "branch_id")
+	if err != nil {
+		return err
+	}
+	var req branchDelete
+	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+		return err
+	}
+	if req.Password == "" {
+		var v valid.Fields
+		v.Add("password", "required", "This field is required.")
+		return v.Err()
+	}
+	if h.confirm == nil {
+		return apierr.Forbidden("Branches cannot be deleted here.")
+	}
+	if err := h.confirm(r, req.Password); err != nil {
+		return err
+	}
+
+	ctx := r.Context()
+	err = h.db.InTx(ctx, func(tx db.Tx) error {
+		q := cafedb.New(tx)
+		b, err := q.GetBranchForUpdate(ctx, id)
+		if db.IsNoRows(err) {
+			return apierr.NotFound("There is no such branch.")
+		}
+		if err != nil {
+			return err
+		}
+		busy, err := q.BranchBusy(ctx, id)
+		if err != nil {
+			return err
+		}
+		if busy {
+			return apierr.Conflict(CodeBranchBusy, "Guests are at its tables: close their bills first.")
+		}
+		if b.Active {
+			found, err := q.BranchHasHistory(ctx, id)
+			if err != nil {
+				return err
+			}
+			if found {
+				return apierr.Conflict(CodeSwitchOffFirst, "Switch the branch off first: it has a history.")
+			}
+		}
+		people, err := q.DeleteBranchStaff(ctx, id)
+		if err != nil {
+			return err
+		}
+		ids, names := make([]uuid.UUID, len(people)), make([]string, len(people))
+		for i, p := range people {
+			ids[i], names[i] = p.ID, p.Name
+		}
+		if err := q.ForgetPhones(ctx, cafedb.ForgetPhonesParams{By: actor.Must(ctx).StaffID, StaffIds: ids}); err != nil {
+			return err
+		}
+		if err := q.CloseBranchShifts(ctx, id); err != nil {
+			return err
+		}
+		accounts, err := q.ForgetBranchAccounts(ctx, id)
+		if err != nil {
+			return err
+		}
+		if accounts > 0 {
+			if err := q.BankAccountsChanged(ctx, actor.Must(ctx).StaffID); err != nil {
+				return err
+			}
+		}
+		if err := q.DeleteBranch(ctx, id); err != nil {
+			return err
+		}
+		return h.audit.Record(ctx, tx, audit.Entry{
+			Action:    actionBranchDeleted,
+			ThingType: thingBranch,
+			ThingID:   id,
+			BranchID:  id,
+			Details:   audit.Details{}.Change("name", b.Name, nil).Change("staff", names, nil),
+		})
+	})
+	if err != nil {
+		return err
+	}
+	return httpx.NoContent(w)
 }
 
 // branchWriteError says "name_taken" for the one refusal a client can cause.

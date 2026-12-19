@@ -532,19 +532,22 @@ func (q *Queries) CafeHasRecipe(ctx context.Context, itemIds []uuid.UUID) ([]uui
 }
 
 const cafeIngredientForUpdate = `-- name: CafeIngredientForUpdate :one
-SELECT id, name, name_am, unit, kind, active
+SELECT id, name, name_am, unit, kind, active, unit_name, unit_name_am, packs
 FROM cafe_ingredients
 WHERE id = $1
 FOR UPDATE
 `
 
 type CafeIngredientForUpdateRow struct {
-	ID     uuid.UUID
-	Name   string
-	NameAm *string
-	Unit   string
-	Kind   string
-	Active bool
+	ID         uuid.UUID
+	Name       string
+	NameAm     *string
+	Unit       string
+	Kind       string
+	Active     bool
+	UnitName   *string
+	UnitNameAm *string
+	Packs      []byte
 }
 
 func (q *Queries) CafeIngredientForUpdate(ctx context.Context, id uuid.UUID) (CafeIngredientForUpdateRow, error) {
@@ -557,6 +560,9 @@ func (q *Queries) CafeIngredientForUpdate(ctx context.Context, id uuid.UUID) (Ca
 		&i.Unit,
 		&i.Kind,
 		&i.Active,
+		&i.UnitName,
+		&i.UnitNameAm,
+		&i.Packs,
 	)
 	return i, err
 }
@@ -608,18 +614,21 @@ func (q *Queries) CafeIngredientUsed(ctx context.Context, id uuid.UUID) (*bool, 
 
 const cafeIngredients = `-- name: CafeIngredients :many
 
-SELECT id, name, name_am, unit, kind
+SELECT id, name, name_am, unit, kind, unit_name, unit_name_am, packs
 FROM cafe_ingredients
 WHERE active
 ORDER BY lower(name), id
 `
 
 type CafeIngredientsRow struct {
-	ID     uuid.UUID
-	Name   string
-	NameAm *string
-	Unit   string
-	Kind   string
+	ID         uuid.UUID
+	Name       string
+	NameAm     *string
+	Unit       string
+	Kind       string
+	UnitName   *string
+	UnitNameAm *string
+	Packs      []byte
 }
 
 // ---- The staff pages' stock (/manage/, migration 00039) ----------------------------
@@ -639,6 +648,9 @@ func (q *Queries) CafeIngredients(ctx context.Context) ([]CafeIngredientsRow, er
 			&i.NameAm,
 			&i.Unit,
 			&i.Kind,
+			&i.UnitName,
+			&i.UnitNameAm,
+			&i.Packs,
 		); err != nil {
 			return nil, err
 		}
@@ -842,16 +854,19 @@ func (q *Queries) CountedIngredients(ctx context.Context, branchID uuid.UUID) ([
 }
 
 const createCafeIngredient = `-- name: CreateCafeIngredient :one
-INSERT INTO cafe_ingredients (name, name_am, unit, kind)
-VALUES ($1, $2, $3, $4)
+INSERT INTO cafe_ingredients (name, name_am, unit, kind, unit_name, unit_name_am, packs)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id
 `
 
 type CreateCafeIngredientParams struct {
-	Name   string
-	NameAm *string
-	Unit   string
-	Kind   string
+	Name       string
+	NameAm     *string
+	Unit       string
+	Kind       string
+	UnitName   *string
+	UnitNameAm *string
+	Packs      []byte
 }
 
 func (q *Queries) CreateCafeIngredient(ctx context.Context, arg CreateCafeIngredientParams) (uuid.UUID, error) {
@@ -860,6 +875,9 @@ func (q *Queries) CreateCafeIngredient(ctx context.Context, arg CreateCafeIngred
 		arg.NameAm,
 		arg.Unit,
 		arg.Kind,
+		arg.UnitName,
+		arg.UnitNameAm,
+		arg.Packs,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -2138,6 +2156,7 @@ func (q *Queries) StockAfter(ctx context.Context, arg StockAfterParams) ([]Stock
 const stockLines = `-- name: StockLines :many
 
 SELECT c.id, c.name, coalesce(c.name_am, '')::text AS name_am, c.unit, c.kind,
+       c.unit_name, c.unit_name_am, c.packs,
        coalesce(g.stock, 0)::bigint AS stock, coalesce(g.recorded, false)::boolean AS recorded,
        coalesce(g.warn_at, 0)::bigint AS warn_at,
        coalesce((SELECT -sum(m.amount) FROM stock_movements m
@@ -2163,17 +2182,20 @@ type StockLinesParams struct {
 }
 
 type StockLinesRow struct {
-	ID       uuid.UUID
-	Name     string
-	NameAm   string
-	Unit     string
-	Kind     string
-	Stock    int64
-	Recorded bool
-	WarnAt   int64
-	Used     int64
-	Use7     int64
-	FirstAt  time.Time
+	ID         uuid.UUID
+	Name       string
+	NameAm     string
+	Unit       string
+	Kind       string
+	UnitName   *string
+	UnitNameAm *string
+	Packs      []byte
+	Stock      int64
+	Recorded   bool
+	WarnAt     int64
+	Used       int64
+	Use7       int64
+	FirstAt    time.Time
 }
 
 // ---- The stock as the pages show it
@@ -2202,6 +2224,9 @@ func (q *Queries) StockLines(ctx context.Context, arg StockLinesParams) ([]Stock
 			&i.NameAm,
 			&i.Unit,
 			&i.Kind,
+			&i.UnitName,
+			&i.UnitNameAm,
+			&i.Packs,
 			&i.Stock,
 			&i.Recorded,
 			&i.WarnAt,
@@ -2340,15 +2365,19 @@ func (q *Queries) TransferForUpdate(ctx context.Context, id uuid.UUID) (Transfer
 }
 
 const updateCafeIngredient = `-- name: UpdateCafeIngredient :exec
-UPDATE cafe_ingredients SET name = $1, name_am = $2, unit = $3
-WHERE id = $4
+UPDATE cafe_ingredients SET name = $1, name_am = $2, unit = $3,
+    unit_name = $4, unit_name_am = $5, packs = $6
+WHERE id = $7
 `
 
 type UpdateCafeIngredientParams struct {
-	Name   string
-	NameAm *string
-	Unit   string
-	ID     uuid.UUID
+	Name       string
+	NameAm     *string
+	Unit       string
+	UnitName   *string
+	UnitNameAm *string
+	Packs      []byte
+	ID         uuid.UUID
 }
 
 func (q *Queries) UpdateCafeIngredient(ctx context.Context, arg UpdateCafeIngredientParams) error {
@@ -2356,6 +2385,9 @@ func (q *Queries) UpdateCafeIngredient(ctx context.Context, arg UpdateCafeIngred
 		arg.Name,
 		arg.NameAm,
 		arg.Unit,
+		arg.UnitName,
+		arg.UnitNameAm,
+		arg.Packs,
 		arg.ID,
 	)
 	return err

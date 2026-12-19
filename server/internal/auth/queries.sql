@@ -1,9 +1,10 @@
 -- name: GetStaffByLogin :one
 -- For a login. The login is the owner's phone number, or a manager's or a
--- waiter's code. Capital and small letters are the same (staff_login_key).
+-- waiter's code. Capital and small letters are the same (staff_login_key). A
+-- deleted person's code is free: it may be somebody else's now.
 SELECT id, branch_id, role, name, secret_hash, token_version, active
 FROM staff
-WHERE lower(login) = lower(sqlc.arg(login)::text);
+WHERE lower(login) = lower(sqlc.arg(login)::text) AND deleted_at IS NULL;
 
 -- name: GetStaffByID :one
 -- "Who am I?": the caller, as the database has them now.
