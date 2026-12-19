@@ -30,7 +30,10 @@ waiter app ──► goomcafe-server /api/v1/app/latest ──► "Open in Teleg
 **The real cafe is created** (18 December, `goomcafe setup`), with stand-in details to change
 when the customer's are known: cafe "Goom Cafe", Ethiopian calendar, VAT 15%, owner "Owner",
 sign-in phone 0900000000 (+251900000000). The first password was given in the chat, not written
-here. No branches, staff or tables yet. The owner changes the name, calendar, phone and password
+here. **One branch, "Abebe"** (19 December): the
+menu (72 dishes, also the cafe's menu), 26 tables with their stickers, two waiters and the shifts.
+Its test orders and payments, and the whole "Main" branch, were wiped that day; the backup from just
+before is on the developer's machine (`goomcafe-backups`), not in the repo. No bank accounts yet. The owner changes the name, calendar, phone and password
 on Settings; the owner's name and the VAT rate have no page yet (change them in the database).
 The stored keys and Goom Verify's bank list are kept. The test cafe was wiped before.
 
